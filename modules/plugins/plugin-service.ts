@@ -241,6 +241,15 @@ export class PluginService {
       };
     });
   }
+  private async installedByName(name: string): Promise<InstalledPlugin | null> {
+    const row = (
+      await this.pool.query<{ id: string }>(
+        "SELECT id FROM plugins WHERE name=$1",
+        [name],
+      )
+    ).rows[0];
+    return row ? this.get(row.id) : null;
+  }
   async get(id: string, revision?: string): Promise<InstalledPlugin> {
     const r = await this.pool.query(
       "SELECT p.*,v.encrypted_config,v.hash,v.metadata FROM plugins p JOIN plugin_versions v ON v.plugin_id=p.id AND v.hash=COALESCE($2,p.revision) WHERE p.id=$1",
@@ -343,6 +352,21 @@ export class PluginService {
     if (task?.installed_plugin_id)
       return this.detail(task.installed_plugin_id as string);
     const pkg = await this.inspect(taskId, directory);
+    // Upgrading an installed plugin keeps what the administrator already
+    // configured: a secret for an unchanged address and auth method, and the
+    // skill/tool switches, auto-sync and ordering choices that still apply.
+    const previous = await this.installedByName(pkg.name);
+    if (previous)
+      for (const [name, c] of Object.entries(connections)) {
+        const old = previous.config.connections[name];
+        if (
+          c.secret === undefined &&
+          old?.url === c.url &&
+          old.auth === c.auth &&
+          old.header === c.header
+        )
+          c.secret = old.secret;
+      }
     this.checkConnections(pkg, connections);
     const discovered = await this.discover(connections);
     const tools = discovered.filter((t) =>
@@ -357,11 +381,22 @@ export class PluginService {
       )
     )
       pluginError("TOOL_CHANGED", 409);
+    const toolKeys = new Set(
+      tools.map((t) => `${t.server}/${t.definition.name}`),
+    );
     const config: PluginConfiguration = {
       connections,
       tools,
-      disabledSkills: [],
-      disabledTools: [],
+      disabledSkills: (previous?.config.disabledSkills ?? []).filter((id) =>
+        pkg.skills.some((skill) => skill.id === id),
+      ),
+      disabledTools: (previous?.config.disabledTools ?? []).filter((key) =>
+        toolKeys.has(key),
+      ),
+      ...(previous?.config.autoSyncTools !== undefined
+        ? { autoSyncTools: previous.config.autoSyncTools }
+        : {}),
+      ...orderingFor(tools, previous?.config.toolOrdering),
     };
     await this.storage.save(pkg);
     const client = await this.pool.connect();

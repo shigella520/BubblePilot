@@ -380,4 +380,60 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
       await rm(moved, { recursive: true, force: true });
     }
   });
+  it("keeps the secret and administrator settings when upgrading", async () => {
+    const withSecret = {
+      test: {
+        ...connection().test,
+        auth: "header" as const,
+        secret: "fictional-upgrade-secret",
+      },
+    };
+    const approveAll = async () =>
+      (await service.discover(withSecret)).map(
+        (t) => `${t.server}/${t.definition.name}#${t.hash}`,
+      );
+    let current = await service.get(pluginId);
+    await service.install(
+      await stage("3.0.0"),
+      ".",
+      withSecret,
+      await approveAll(),
+      current.version,
+    );
+    current = await service.get(pluginId);
+    const skill = current.package.skills[0]!.id;
+    await service.configure(
+      pluginId,
+      current.version,
+      { test: { ...withSecret.test, secret: undefined } },
+      await approveAll(),
+      [skill],
+      ["test/lookup"],
+      true,
+      { "test/lookup": "chat" },
+    );
+    current = await service.get(pluginId);
+    // The upgrade form leaves the secret empty for an unchanged address.
+    const { secret: _omitted, ...withoutSecret } = withSecret.test;
+    void _omitted;
+    await service.install(
+      await stage("4.0.0"),
+      ".",
+      { test: withoutSecret },
+      await approveAll(),
+      current.version,
+    );
+    const upgraded = await service.get(pluginId);
+    expect(upgraded.package.version).toBe("4.0.0");
+    expect(upgraded.config.connections.test?.secret).toBe(
+      "fictional-upgrade-secret",
+    );
+    expect(upgraded.config).toMatchObject({
+      disabledSkills: [skill],
+      disabledTools: ["test/lookup"],
+      autoSyncTools: true,
+      toolOrdering: { "test/lookup": "chat" },
+    });
+    await service.mutate(pluginId, upgraded.version, { revision });
+  });
 });

@@ -294,6 +294,20 @@ async function inspect() {
       ? await apiRequest<Detail>(`/api/v1/plugins/${old.id}`)
       : null;
     setup(preview.value!);
+    // An upgrade starts from the current connection settings; an unchanged
+    // address and auth method keep the saved secret on the server.
+    for (const [name, c] of Object.entries(
+      previous.value?.config.connections ?? {},
+    ))
+      if (connections.value[name])
+        connections.value[name] = {
+          url: c.url,
+          allowPrivate: c.allowPrivate,
+          auth: c.auth,
+          header: c.header,
+          callTimeoutSeconds: c.callTimeoutSeconds ?? 45,
+          ...(c.secretConfigured ? { secretConfigured: true } : {}),
+        };
   });
 }
 async function open(id: string) {
@@ -335,17 +349,17 @@ function connectionPayload() {
 }
 async function test() {
   await action(async () => {
-    const previous = [...approved.value];
+    const approvedBefore = [...approved.value];
     tools.value = await apiRequest("/api/v1/plugins/connections/test", {
       method: "POST",
       body: JSON.stringify({
         connections: connectionPayload(),
-        pluginId: selected.value?.id,
+        pluginId: selected.value?.id ?? previous.value?.id,
       }),
     });
     // Keys include the definition hash: unchanged tools stay approved, changed
     // or new tools need an explicit review. Never silently revoke everything.
-    approved.value = retainedApprovals(previous, tools.value);
+    approved.value = retainedApprovals(approvedBefore, tools.value);
     tested.value = true;
   });
 }
