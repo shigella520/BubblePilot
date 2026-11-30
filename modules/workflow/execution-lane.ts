@@ -15,6 +15,18 @@ export interface ExecutionLane {
    * waits cannot form a cycle.
    */
   waitForEarlier(maxMs?: number): Promise<LaneWait>;
+  /**
+   * Earlier requests of the lane that had not finished when this one
+   * started: their replies are not in this request's frozen context.
+   */
+  concurrentEarlier(): ConcurrentRequest[];
+}
+
+export interface ConcurrentRequest {
+  /** Gateway id of the earlier request's trigger message. */
+  messageId: string;
+  /** "in-progress" while it runs, "answered" once it has finished. */
+  status: "in-progress" | "answered";
 }
 
 export interface LaneWait {
@@ -48,6 +60,11 @@ export function currentLane(): ExecutionLane | undefined {
 export function laneWaitTotals(): LaneWaitTotals | undefined {
   const store = storage.getStore();
   return store ? { ...store.totals } : undefined;
+}
+
+/** Earlier requests of the current lane, for the model's runtime status. */
+export function concurrentRequests(): ConcurrentRequest[] {
+  return storage.getStore()?.lane.concurrentEarlier() ?? [];
 }
 
 /** Maximum time a reply waits for earlier requests in its lane to finish. */

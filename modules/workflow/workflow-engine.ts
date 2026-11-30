@@ -282,6 +282,7 @@ export class WorkflowEngine implements MessageAutomation {
             envelope.provider,
             envelope.chat.providerChatId,
           ),
+          envelope.message.providerMessageId,
         )
         .catch((error: unknown) => {
           unclaimed(error);

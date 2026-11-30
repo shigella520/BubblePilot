@@ -50,7 +50,10 @@ interface LaneState {
   /** Start times of running requests, oldest first. */
   running: { sequence: number; startedAt: number }[];
   /** Requests not yet finished (waiting or running), by sequence. */
-  unfinished: Map<number, { done: Promise<void>; finish: () => void }>;
+  unfinished: Map<
+    number,
+    { done: Promise<void>; finish: () => void; messageId: string | null }
+  >;
 }
 
 export class BoundedExecutionGate {
@@ -78,12 +81,17 @@ export class BoundedExecutionGate {
     }
   }
 
-  run<T>(task: () => Promise<T>, key: string | null = null): Promise<T> {
+  run<T>(
+    task: () => Promise<T>,
+    key: string | null = null,
+    /** Trigger message of this request, shown to later concurrent requests. */
+    messageId: string | null = null,
+  ): Promise<T> {
     if (this.closing)
       return Promise.reject(
         new WorkflowCapacityError("WORKFLOW_SHUTTING_DOWN"),
       );
-    const lane = key === null ? null : this.enterLane(key);
+    const lane = key === null ? null : this.enterLane(key, messageId);
     const settle = <R>(promise: Promise<R>): Promise<R> =>
       lane === null
         ? promise
@@ -146,7 +154,10 @@ export class BoundedExecutionGate {
     };
   }
 
-  private enterLane(key: string): { sequence: number } {
+  private enterLane(
+    key: string,
+    messageId: string | null,
+  ): { sequence: number } {
     let lane = this.lanes.get(key);
     if (!lane) {
       lane = { nextSequence: 0, running: [], unfinished: new Map() };
@@ -155,7 +166,7 @@ export class BoundedExecutionGate {
     const sequence = lane.nextSequence++;
     let finish!: () => void;
     const done = new Promise<void>((resolve) => (finish = resolve));
-    lane.unfinished.set(sequence, { done, finish });
+    lane.unfinished.set(sequence, { done, finish, messageId });
     return { sequence };
   }
 
@@ -172,9 +183,25 @@ export class BoundedExecutionGate {
   }
 
   private laneHandle(key: string, sequence: number): ExecutionLane {
+    // Earlier requests still unfinished when this one starts.
+    const earlierAtStart = [...(this.lanes.get(key)?.unfinished ?? [])]
+      .filter(([other, entry]) => other < sequence && entry.messageId)
+      .map(([other, entry]) => ({
+        sequence: other,
+        messageId: entry.messageId!,
+      }));
     return {
       key,
       sequence,
+      concurrentEarlier: () => {
+        const unfinished = this.lanes.get(key)?.unfinished;
+        return earlierAtStart.map((entry) => ({
+          messageId: entry.messageId,
+          status: unfinished?.has(entry.sequence)
+            ? ("in-progress" as const)
+            : ("answered" as const),
+        }));
+      },
       waitForEarlier: async (maxMs) => {
         const started = this.now();
         const earlier = [...(this.lanes.get(key)?.unfinished ?? [])]

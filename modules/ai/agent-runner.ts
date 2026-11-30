@@ -1,4 +1,7 @@
-import { waitForToolOrder } from "../workflow/execution-lane.js";
+import {
+  concurrentRequests,
+  waitForToolOrder,
+} from "../workflow/execution-lane.js";
 import { promptText } from "./prompt-xml.js";
 import { RunImageSession } from "./run-image-session.js";
 import {
@@ -657,6 +660,7 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
               maxTurns,
               finalizationReason,
               request.executionTime,
+              concurrentRequests(),
             ),
           },
         ],

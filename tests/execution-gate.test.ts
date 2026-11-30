@@ -4,6 +4,7 @@ import {
   WorkflowCapacityError,
 } from "../modules/workflow/execution-gate.js";
 import {
+  concurrentRequests,
   currentLane,
   waitForReplyOrder,
   waitForToolOrder,
@@ -117,6 +118,40 @@ describe("execution gate lanes", () => {
     await first;
     expect(firstWait).toBe(0);
     later.resolve();
+  });
+
+  it("tells a released request which earlier requests are still being handled", async () => {
+    const gate = new BoundedExecutionGate(6, 64, 30_000);
+    const first = deferred();
+    const seen: unknown[] = [];
+    let firstSaw: unknown;
+    void gate.run(
+      async () => {
+        await first.promise;
+        firstSaw = concurrentRequests();
+      },
+      "lane",
+      "draw-message",
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const second = gate.run(
+      async () => {
+        seen.push(concurrentRequests());
+        await waitForToolOrder();
+        seen.push(concurrentRequests());
+      },
+      "lane",
+      "hello-message",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    first.resolve();
+    await second;
+    expect(seen).toEqual([
+      [{ messageId: "draw-message", status: "in-progress" }],
+      [{ messageId: "draw-message", status: "answered" }],
+    ]);
+    // Earlier requests never see later ones.
+    expect(firstSaw).toEqual([]);
   });
 
   it("rejects new work while closing", async () => {
