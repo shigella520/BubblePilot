@@ -1956,9 +1956,11 @@ paths:
       responses:
         "202":
           description: >-
-            事件已归档、被监听范围忽略或判定为重复；响应同时返回自动化判定、
-            匹配的触发器和执行 ID。只有首次调度未完成且仍为 evaluation-pending
-            的重复事件会安全恢复判定；其他重复事件不再次执行。
+            事件已归档、被监听范围忽略或判定为重复。消息归档后立即响应，
+            自动化在后台判定与执行：此时 automationOutcome 为 evaluation-pending，
+            matchedTriggerIds 与 executionIds 为空。未完成判定的事件由后台
+            每 30 秒补偿重新投递，5 分钟内未完成的记为 evaluation-expired。
+            仍为 evaluation-pending 的重复事件会安全恢复判定；其他重复事件不再次执行。
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -3811,6 +3813,10 @@ paths:
                 autoSyncTools:
                   type: boolean
                   description: Opt in to hourly compatible updates for already approved tools; absent retains the saved setting (legacy default false). Does not authorize new tools, addresses, or credentials.
+                toolOrdering:
+                  type: object
+                  additionalProperties: { enum: [chat, none] }
+                  description: 'Administrator override per `server/tool`: `chat` makes calls wait for earlier requests of the same chat lane to finish, `none` disables the server''s `_meta["bubblepilot/ordering"]` declaration. Absent retains saved choices; entries for unapproved tools are dropped.'
       responses:
         "200":
           description: Operation result in data envelope
@@ -4831,6 +4837,7 @@ components:
             - unsupported-event
             - chat-not-monitored
             - evaluation-pending
+            - evaluation-expired
             - not-evaluated
             - no-active-triggers
             - no-trigger-match

@@ -59,10 +59,10 @@ describe.runIf(!!url)(
       if (normalized.kind !== "message") throw new Error("Invalid fixture");
       const saved = await archive.ingestMessage(normalized.envelope, true);
       const messageId = saved.messageId!;
-      await archive.recordAutomationOutcome(
-        "bluebubbles",
-        normalized.envelope.eventId,
-        "not-evaluated",
+      // Plain SQL: the legacy fixture runs before later migrations exist.
+      await db.query<Record<string, unknown>>(
+        "UPDATE inbound_events SET automation_outcome='not-evaluated' WHERE provider='bluebubbles' AND external_event_id=$1 AND automation_outcome='evaluation-pending'",
+        [normalized.envelope.eventId],
       );
       let source: ImageSummarySource = {
         sourceType: "attachment",

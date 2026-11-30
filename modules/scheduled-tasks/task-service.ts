@@ -259,6 +259,8 @@ export class TaskService {
         definition,
         diagnostics: "metadata-only" as const,
         metadata: { capability: "scheduled-task" },
+        // Every task tool except listing changes the chat's task list.
+        ordered: name !== "list_scheduled_tasks",
         execute: async (args: string, ctx: AgentToolContext) => {
           try {
             // Reserve enough response budget BEFORE committing a mutation.

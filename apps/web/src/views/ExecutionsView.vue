@@ -72,6 +72,17 @@ function scrollToImage(id: string) {
     .getElementById(`image-input-${id}`)
     ?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
+/** Waiting imposed by chat-lane ordering, in seconds with one decimal. */
+function replyOrderWait(summary: unknown): number | null {
+  const value =
+    summary && typeof summary === "object"
+      ? (summary as Record<string, unknown>).replyOrderWaitMs
+      : undefined;
+  return typeof value === "number" ? value : null;
+}
+function waitSeconds(milliseconds: number): string {
+  return (milliseconds / 1000).toFixed(1);
+}
 function idleReasonText(value: unknown): string {
   const reason =
     typeof value === "string"
@@ -1489,6 +1500,11 @@ function contextSnapshotValue(
                     ·
                     {{ node.errorCode || node.status }}
                   </p>
+                  <p v-if="replyOrderWait(node.outputSummary) !== null">
+                    等待前序回复
+                    {{ waitSeconds(replyOrderWait(node.outputSummary) ?? 0) }}
+                    秒
+                  </p>
                   <AgentBudgetDetails
                     v-if="node.nodeType === 'ai-chat'"
                     :summary="node.outputSummary"
@@ -2151,6 +2167,14 @@ function contextSnapshotValue(
                   <p v-else>
                     {{ item.durationMs }} ms · 结果
                     {{ item.resultCount ?? "—" }} 条
+                  </p>
+                  <p
+                    v-if="
+                      typeof item.requestDetails?.orderingWaitMs === 'number'
+                    "
+                  >
+                    调用前等待操作顺序
+                    {{ waitSeconds(item.requestDetails.orderingWaitMs) }} 秒
                   </p>
                   <span v-if="item.errorCode" class="table-status danger">{{
                     item.errorCode

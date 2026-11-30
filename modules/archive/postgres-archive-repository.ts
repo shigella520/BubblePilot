@@ -531,7 +531,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       automation_outcome: AutomationOutcome;
     }>(
       `UPDATE inbound_events
-       SET automation_outcome = $3,
+       SET automation_outcome = $3, automation_payload = NULL,
            reply_wake_status = CASE WHEN reply_wake_policy='v1' THEN COALESCE(reply_wake_status,$4) ELSE reply_wake_status END,
            reply_wake_result = CASE WHEN reply_wake_policy='v1' THEN $5 ELSE reply_wake_result END
        WHERE provider = $1

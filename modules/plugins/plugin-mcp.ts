@@ -38,6 +38,7 @@ import {
 import { safeFetch } from "./plugin-network.js";
 import { digest } from "./plugin-package.js";
 import {
+  orderingMetaKey,
   pluginError,
   pluginLimits,
   type Connection,
@@ -427,6 +428,11 @@ export class PluginMcp {
             : {}),
           ...(attachment?.anchorTool === tool.name && attachment.mimeTypes
             ? { attachmentMimeTypes: [...attachment.mimeTypes] }
+            : {}),
+          // Read-only tools never need ordering, whatever they declare.
+          ...(tool._meta?.[orderingMetaKey] === "chat" &&
+          tool.annotations?.readOnlyHint !== true
+            ? { ordering: "chat" as const }
             : {}),
           server,
           definition,

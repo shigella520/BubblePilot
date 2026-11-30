@@ -181,6 +181,10 @@ export function registerPluginRoutes(
           disabledSkills: z.array(z.string()),
           disabledTools: z.array(z.string()),
           autoSyncTools: z.boolean().optional(),
+          // `server/tool` -> "chat" (wait for earlier requests) or "none".
+          toolOrdering: z
+            .record(z.string(), z.enum(["chat", "none"]))
+            .optional(),
         })
         .strict()
         .parse(r.body);
@@ -193,6 +197,7 @@ export function registerPluginRoutes(
           b.disabledSkills,
           b.disabledTools,
           b.autoSyncTools,
+          b.toolOrdering,
         ),
       };
     },

@@ -56,6 +56,7 @@ import {
 } from "../modules/archive/message-retention-service.js";
 import { ManagedBlueBubblesReplyGateway } from "../modules/integrations/bluebubbles/managed-reply-gateway.js";
 import { PostgresBlueBubblesSettingsRepository } from "../modules/integrations/bluebubbles/postgres-settings-repository.js";
+import { PendingAutomationStore } from "../modules/workflow/inbound-automation.js";
 import { DataHousekeeping } from "../modules/maintenance/data-housekeeping.js";
 import { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
 import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
@@ -393,6 +394,10 @@ const application = buildApplication(config, repository, {
   memeDelivery,
   imageDelivery,
   memory: memoryService,
+  // Answer webhooks after archiving; automation runs in the background.
+  inboundAutomation: {
+    store: new PendingAutomationStore(memoryService.repository.pool),
+  },
   dataRetention: new DataRetentionSettingsRepository(
     memoryService.repository.pool,
   ),

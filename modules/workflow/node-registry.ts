@@ -60,6 +60,7 @@ import {
 } from "./workflow-event.js";
 import { parseIdleDecision } from "./idle-policy.js";
 import type { WorkflowNode } from "./workflow-definition.js";
+import { waitForReplyOrder } from "./execution-lane.js";
 import { WorkflowExecutionError } from "./workflow-errors.js";
 import type { WorkflowRepository } from "./workflow-repository.js";
 import type {
@@ -1430,6 +1431,23 @@ class ReplyNodeHandler extends BaseNodeHandler {
   }
 
   async execute(
+    node: WorkflowNode,
+    context: NodeExecutionContext,
+  ): Promise<NodeHandlerResult> {
+    this.assertType(node, this.type);
+    // Keep replies in arrival order within the chat lane: wait (at most
+    // 30 s, once per execution) for earlier requests to finish first.
+    const replyOrderWaitMs = await waitForReplyOrder();
+    const result = await this.deliver(node, context);
+    return replyOrderWaitMs > 0
+      ? {
+          ...result,
+          outputSummary: { ...result.outputSummary, replyOrderWaitMs },
+        }
+      : result;
+  }
+
+  private async deliver(
     node: WorkflowNode,
     context: NodeExecutionContext,
   ): Promise<NodeHandlerResult> {

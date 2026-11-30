@@ -44,6 +44,7 @@ export class IngestionService {
   async ingest(
     payload: unknown,
     correlationId: string,
+    options: { deferPreparation?: boolean } = {},
   ): Promise<IngestionOutcome> {
     const normalized = this.adapter.normalize(payload, correlationId);
     if (normalized.kind === "revision") {
@@ -111,70 +112,75 @@ export class IngestionService {
         normalized.envelope.message.replyTo = { status: "unresolved" };
       }
     }
-    let automationEnvelope = normalized.envelope;
-    if (
-      this.linkPreviewEnricher !== undefined &&
-      normalized.envelope.message.linkPreview.status === "pending" &&
+    const automate =
+      archiveEnabled &&
       (result.status === "archived" ||
-        result.automationOutcome === "evaluation-pending")
-    ) {
-      try {
-        const enrichment = await this.linkPreviewEnricher.enrich(
-          normalized.envelope,
-        );
-        const saved = await this.repository.saveMessageLinkPreview({
-          providerMessageId: normalized.envelope.message.providerMessageId,
-          linkPreview: enrichment.linkPreview,
-          diagnostics: enrichment.diagnostics,
-          fetchedAt: new Date(),
-        });
-        automationEnvelope = {
-          ...normalized.envelope,
-          message: {
-            ...normalized.envelope.message,
-            linkPreview: saved ?? enrichment.linkPreview,
-          },
-        };
-        if (
-          result.messageId !== null &&
-          saved !== null &&
-          imageSummary !== undefined
-        ) {
-          const messageId = result.messageId;
-          scheduleImageSummary(() =>
-            imageSummary.enqueueLinkPreviews({
-              messageId,
-              providerMessageId: normalized.envelope.message.providerMessageId,
-              linkPreview: saved,
-            }),
-          );
-        }
-      } catch {
-        const failed = emptyLinkPreview(
-          "failed",
-          "LINK_PREVIEW_ENRICHMENT_FAILED",
-        );
-        await this.repository.saveMessageLinkPreview({
-          providerMessageId: normalized.envelope.message.providerMessageId,
-          linkPreview: failed,
-          diagnostics: [],
-          fetchedAt: new Date(),
-        });
-        automationEnvelope = {
-          ...normalized.envelope,
-          message: { ...normalized.envelope.message, linkPreview: failed },
-        };
-      }
-    }
+        result.automationOutcome === "evaluation-pending");
+    // Deferred callers (background automation) enrich link previews later,
+    // so the webhook is answered as soon as the message is archived.
+    const automationEnvelope =
+      automate && !options.deferPreparation
+        ? await this.prepareAutomation(normalized.envelope, result.messageId)
+        : normalized.envelope;
     return {
       result,
-      automationEnvelope:
-        archiveEnabled &&
-        (result.status === "archived" ||
-          result.automationOutcome === "evaluation-pending")
-          ? automationEnvelope
-          : null,
+      automationEnvelope: automate ? automationEnvelope : null,
       ...(contextTrigger === undefined ? {} : { contextTrigger }),
     };
+  }
+
+  /**
+   * Completes a pending link preview before automation sees the message.
+   * Failures are recorded on the message and never block automation.
+   */
+  async prepareAutomation(
+    envelope: MessageEnvelope,
+    messageId: string | null,
+  ): Promise<MessageEnvelope> {
+    if (
+      this.linkPreviewEnricher === undefined ||
+      envelope.message.linkPreview.status !== "pending"
+    )
+      return envelope;
+    const imageSummary = this.imageSummary;
+    try {
+      const enrichment = await this.linkPreviewEnricher.enrich(envelope);
+      const saved = await this.repository.saveMessageLinkPreview({
+        providerMessageId: envelope.message.providerMessageId,
+        linkPreview: enrichment.linkPreview,
+        diagnostics: enrichment.diagnostics,
+        fetchedAt: new Date(),
+      });
+      if (messageId !== null && saved !== null && imageSummary !== undefined)
+        scheduleImageSummary(() =>
+          imageSummary.enqueueLinkPreviews({
+            messageId,
+            providerMessageId: envelope.message.providerMessageId,
+            linkPreview: saved,
+          }),
+        );
+      return {
+        ...envelope,
+        message: {
+          ...envelope.message,
+          linkPreview: saved ?? enrichment.linkPreview,
+        },
+      };
+    } catch {
+      const failed = emptyLinkPreview(
+        "failed",
+        "LINK_PREVIEW_ENRICHMENT_FAILED",
+      );
+      await this.repository.saveMessageLinkPreview({
+        providerMessageId: envelope.message.providerMessageId,
+        linkPreview: failed,
+        diagnostics: [],
+        fetchedAt: new Date(),
+      });
+      return {
+        ...envelope,
+        message: { ...envelope.message, linkPreview: failed },
+      };
+    }
   }
 }

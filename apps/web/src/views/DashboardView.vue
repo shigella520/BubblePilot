@@ -38,6 +38,7 @@ type AutomationOutcome =
   | "unsupported-event"
   | "chat-not-monitored"
   | "evaluation-pending"
+  | "evaluation-expired"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"
@@ -153,6 +154,7 @@ const outcomeLabels: Record<AutomationOutcome, string> = {
   "unsupported-event": "不支持的事件",
   "chat-not-monitored": "聊天未监听",
   "evaluation-pending": "等待自动化判定",
+  "evaluation-expired": "判定超时未处理",
   "not-evaluated": "未执行判定",
   "no-active-triggers": "无启用触发器",
   "no-trigger-match": "触发器未命中",
@@ -180,7 +182,11 @@ function replyWakeLabel(value: NonNullable<InboundEvent["replyWake"]>): string {
 
 function outcomeClass(outcome: AutomationOutcome): string {
   if (outcome === "matched") return "succeeded";
-  if (["evaluation-pending", "not-evaluated"].includes(outcome))
+  if (
+    ["evaluation-pending", "evaluation-expired", "not-evaluated"].includes(
+      outcome,
+    )
+  )
     return "warning";
   return "neutral";
 }

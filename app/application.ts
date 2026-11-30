@@ -32,6 +32,10 @@ import {
 import type { AgentSettingsService } from "../modules/ai/agent-settings-service.js";
 import { agentSettingsUpdateSchema } from "../modules/ai/agent-settings-types.js";
 import type { MemoryService } from "../modules/memory/memory-service.js";
+import {
+  InboundAutomation,
+  type PendingAutomationStore,
+} from "../modules/workflow/inbound-automation.js";
 import type { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
 import { memorySearchSchema } from "../modules/memory/memory-types.js";
 import { randomUUID } from "node:crypto";
@@ -381,6 +385,15 @@ export interface ApplicationOptions {
   botIdentity?: BotIdentityService;
   memory?: MemoryService;
   dataRetention?: DataRetentionSettingsRepository;
+  /**
+   * Background webhook automation (answer after archiving, re-dispatch
+   * pending events). Without it the webhook waits for automation inline.
+   */
+  inboundAutomation?: {
+    store: Pick<PendingAutomationStore, "save" | "due" | "expire">;
+    windowMs?: number;
+    intervalMs?: number;
+  };
   logger?: boolean;
   webRoot?: string | false;
   auth?: AuthService;
@@ -689,6 +702,40 @@ export function buildApplication(
     options.ai?.contextSettings,
     options.blueBubbles?.revisions,
   );
+  const inboundAutomation =
+    options.inboundAutomation !== undefined && options.workflow !== undefined
+      ? new InboundAutomation({
+          store: options.inboundAutomation.store,
+          prepare: (envelope, messageId) =>
+            ingestion.prepareAutomation(envelope, messageId),
+          dispatch: (envelope, dispatchOptions) =>
+            options.workflow!.dispatcher === undefined
+              ? options.workflow!.engine.handleMessage(
+                  envelope,
+                  dispatchOptions,
+                )
+              : options.workflow!.dispatcher.dispatch(
+                  envelope,
+                  dispatchOptions,
+                ),
+          record: (provider, eventId, outcome, replyWake) =>
+            repository.recordAutomationOutcome(
+              provider,
+              eventId,
+              outcome,
+              replyWake,
+            ),
+          log: (level, details, message) =>
+            application.log[level](details, message),
+          ...(options.inboundAutomation.windowMs === undefined
+            ? {}
+            : { windowMs: options.inboundAutomation.windowMs }),
+          ...(options.inboundAutomation.intervalMs === undefined
+            ? {}
+            : { intervalMs: options.inboundAutomation.intervalMs }),
+        })
+      : undefined;
+  if (inboundAutomation) inboundAutomations.set(application, inboundAutomation);
   const adminRateLimiter = new FixedWindowRateLimiter(
     config.adminRateLimitMax,
     config.rateLimitWindowSeconds * 1_000,
@@ -698,6 +745,7 @@ export function buildApplication(
     config.rateLimitWindowSeconds * 1_000,
   );
   application.addHook("onReady", () => {
+    inboundAutomation?.start();
     options.blueBubbles?.revisions?.start();
     options.memory?.start();
     options.memes?.start();
@@ -847,14 +895,30 @@ export function buildApplication(
       );
     }
 
-    const outcome = await ingestion.ingest(request.body, request.id);
+    const background = inboundAutomation !== undefined;
+    const outcome = await ingestion.ingest(request.body, request.id, {
+      deferPreparation: background,
+    });
     let automation = {
       executionIds: [] as readonly string[],
       matchedTriggerIds: [] as readonly string[],
       activeTriggerCount: 0,
     } as AutomationResult;
     let automationOutcome = outcome.result.automationOutcome;
-    if (outcome.automationEnvelope !== null) {
+    if (outcome.automationEnvelope !== null && background) {
+      // Answer BlueBubbles now; matching and execution continue in the
+      // background and are re-dispatched if this process cannot finish them.
+      await inboundAutomation.accept({
+        provider: outcome.automationEnvelope.provider,
+        eventId: outcome.result.eventId,
+        messageId: outcome.result.messageId,
+        envelope: outcome.automationEnvelope,
+        ...(outcome.contextTrigger === undefined
+          ? {}
+          : { contextTrigger: outcome.contextTrigger }),
+        retryPending: outcome.result.status === "duplicate",
+      });
+    } else if (outcome.automationEnvelope !== null) {
       let decision: AutomationOutcome;
       if (options.workflow === undefined) {
         decision = "not-evaluated";
@@ -4472,7 +4536,11 @@ export function buildApplication(
   );
 
   application.addHook("onClose", async () => {
+    await inboundAutomation?.stop();
     await options.workflow?.engine.close?.();
+    // Queued events were rejected by the engine and stay pending for the
+    // next process; wait for outcomes being recorded before closing pools.
+    await inboundAutomation?.idle();
     await options.blueBubbles?.revisions?.stop();
     await options.memory?.stop();
     await options.imageSummary?.worker.stop();
@@ -4499,4 +4567,12 @@ export function buildApplication(
   });
 
   return application;
+}
+
+const inboundAutomations = new WeakMap<object, InboundAutomation>();
+/** Background automation of an application, for shutdown and tests. */
+export function inboundAutomationOf(
+  application: object,
+): InboundAutomation | undefined {
+  return inboundAutomations.get(application);
 }

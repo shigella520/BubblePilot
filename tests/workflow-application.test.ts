@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { buildApplication } from "../app/application.js";
+import { buildApplication, inboundAutomationOf } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
 import {
   MessageRetentionService,
@@ -212,6 +212,61 @@ describe("workflow application", () => {
       else expect(gateway.commands).toHaveLength(0);
     },
   );
+  it("answers the webhook after archiving and runs the workflow in the background", async () => {
+    await configureWorkflow();
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => (releaseSend = resolve));
+    const slowGateway = new FakeReplyGateway();
+    const sendReply = slowGateway.sendReply.bind(slowGateway);
+    slowGateway.sendReply = async (command) => {
+      await sendGate;
+      return sendReply(command);
+    };
+    const store = {
+      save: () => Promise.resolve(),
+      due: () => Promise.resolve([]),
+      expire: () => Promise.resolve(0),
+    };
+    const background = buildApplication(config, archive, {
+      logger: false,
+      workflow: {
+        repository: workflows,
+        engine: new WorkflowEngine(
+          workflows,
+          createDefaultNodeRegistry(workflows, slowGateway),
+        ),
+      },
+      inboundAutomation: { store },
+    });
+    try {
+      const response = await background.inject({
+        method: "POST",
+        url: "/api/v1/webhooks/bluebubbles",
+        headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+        payload: newMessageWebhook({ text: "/ping background" }),
+      });
+      expect(response.statusCode).toBe(202);
+      expect(response.json()).toMatchObject({
+        data: {
+          automationOutcome: "evaluation-pending",
+          executionIds: [],
+          matchedTriggerIds: [],
+        },
+      });
+      expect(slowGateway.commands).toHaveLength(0);
+      releaseSend();
+      await inboundAutomationOf(background)!.idle();
+      expect(slowGateway.commands[0]?.text).toBe("Pong: /ping background");
+      const events = await archive.listInboundEvents({
+        limit: 10,
+        cursor: null,
+      });
+      expect(events[0]?.automationOutcome).toBe("matched");
+    } finally {
+      releaseSend();
+      await background.close();
+    }
+  });
   it("only exposes implemented data actions in the action catalog", async () => {
     const response = await application.inject({
       method: "GET",

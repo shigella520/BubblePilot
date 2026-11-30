@@ -39,6 +39,7 @@ interface Tool {
   server: string;
   hash: string;
   definition: { name: string; description: string };
+  ordering?: "chat";
 }
 interface Package {
   name: string;
@@ -81,6 +82,7 @@ interface Detail {
     tools: Tool[];
     disabledSkills: string[];
     disabledTools: string[];
+    toolOrdering?: Record<string, "chat" | "none">;
   };
   references: Array<{ workflow_id: string; version: number }>;
   versions: Array<{ hash: string; package_version: string }>;
@@ -115,6 +117,7 @@ const items = ref<PluginListItem[]>([]),
   tested = ref(false);
 const previous = ref<Detail | null>(null);
 const autoSyncTools = ref(false);
+const toolOrdering = ref<Record<string, "chat" | "none">>({});
 /** Workflow id → name, so references show names instead of UUIDs. */
 const workflowNames = ref<Record<string, string>>({});
 const workflowReferences = computed(() => {
@@ -208,6 +211,7 @@ function reset() {
   content.value = "";
   tested.value = false;
   autoSyncTools.value = false;
+  toolOrdering.value = {};
   previous.value = null;
 }
 async function stage(file?: File) {
@@ -309,6 +313,7 @@ async function open(id: string) {
     );
     disabledSkills.value = [...selected.value!.config.disabledSkills];
     disabledTools.value = [...selected.value!.config.disabledTools];
+    toolOrdering.value = { ...(selected.value!.config.toolOrdering ?? {}) };
     tested.value = true;
     content.value = "";
   });
@@ -424,6 +429,7 @@ async function save() {
           disabledSkills: disabledSkills.value,
           disabledTools: disabledTools.value,
           autoSyncTools: autoSyncTools.value,
+          toolOrdering: toolOrdering.value,
         }),
       },
     );
@@ -531,6 +537,7 @@ async function remove() {
         disabledSkills,
         disabledTools,
         autoSyncTools,
+        toolOrdering,
         url,
         gitRef,
         directory,
@@ -710,6 +717,7 @@ async function remove() {
             v-if="tools.length"
             :key="preview?.hash ?? selected?.id"
             v-model="approved"
+            v-model:ordering="toolOrdering"
             :tools="tools"
             :disabled="busy"
           />

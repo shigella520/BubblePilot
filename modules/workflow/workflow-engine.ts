@@ -38,13 +38,20 @@ export interface AutomationResult {
   replyWake?: { status: ReplyWakeStatus; decision: ReplyWakeDecision | null };
 }
 
+export interface AutomationOptions {
+  contextTrigger?: ConversationContextTrigger;
+  retryPending?: boolean;
+  /**
+   * Called once every matched workflow has its execution, before they finish
+   * running; lets callers record the outcome without waiting for replies.
+   */
+  onEvaluated?: (result: AutomationResult) => Promise<void>;
+}
+
 export interface MessageAutomation {
   handleMessage(
     envelope: MessageEnvelope,
-    options?: {
-      contextTrigger?: ConversationContextTrigger;
-      retryPending?: boolean;
-    },
+    options?: AutomationOptions,
   ): Promise<AutomationResult>;
   retryExecution(
     executionId: string,
@@ -137,10 +144,7 @@ export class WorkflowEngine implements MessageAutomation {
 
   async handleMessage(
     envelope: MessageEnvelope,
-    options: {
-      contextTrigger?: ConversationContextTrigger;
-      retryPending?: boolean;
-    } = {},
+    options: AutomationOptions = {},
   ): Promise<AutomationResult> {
     const bindings = await this.repository.listActiveTriggerBindings();
     const candidates = bindings.filter(
@@ -247,39 +251,65 @@ export class WorkflowEngine implements MessageAutomation {
     const matched = candidates.filter(
       (binding) => ordinary.includes(binding) || binding === reply,
     );
-    const executionIds: string[] = [];
-
-    for (const trigger of matched) {
-      const executionId = await this.gate.run(
-        async () => {
-          const claimed = await this.repository.createExecution({
-            envelope,
-            trigger,
-            messageMatchSource: trigger === reply ? "reply" : "ordinary",
-            ...(options.contextTrigger === undefined
-              ? {}
-              : { contextTrigger: options.contextTrigger }),
-          });
-          if (claimed.created) {
-            await this.run(claimed.execution, trigger, envelope);
-          }
-          return claimed.execution.id;
-        },
-        executionIsolationKey(
-          trigger.workflowId,
-          envelope.provider,
-          envelope.chat.providerChatId,
-        ),
-      );
-      executionIds.push(executionId);
+    // Each matched workflow runs in its own lane, concurrently. The outcome
+    // is reported once every execution exists; running them may take minutes.
+    const runs = matched.map((trigger) => {
+      let claimed!: (id: string) => void;
+      let unclaimed!: (error: unknown) => void;
+      const claim = new Promise<string>((resolve, reject) => {
+        claimed = resolve;
+        unclaimed = reject;
+      });
+      const run = this.gate
+        .run(
+          async () => {
+            const created = await this.repository.createExecution({
+              envelope,
+              trigger,
+              messageMatchSource: trigger === reply ? "reply" : "ordinary",
+              ...(options.contextTrigger === undefined
+                ? {}
+                : { contextTrigger: options.contextTrigger }),
+            });
+            claimed(created.execution.id);
+            if (created.created) {
+              await this.run(created.execution, trigger, envelope);
+            }
+            return created.execution.id;
+          },
+          executionIsolationKey(
+            trigger.workflowId,
+            envelope.provider,
+            envelope.chat.providerChatId,
+          ),
+        )
+        .catch((error: unknown) => {
+          unclaimed(error);
+          throw error;
+        });
+      return { claim, run };
+    });
+    const finished = Promise.allSettled(runs.map((r) => r.run));
+    const claims = await Promise.allSettled(runs.map((r) => r.claim));
+    const rejected = claims.find((c) => c.status === "rejected");
+    if (rejected) {
+      // Some workflow never got an execution: leave the event pending so it
+      // is re-dispatched; the ones that did start keep running.
+      void finished;
+      throw rejected.reason;
     }
-
-    return {
-      executionIds,
+    const result: AutomationResult = {
+      executionIds: claims.map(
+        (c) => (c as PromiseFulfilledResult<string>).value,
+      ),
       matchedTriggerIds: matched.map((trigger) => trigger.id),
       activeTriggerCount: bindings.length,
       ...(replyWake ? { replyWake } : {}),
     };
+    await options.onEvaluated?.(result);
+    const failure = (await finished).find((r) => r.status === "rejected");
+    if (failure) throw failure.reason;
+    return result;
   }
 
   async retryExecution(

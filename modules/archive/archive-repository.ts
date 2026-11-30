@@ -21,6 +21,8 @@ export type AutomationOutcome =
   | "unsupported-event"
   | "chat-not-monitored"
   | "evaluation-pending"
+  /** Still pending after the re-dispatch window; not answered any more. */
+  | "evaluation-expired"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"

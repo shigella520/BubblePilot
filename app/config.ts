@@ -158,7 +158,7 @@ const environmentSchema = z
       .int()
       .min(1)
       .max(256)
-      .default(4),
+      .default(6),
     WORKFLOW_QUEUE_CAPACITY: z.coerce
       .number()
       .int()

@@ -40,6 +40,7 @@ import type { PluginService } from "./plugin-service.js";
 import { PluginMcp } from "./plugin-mcp.js";
 import { digest } from "./plugin-package.js";
 import {
+  toolOrdered,
   connectionCallTimeoutMs,
   pluginError,
   pluginLimits,
@@ -323,9 +324,11 @@ export class PluginSession {
         authorize?: () => Promise<void>;
       }>,
       metadata: Record<string, unknown> = {},
+      ordered = false,
     ) =>
       registry.register({
         metadata: { kind: "plugin", ...metadata },
+        ...(ordered ? { ordered: true } : {}),
         definition: { name, description, parameters },
         diagnostics: "plugin",
         execute: async (raw, ctx): Promise<MultimodalToolResult> => {
@@ -654,6 +657,7 @@ export class PluginSession {
             tool: tool.definition.name,
             callTimeoutMs,
           },
+          toolOrdered(p.config, tool),
         );
       }
   }

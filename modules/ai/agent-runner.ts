@@ -1,3 +1,4 @@
+import { waitForToolOrder } from "../workflow/execution-lane.js";
 import { promptText } from "./prompt-xml.js";
 import { RunImageSession } from "./run-image-session.js";
 import {
@@ -783,7 +784,7 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
         const queryHash = sha256(query ?? call.arguments).slice(
           "sha256:".length,
         );
-        const started = Date.now();
+        let started = Date.now();
         let content: string;
         let errorCode: string | null = null;
         let resultCount: number | null = null;
@@ -816,6 +817,15 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
           };
         } else {
           try {
+            // Ordered tools wait for earlier requests of the chat lane; the
+            // wait is outside the tool budget and its time limits.
+            if (registered?.ordered) {
+              const orderingWaitMs = await waitForToolOrder();
+              if (orderingWaitMs > 0) {
+                requestDetails = { ...requestDetails, orderingWaitMs };
+                started = Date.now();
+              }
+            }
             const output = await budget.execute(async (context) => {
               if (!registered)
                 return JSON.stringify({

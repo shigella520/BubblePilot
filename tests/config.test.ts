@@ -24,7 +24,7 @@ describe("loadConfig", () => {
     );
     expect(config.monitoredChatIds).toEqual(new Set(["chat-one", "chat-two"]));
     expect(config.messageRetentionDays).toBe(90);
-    expect(config.workflowMaxConcurrency).toBe(4);
+    expect(config.workflowMaxConcurrency).toBe(6);
     expect(config.workflowQueueCapacity).toBe(64);
     expect(config.adminRateLimitMax).toBe(600);
     expect(config.sessionCookieSecure).toBe("auto");

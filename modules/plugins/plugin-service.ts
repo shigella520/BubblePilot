@@ -29,6 +29,7 @@ import {
   type PluginConfiguration,
   type InstalledPlugin,
   type Connection,
+  type ApprovedTool,
 } from "./plugin-types.js";
 interface PluginListRow {
   id: string;
@@ -493,6 +494,7 @@ export class PluginService {
     disabledSkills: string[],
     disabledTools: string[],
     autoSyncTools?: boolean,
+    toolOrdering?: Record<string, "chat" | "none">,
   ) {
     const p = await this.get(id);
     for (const [name, c] of Object.entries(connections))
@@ -526,6 +528,7 @@ export class PluginService {
         disabledSkills,
         disabledTools,
         autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
+        ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
       },
     });
   }
@@ -775,3 +778,16 @@ import {
   type ImageReply,
   needsFileExport,
 } from "../generated-images/image-policy.js";
+
+/** Keeps administrator ordering choices of tools that are still approved. */
+function orderingFor(
+  tools: readonly ApprovedTool[],
+  choices: Record<string, "chat" | "none"> | undefined,
+): { toolOrdering?: Record<string, "chat" | "none"> } {
+  if (!choices) return {};
+  const known = new Set(tools.map((t) => `${t.server}/${t.definition.name}`));
+  const kept = Object.fromEntries(
+    Object.entries(choices).filter(([key]) => known.has(key)),
+  );
+  return Object.keys(kept).length ? { toolOrdering: kept } : {};
+}
