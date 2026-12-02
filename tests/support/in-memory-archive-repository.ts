@@ -205,12 +205,36 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
     return Promise.resolve(event.automationOutcome);
   }
 
+  countReconciledEvents(
+    since: Date,
+  ): Promise<{ reconciled: number; late: number }> {
+    const events = [...this.events.values()].filter(
+      (event) =>
+        event.source === "reconcile" &&
+        Date.parse(event.receivedAt) >= since.getTime(),
+    );
+    const late = events.filter(
+      (event) => event.automationOutcome === "reconciled-late",
+    ).length;
+    return Promise.resolve({ reconciled: events.length - late, late });
+  }
+
+  /** Test hook standing in for the reconcile store's source marker. */
+  markReconciled(eventId: string): void {
+    const event = this.events.get(eventId);
+    if (event) event.source = "reconcile";
+  }
+
   listInboundEvents(
-    options: PageOptions,
+    options: PageOptions & { source?: InboundEventSummary["source"] },
   ): Promise<readonly InboundEventSummary[]> {
     return Promise.resolve(
       [...this.events.values()]
-        .filter((event) => this.isBefore(event.receivedAt, event.id, options))
+        .filter(
+          (event) =>
+            (options.source === undefined || event.source === options.source) &&
+            this.isBefore(event.receivedAt, event.id, options),
+        )
         .sort(
           (left, right) =>
             right.receivedAt.localeCompare(left.receivedAt) ||

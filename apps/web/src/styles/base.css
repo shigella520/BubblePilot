@@ -525,6 +525,11 @@ a {
   border-radius: var(--bubblepilot-radius-sm);
   background: rgba(255, 255, 255, 0.64);
 }
+button.runtime-summary-item {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .runtime-summary-item strong {
   font-size: 25px;
   letter-spacing: 0;
@@ -534,6 +539,12 @@ a {
   color: var(--bubblepilot-muted);
   font-size: 11px;
   font-style: normal;
+}
+.runtime-summary-item em.runtime-summary-warning {
+  color: var(--bubblepilot-warning);
+}
+.table-status.reconcile-tag {
+  margin-left: 6px;
 }
 .runtime-alert-list {
   display: flex;

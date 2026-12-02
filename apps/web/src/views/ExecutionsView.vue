@@ -132,6 +132,8 @@ interface Execution {
   timing?: ExecutionTiming;
   startedAt?: string | null;
   messageMatchSource?: "ordinary" | "reply" | null;
+  /** Triggered by a message that message reconciliation added. */
+  reconciled?: boolean;
   triggerEvent?: {
     schemaVersion: string;
     scheduled?: {
@@ -1097,6 +1099,11 @@ function contextSnapshotValue(
                     <CopyableId :value="item.id" /></span
                   ><span v-if="item.recoveryAttempt" class="keyline"
                     >恢复 #{{ item.recoveryAttempt }}</span
+                  ><span
+                    v-if="item.reconciled"
+                    class="keyline"
+                    title="BlueBubbles 漏推，由消息补录对账补入后触发"
+                    >补录触发</span
                   >
                 </td>
                 <td>
@@ -1317,6 +1324,10 @@ function contextSnapshotValue(
                     ? "原条件匹配"
                     : "未记录"
               }}
+            </p>
+            <p v-if="detail.reconciled">
+              消息来源：BlueBubbles
+              漏推，由消息补录对账补入后触发（补录时距发送不超过 10 分钟）
             </p>
           </section>
           <section v-if="detail.contextSnapshot" class="context-snapshot-card">

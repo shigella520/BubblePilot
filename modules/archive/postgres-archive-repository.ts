@@ -555,7 +555,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   }
 
   async listInboundEvents(
-    options: PageOptions,
+    options: PageOptions & { source?: InboundEventSummary["source"] },
   ): Promise<readonly InboundEventSummary[]> {
     const result = await this.pool.query<InboundEventRow>(
       `SELECT
@@ -568,15 +568,35 @@ export class PostgresArchiveRepository implements ArchiveRepository {
          $1::timestamptz IS NULL
          OR (received_at, id) < ($1::timestamptz, $2::uuid)
        )
+         AND ($4::text IS NULL OR source = $4)
        ORDER BY received_at DESC, id DESC
        LIMIT $3`,
       [
         options.cursor?.timestamp.toISOString() ?? null,
         options.cursor?.id ?? null,
         options.limit,
+        options.source ?? null,
       ],
     );
     return result.rows.map(inboundEventSummary);
+  }
+
+  async countReconciledEvents(
+    since: Date,
+  ): Promise<{ reconciled: number; late: number }> {
+    const result = await this.pool.query<{ reconciled: string; late: string }>(
+      `SELECT
+         count(*) FILTER (WHERE automation_outcome <> 'reconciled-late') AS reconciled,
+         count(*) FILTER (WHERE automation_outcome = 'reconciled-late') AS late
+       FROM inbound_events
+       WHERE source = 'reconcile' AND received_at >= $1`,
+      [since.toISOString()],
+    );
+    const row = result.rows[0];
+    return {
+      reconciled: Number(row?.reconciled ?? 0),
+      late: Number(row?.late ?? 0),
+    };
   }
 
   async listChats(options: PageOptions): Promise<readonly ChatSummary[]> {

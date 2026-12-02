@@ -420,6 +420,19 @@ describe.runIf(testDatabaseUrl !== undefined)(
         expect(
           (await repository.getExecution(detail!.id))?.sourceMessageId,
         ).toBe(ingested.messageId);
+        // Executions of reconciled messages are marked.
+        expect(detail?.reconciled).toBeUndefined();
+        await legacy.query(
+          "UPDATE inbound_events SET source='reconcile' WHERE external_event_id=$1",
+          [normalized.envelope.eventId],
+        );
+        expect((await repository.getExecution(detail!.id))?.reconciled).toBe(
+          true,
+        );
+        await legacy.query(
+          "UPDATE inbound_events SET source='webhook' WHERE external_event_id=$1",
+          [normalized.envelope.eventId],
+        );
       } finally {
         await legacy.end();
       }

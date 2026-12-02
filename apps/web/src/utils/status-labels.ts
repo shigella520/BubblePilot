@@ -116,6 +116,7 @@ const plainLabels = {
     DEAD_LETTERED_EXECUTIONS: "有重试耗尽的执行",
     DEGRADED_AI_PROVIDERS: "有降级的 AI Provider",
     MESSAGE_RETENTION_BACKLOG: "消息清理积压",
+    MESSAGE_RECONCILE_UNAVAILABLE: "消息补录对账失败",
     MESSAGE_RETENTION_FAILED: "消息清理失败",
     STALE_RETRYING_EXECUTIONS: "有长时间重试中的执行",
     UNKNOWN_OUTBOUND_DELIVERIES: "有发送结果未知的消息",

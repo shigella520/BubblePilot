@@ -27,3 +27,8 @@ ALTER TABLE inbound_events ADD CONSTRAINT inbound_events_automation_outcome_chec
     'matched'
   )
 );
+
+-- Dashboard filter and 24-hour counts of reconciled events.
+CREATE INDEX IF NOT EXISTS inbound_events_reconcile_received_idx
+  ON inbound_events (received_at DESC, id DESC)
+  WHERE source = 'reconcile';

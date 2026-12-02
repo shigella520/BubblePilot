@@ -323,6 +323,7 @@ describe("workflow application", () => {
           known: () => Promise.resolve(new Set()),
           markReconciled: (_provider, eventId) => {
             marked.push(eventId);
+            archive.markReconciled(eventId);
             return Promise.resolve();
           },
         },
@@ -364,6 +365,35 @@ describe("workflow application", () => {
         "new-message:fictional-reconcile-101": "matched",
         "new-message:fictional-reconcile-102": "matched",
         "new-message:fictional-reconcile-103": "reconciled-late",
+      });
+      const reconciledOnly = await background.inject({
+        method: "GET",
+        url: "/api/v1/inbound-events?source=reconcile",
+        headers: { authorization: `Bearer ${apiAccessToken}` },
+      });
+      expect(
+        reconciledOnly
+          .json<{ data: { eventId: string; source: string }[] }>()
+          .data.map((e) => [e.eventId, e.source])
+          .sort(),
+      ).toEqual([
+        ["new-message:fictional-reconcile-102", "reconcile"],
+        ["new-message:fictional-reconcile-103", "reconcile"],
+      ]);
+      const status = await background.inject({
+        method: "GET",
+        url: "/api/v1/operations/status",
+        headers: { authorization: `Bearer ${apiAccessToken}` },
+      });
+      expect(status.json()).toMatchObject({
+        data: {
+          messageReconcile: {
+            mode: "ingest",
+            last24h: { reconciled: 1, late: 1 },
+            lastErrorAt: null,
+            sinceStart: { reconciled: 1, late: 1 },
+          },
+        },
       });
       // A second pass finds nothing new.
       expect(await messageReconcilerOf(background)!.runOnce()).toMatchObject({

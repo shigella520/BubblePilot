@@ -55,6 +55,20 @@ export interface ReconcileStats {
   wouldReconcile: number;
 }
 
+/** What the dashboard shows; counts cover this process only. */
+export interface ReconcileRuntimeStatus {
+  mode: ReconcileMode;
+  lastRunAt: string | null;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  sinceStart: {
+    reconciled: number;
+    late: number;
+    wouldReconcile: number;
+    failed: number;
+  };
+}
+
 export interface MessageReconcilerDependencies {
   mode: ReconcileMode;
   source: BlueBubblesMessageSource;
@@ -102,8 +116,21 @@ export class MessageReconciler {
   private running: Promise<ReconcileStats> | null = null;
   private stopped = false;
   private readonly failures = new Map<string, number>();
+  private readonly runtime: ReconcileRuntimeStatus;
 
-  constructor(private readonly deps: MessageReconcilerDependencies) {}
+  constructor(private readonly deps: MessageReconcilerDependencies) {
+    this.runtime = {
+      mode: deps.mode,
+      lastRunAt: null,
+      lastSuccessAt: null,
+      lastErrorAt: null,
+      sinceStart: { reconciled: 0, late: 0, wouldReconcile: 0, failed: 0 },
+    };
+  }
+
+  status(): ReconcileRuntimeStatus {
+    return { ...this.runtime, sinceStart: { ...this.runtime.sinceStart } };
+  }
 
   start(): void {
     if (this.deps.mode === "off" || this.timer) return;
@@ -141,17 +168,27 @@ export class MessageReconciler {
       wouldReconcile: 0,
     };
     if (this.deps.mode === "off" || this.stopped) return stats;
+    const at = new Date(this.now()).toISOString();
+    this.runtime.lastRunAt = at;
     let cursor: number;
     try {
       const start = await this.startingCursor();
       cursor = await this.reconcileFrom(start.cursor, start.max, stats);
+      this.runtime.lastSuccessAt = at;
     } catch (error) {
+      this.runtime.lastErrorAt = at;
       this.log(
         "warn",
         { error: errorName(error) },
         "Message reconcile unavailable",
       );
       return stats;
+    } finally {
+      const total = this.runtime.sinceStart;
+      total.reconciled += stats.reconciled;
+      total.late += stats.late;
+      total.wouldReconcile += stats.wouldReconcile;
+      total.failed += stats.failed;
     }
     if (stats.reconciled || stats.late || stats.wouldReconcile || stats.failed)
       this.log(

@@ -1979,6 +1979,12 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
+        - name: source
+          in: query
+          required: false
+          description: 只返回指定来源的事件：webhook 推送，或 reconcile 消息补录对账补入。
+          schema:
+            enum: [webhook, reconcile]
       responses:
         "200":
           description: 最近的入站事件和自动化判定状态。
@@ -3459,7 +3465,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、reply 或 null，分别表示原条件、回复 Bot 消息或未记录。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
+          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、reply 或 null，分别表示原条件、回复 Bot 消息或未记录。可选 reconciled=true 表示触发消息由消息补录对账补入。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
         "404":
           $ref: "#/components/responses/Error"
   /api/v1/executions/{executionId}/ai-attempts/{attemptId}/raw-request:
@@ -3570,7 +3576,7 @@ paths:
   /api/v1/operations/status:
     get:
       operationId: getOperationsStatus
-      description: 汇总失败队列、未知出站、工作流容量、AI Provider 降级和消息内容保留任务告警，不返回正文或 Secret。
+      description: 汇总失败队列、未知出站、工作流容量、AI Provider 降级、消息内容保留任务和消息补录对账告警，不返回正文或 Secret。messageReconcile 含 mode（off、observe、ingest）、last24h（近 24 小时补录并判定 reconciled、补录超时只归档 late）、lastRunAt、lastSuccessAt、lastErrorAt 与 sinceStart（本进程启动以来 reconciled、late、wouldReconcile、failed）；最近一次对账查询失败且其后无成功时告警 MESSAGE_RECONCILE_UNAVAILABLE（warning）。
       security:
         - bearerAuth: []
         - sessionAuth: []

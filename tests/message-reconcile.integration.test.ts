@@ -70,5 +70,19 @@ describe.runIf(url !== undefined)("message reconcile store", () => {
       source: "reconcile",
       automationOutcome: "reconciled-late",
     });
+    const reconciledOnly = await archive.listInboundEvents({
+      limit: 100,
+      cursor: null,
+      source: "reconcile",
+    });
+    expect(reconciledOnly.map((e) => e.eventId)).toContain(eventId);
+    expect(reconciledOnly.every((e) => e.source === "reconcile")).toBe(true);
+    const counts = await archive.countReconciledEvents(
+      new Date(Date.now() - 60_000),
+    );
+    expect(counts.late).toBeGreaterThanOrEqual(1);
+    expect(
+      await archive.countReconciledEvents(new Date(Date.now() + 60_000)),
+    ).toEqual({ reconciled: 0, late: 0 });
   });
 });

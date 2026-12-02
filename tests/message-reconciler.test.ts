@@ -228,6 +228,28 @@ describe("message reconciler", () => {
     expect(t.store.saved).toBe(6);
   });
 
+  it("reports its last run, failures and totals since start", async () => {
+    const t = setup();
+    expect(t.reconciler.status()).toMatchObject({
+      mode: "ingest",
+      lastRunAt: null,
+      sinceStart: { reconciled: 0 },
+    });
+    t.store.saved = 0;
+    t.source.messages = [message(1), message(2, 12 * minute)];
+    t.source.unavailable = true;
+    await t.reconciler.runOnce();
+    const failed = t.reconciler.status();
+    expect(failed.lastErrorAt).toBe(new Date(now).toISOString());
+    expect(failed.lastSuccessAt).toBeNull();
+    t.source.unavailable = false;
+    await t.reconciler.runOnce();
+    expect(t.reconciler.status()).toMatchObject({
+      lastSuccessAt: new Date(now).toISOString(),
+      sinceStart: { reconciled: 1, late: 1, wouldReconcile: 0, failed: 0 },
+    });
+  });
+
   it("resets the cursor when the BlueBubbles database was replaced", async () => {
     const t = setup();
     t.store.saved = 900;

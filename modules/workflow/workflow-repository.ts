@@ -81,6 +81,8 @@ export interface WorkflowExecutionRecord {
   sourceMessageId?: string | null;
   timing?: ExecutionTiming;
   messageMatchSource?: MessageMatchSource | null;
+  /** Triggered by a message that message reconciliation added. */
+  reconciled?: boolean;
   startupClosure?: StartupExecutionClosure | null;
   triggerEvent?: BackgroundWorkflowEvent | null;
   botIdentity?: BotIdentity | null;

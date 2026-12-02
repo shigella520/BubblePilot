@@ -87,11 +87,48 @@ const operations = ref<{
         lastRedactedCount: number;
         batchLimitReached: boolean;
       };
+  messageReconcile?: {
+    mode: "off" | "observe" | "ingest";
+    last24h: { reconciled: number; late: number };
+    lastRunAt: string | null;
+    lastSuccessAt: string | null;
+    lastErrorAt: string | null;
+    sinceStart: {
+      reconciled: number;
+      late: number;
+      wouldReconcile: number;
+      failed: number;
+    };
+  };
   alerts: Array<{ code: string; severity: string; count: number }>;
 } | null>(null);
 const busy = ref(false);
 const loaded = ref(false);
 const message = ref("");
+/** Only events added by message reconciliation. */
+const reconciledOnly = ref(false);
+const inboundEventsUrl = () =>
+  reconciledOnly.value
+    ? "/api/v1/inbound-events?limit=20&source=reconcile"
+    : "/api/v1/inbound-events?limit=8";
+
+async function toggleReconciledOnly(value = !reconciledOnly.value) {
+  reconciledOnly.value = value;
+  try {
+    inboundEvents.value = await apiRequest<InboundEvent[]>(inboundEventsUrl());
+  } catch (cause) {
+    message.value = errorMessage(cause);
+  }
+}
+
+function reconcileUnavailable(
+  status: NonNullable<NonNullable<typeof operations.value>["messageReconcile"]>,
+): boolean {
+  return (
+    status.lastErrorAt !== null &&
+    (status.lastSuccessAt === null || status.lastErrorAt > status.lastSuccessAt)
+  );
+}
 
 async function loadRecentExecutions() {
   try {
@@ -123,8 +160,7 @@ async function load() {
         apiRequest<NonNullable<typeof operations.value>>(
           "/api/v1/operations/status",
         ),
-      events: () =>
-        apiRequest<InboundEvent[]>("/api/v1/inbound-events?limit=8"),
+      events: () => apiRequest<InboundEvent[]>(inboundEventsUrl()),
     });
     if (values.chats)
       counts.chats = values.chats.filter((chat) => chat.enabled).length;
@@ -245,7 +281,18 @@ onMounted(load);
           <p class="card-kicker">消息处理</p>
           <h2>消息处理判定</h2>
         </div>
-        <span class="state-badge">仅安全元数据</span>
+        <div class="row-actions">
+          <button
+            class="button tiny"
+            :class="reconciledOnly ? 'primary' : 'secondary'"
+            type="button"
+            :aria-pressed="reconciledOnly"
+            @click="toggleReconciledOnly()"
+          >
+            只看补录
+          </button>
+          <span class="state-badge">仅安全元数据</span>
+        </div>
       </div>
       <p class="panel-description">
         区分聊天未监听、无启用触发器、条件未命中和已创建执行，不展示消息正文或原始
@@ -265,7 +312,13 @@ onMounted(load);
           <tbody>
             <tr v-if="!inboundEvents.length">
               <td colspan="5" class="empty-cell">
-                {{ loaded ? "暂无入站事件" : "正在加载…" }}
+                {{
+                  !loaded
+                    ? "正在加载…"
+                    : reconciledOnly
+                      ? "暂无补录事件"
+                      : "暂无入站事件"
+                }}
               </td>
             </tr>
             <tr v-for="event in inboundEvents" :key="event.id">
@@ -275,8 +328,11 @@ onMounted(load);
                   :class="outcomeClass(event.automationOutcome)"
                   >{{ outcomeLabels[event.automationOutcome] }}</span
                 >
-                <small v-if="event.source === 'reconcile'" class="muted">
-                  补录</small
+                <span
+                  v-if="event.source === 'reconcile'"
+                  class="table-status tone-info reconcile-tag"
+                  title="BlueBubbles 漏推，由消息补录对账补入"
+                  >补录</span
                 >
                 <small class="muted"
                   ><br />{{
@@ -360,6 +416,36 @@ onMounted(load);
           <strong>{{ operations.aiProviders.degraded }}</strong>
           <em>共 {{ operations.aiProviders.configured }} 个 Provider</em>
         </RouterLink>
+        <button
+          v-if="operations.messageReconcile"
+          type="button"
+          class="runtime-summary-item"
+          title="只看补录事件"
+          @click="toggleReconciledOnly(true)"
+        >
+          <span>消息补录</span>
+          <strong>{{
+            operations.messageReconcile.mode === "off"
+              ? "已关闭"
+              : operations.messageReconcile.mode === "observe"
+                ? operations.messageReconcile.sinceStart.wouldReconcile
+                : operations.messageReconcile.last24h.reconciled +
+                  " / " +
+                  operations.messageReconcile.last24h.late
+          }}</strong>
+          <em v-if="operations.messageReconcile.mode === 'observe'"
+            >只观察 · 启动以来本应补录的条数（未入库）</em
+          >
+          <em v-else-if="operations.messageReconcile.mode === 'ingest'"
+            >补录中 · 24 小时补录并回复 / 超时只归档</em
+          >
+          <em v-else>不检查 BlueBubbles 漏推</em>
+          <em
+            v-if="reconcileUnavailable(operations.messageReconcile)"
+            class="runtime-summary-warning"
+            >最近一次对账查询 BlueBubbles 失败</em
+          >
+        </button>
         <div class="runtime-summary-item">
           <span>消息内容保留</span>
           <strong>{{

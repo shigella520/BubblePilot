@@ -195,8 +195,12 @@ export interface ArchiveRepository {
     replyWake?: { status: ReplyWakeStatus; decision: ReplyWakeDecision | null },
   ): Promise<AutomationOutcome>;
   listInboundEvents(
-    options: PageOptions,
+    options: PageOptions & { source?: InboundEventSummary["source"] },
   ): Promise<readonly InboundEventSummary[]>;
+  /** Reconciled events received since `since`, by whether they ran. */
+  countReconciledEvents(
+    since: Date,
+  ): Promise<{ reconciled: number; late: number }>;
   listChats(options: PageOptions): Promise<readonly ChatSummary[]>;
   listChatMonitoring(options: PageOptions): Promise<readonly ChatSummary[]>;
   getChatMonitoringState(providerChatId: string): Promise<boolean | null>;

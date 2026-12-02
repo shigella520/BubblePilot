@@ -167,6 +167,10 @@ const workflowExecutionStatusSchema = z.enum([
   "closed",
 ]);
 
+const inboundEventQuerySchema = pageQuerySchema.extend({
+  source: z.enum(["webhook", "reconcile"]).optional(),
+});
+
 const executionListQuerySchema = pageQuerySchema.extend({
   attention: z.enum(["unknown-outbound"]).optional(),
   status: z.string().min(1).max(200).optional(),
@@ -2123,10 +2127,11 @@ export function buildApplication(
     "/api/v1/inbound-events",
     { preHandler: requireAdmin },
     async (request) => {
-      const query = pageQuerySchema.parse(request.query);
+      const query = inboundEventQuerySchema.parse(request.query);
       const events = await repository.listInboundEvents({
         limit: query.limit + 1,
         cursor: decodeCursor(query.cursor),
+        ...(query.source === undefined ? {} : { source: query.source }),
       });
       return cursorPage(events, query.limit, (event) => ({
         timestamp: event.receivedAt,
@@ -4043,12 +4048,33 @@ export function buildApplication(
       "/api/v1/operations/status",
       { preHandler: requireAdmin },
       async () => {
-        const [workflow, providers] = await Promise.all([
+        const [workflow, providers, reconciledDay] = await Promise.all([
           workflowRepository.getRuntimeSummary(
             new Date(Date.now() - config.staleRetrySeconds * 1_000),
           ),
           options.ai?.management.listProviders() ?? Promise.resolve([]),
+          repository.countReconciledEvents(
+            new Date(Date.now() - 24 * 60 * 60 * 1_000),
+          ),
         ]);
+        const reconcileRuntime = messageReconciler?.status();
+        const messageReconcile = {
+          mode: reconcileRuntime?.mode ?? ("off" as const),
+          last24h: reconciledDay,
+          lastRunAt: reconcileRuntime?.lastRunAt ?? null,
+          lastSuccessAt: reconcileRuntime?.lastSuccessAt ?? null,
+          lastErrorAt: reconcileRuntime?.lastErrorAt ?? null,
+          sinceStart: reconcileRuntime?.sinceStart ?? {
+            reconciled: 0,
+            late: 0,
+            wouldReconcile: 0,
+            failed: 0,
+          },
+        };
+        const reconcileUnavailable =
+          messageReconcile.lastErrorAt !== null &&
+          (messageReconcile.lastSuccessAt === null ||
+            messageReconcile.lastErrorAt > messageReconcile.lastSuccessAt);
         const executionGate = options.workflow?.engine.runtimeStatus() ?? {
           active: 0,
           queued: 0,
@@ -4114,6 +4140,15 @@ export function buildApplication(
                 },
               ]
             : []),
+          ...(reconcileUnavailable
+            ? [
+                {
+                  code: "MESSAGE_RECONCILE_UNAVAILABLE",
+                  severity: "warning" as const,
+                  count: 1,
+                },
+              ]
+            : []),
           ...(messageRetentionFailed
             ? [
                 {
@@ -4148,6 +4183,7 @@ export function buildApplication(
               degraded: degradedProviders,
             },
             messageRetention,
+            messageReconcile,
             alerts,
           },
         };
