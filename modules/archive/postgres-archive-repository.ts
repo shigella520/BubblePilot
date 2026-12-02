@@ -66,6 +66,7 @@ interface InboundEventRow {
   event_type: string;
   status: "accepted" | "ignored" | "completed" | "failed";
   automation_outcome: AutomationOutcome;
+  source: "webhook" | "reconcile";
   reply_wake_status: ReplyWakeStatus | null;
   reply_wake_decision: ReplyWakeDecision | null;
   received_at: Date;
@@ -241,6 +242,7 @@ function inboundEventSummary(row: InboundEventRow): InboundEventSummary {
     eventType: row.event_type,
     ingestionStatus: row.status,
     automationOutcome: row.automation_outcome,
+    source: row.source,
     receivedAt: row.received_at.toISOString(),
   };
 }
@@ -558,7 +560,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
     const result = await this.pool.query<InboundEventRow>(
       `SELECT
          id, provider, external_event_id, correlation_id, event_type, status,
-         automation_outcome, reply_wake_status, reply_wake_result AS reply_wake_decision, received_at,
+         automation_outcome, source, reply_wake_status, reply_wake_result AS reply_wake_decision, received_at,
          (SELECT jsonb_build_object('status',j.status,'reason',j.reason,'attempts',j.attempts)
           FROM message_revision_jobs j WHERE j.event_key=inbound_events.external_event_id) archive_update
        FROM inbound_events

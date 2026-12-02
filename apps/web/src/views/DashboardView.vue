@@ -39,6 +39,7 @@ type AutomationOutcome =
   | "chat-not-monitored"
   | "evaluation-pending"
   | "evaluation-expired"
+  | "reconciled-late"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"
@@ -50,6 +51,7 @@ interface InboundEvent {
   eventType: string;
   ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
   automationOutcome: AutomationOutcome;
+  source?: "webhook" | "reconcile";
   archiveUpdate?: { status: string; reason: string | null; attempts: number };
   replyWake?: { status: string; decision: string | null } | null;
   receivedAt: string;
@@ -155,6 +157,7 @@ const outcomeLabels: Record<AutomationOutcome, string> = {
   "chat-not-monitored": "聊天未监听",
   "evaluation-pending": "等待自动化判定",
   "evaluation-expired": "判定超时未处理",
+  "reconciled-late": "补录超时，只归档",
   "not-evaluated": "未执行判定",
   "no-active-triggers": "无启用触发器",
   "no-trigger-match": "触发器未命中",
@@ -271,6 +274,9 @@ onMounted(load);
                   class="table-status"
                   :class="outcomeClass(event.automationOutcome)"
                   >{{ outcomeLabels[event.automationOutcome] }}</span
+                >
+                <small v-if="event.source === 'reconcile'" class="muted">
+                  补录</small
                 >
                 <small class="muted"
                   ><br />{{

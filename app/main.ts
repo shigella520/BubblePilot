@@ -57,6 +57,10 @@ import {
 import { ManagedBlueBubblesReplyGateway } from "../modules/integrations/bluebubbles/managed-reply-gateway.js";
 import { PostgresBlueBubblesSettingsRepository } from "../modules/integrations/bluebubbles/postgres-settings-repository.js";
 import { PendingAutomationStore } from "../modules/workflow/inbound-automation.js";
+import {
+  BlueBubblesRestMessageSource,
+  PostgresReconcileStore,
+} from "../modules/integrations/bluebubbles/message-reconciler.js";
 import { DataHousekeeping } from "../modules/maintenance/data-housekeeping.js";
 import { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
 import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
@@ -397,6 +401,13 @@ const application = buildApplication(config, repository, {
   // Answer webhooks after archiving; automation runs in the background.
   inboundAutomation: {
     store: new PendingAutomationStore(memoryService.repository.pool),
+  },
+  messageReconcile: {
+    mode: config.blueBubblesReconcileMode,
+    source: new BlueBubblesRestMessageSource(() =>
+      blueBubblesSettings.resolve(),
+    ),
+    store: new PostgresReconcileStore(memoryService.repository.pool),
   },
   dataRetention: new DataRetentionSettingsRepository(
     memoryService.repository.pool,

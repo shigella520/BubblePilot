@@ -113,6 +113,10 @@ import type { BlueBubblesSettingsService } from "../modules/integrations/bluebub
 import type { LinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
 import { blueBubblesSettingsUpdateSchema } from "../modules/integrations/bluebubbles/settings-types.js";
 import { IngestionService } from "../modules/ingestion/ingestion-service.js";
+import {
+  MessageReconciler,
+  type MessageReconcilerDependencies,
+} from "../modules/integrations/bluebubbles/message-reconciler.js";
 import { FixedWindowRateLimiter } from "../modules/reliability/rate-limiter.js";
 import { WorkflowCapacityError } from "../modules/workflow/execution-gate.js";
 import { listActionBlockDefinitions } from "../modules/workflow/action-blocks.js";
@@ -394,6 +398,14 @@ export interface ApplicationOptions {
     windowMs?: number;
     intervalMs?: number;
   };
+  /**
+   * Reconciliation of messages BlueBubbles did not push
+   * (doc/迭代需求-消息补录对账.md). Ingest mode needs `inboundAutomation`.
+   */
+  messageReconcile?: Omit<
+    MessageReconcilerDependencies,
+    "ingest" | "automate" | "recordOutcome" | "prepare" | "log"
+  >;
   logger?: boolean;
   webRoot?: string | false;
   auth?: AuthService;
@@ -736,6 +748,33 @@ export function buildApplication(
         })
       : undefined;
   if (inboundAutomation) inboundAutomations.set(application, inboundAutomation);
+  const reconcile = options.messageReconcile;
+  const messageReconciler =
+    reconcile === undefined || reconcile.mode === "off"
+      ? undefined
+      : new MessageReconciler({
+          ...reconcile,
+          ingest: (payload, correlationId) =>
+            ingestion.ingest(payload, correlationId, {
+              deferPreparation: true,
+            }),
+          automate: async (pending) => {
+            if (inboundAutomation) await inboundAutomation.accept(pending);
+            else
+              await repository.recordAutomationOutcome(
+                pending.provider,
+                pending.eventId,
+                "not-evaluated",
+              );
+          },
+          recordOutcome: (provider, eventId, outcome) =>
+            repository.recordAutomationOutcome(provider, eventId, outcome),
+          prepare: (envelope, messageId) =>
+            ingestion.prepareAutomation(envelope, messageId),
+          log: (level, details, message) =>
+            application.log[level](details, message),
+        });
+  if (messageReconciler) messageReconcilers.set(application, messageReconciler);
   const adminRateLimiter = new FixedWindowRateLimiter(
     config.adminRateLimitMax,
     config.rateLimitWindowSeconds * 1_000,
@@ -746,6 +785,7 @@ export function buildApplication(
   );
   application.addHook("onReady", () => {
     inboundAutomation?.start();
+    messageReconciler?.start();
     options.blueBubbles?.revisions?.start();
     options.memory?.start();
     options.memes?.start();
@@ -4536,6 +4576,7 @@ export function buildApplication(
   );
 
   application.addHook("onClose", async () => {
+    await messageReconciler?.stop();
     await inboundAutomation?.stop();
     await options.workflow?.engine.close?.();
     // Queued events were rejected by the engine and stay pending for the
@@ -4567,6 +4608,14 @@ export function buildApplication(
   });
 
   return application;
+}
+
+const messageReconcilers = new WeakMap<object, MessageReconciler>();
+/** Message reconciler of an application, for tests. */
+export function messageReconcilerOf(
+  application: object,
+): MessageReconciler | undefined {
+  return messageReconcilers.get(application);
 }
 
 const inboundAutomations = new WeakMap<object, InboundAutomation>();

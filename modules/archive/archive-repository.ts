@@ -23,6 +23,8 @@ export type AutomationOutcome =
   | "evaluation-pending"
   /** Still pending after the re-dispatch window; not answered any more. */
   | "evaluation-expired"
+  /** Reconciled more than 10 minutes after it was sent; archived only. */
+  | "reconciled-late"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"
@@ -49,6 +51,8 @@ export interface InboundEventSummary {
   eventType: string;
   ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
   automationOutcome: AutomationOutcome;
+  /** Pushed by the webhook or added by message reconciliation. */
+  source: "webhook" | "reconcile";
   receivedAt: string;
 }
 

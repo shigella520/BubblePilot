@@ -4816,6 +4816,7 @@ components:
         - eventType
         - ingestionStatus
         - automationOutcome
+        - source
         - receivedAt
       properties:
         id:
@@ -4838,10 +4839,14 @@ components:
             - chat-not-monitored
             - evaluation-pending
             - evaluation-expired
+            - reconciled-late
             - not-evaluated
             - no-active-triggers
             - no-trigger-match
             - matched
+        source:
+          description: webhook 推送，或消息补录对账（reconcile）补入。
+          enum: [webhook, reconcile]
         replyWake:
           type: object
           description: 已评估引用的有限诊断；旧记录或未评估时可省略，不含引用正文。

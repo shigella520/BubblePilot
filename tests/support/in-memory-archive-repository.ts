@@ -64,6 +64,7 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
       automationOutcome: archiveEnabled
         ? "evaluation-pending"
         : "chat-not-monitored",
+      source: "webhook",
       receivedAt,
     });
 
@@ -173,6 +174,7 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
         eventType: event.eventType,
         ingestionStatus: "ignored",
         automationOutcome: "unsupported-event",
+        source: "webhook",
         receivedAt: new Date().toISOString(),
       });
     }
