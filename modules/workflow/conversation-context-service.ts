@@ -262,7 +262,7 @@ export class ConversationContextService {
       await db.query("BEGIN");
       const chat = (
         await db.query<{ id: string }>(
-          `SELECT id FROM chats WHERE provider=$1 AND provider_chat_id=$2 AND enabled AND deleted_at IS NULL FOR UPDATE`,
+          `SELECT id FROM chats WHERE provider=$1 AND provider_chat_id=$2 AND enabled AND deleted_at IS NULL FOR NO KEY UPDATE`,
           [input.provider, input.providerChatId],
         )
       ).rows[0];

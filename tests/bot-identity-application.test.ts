@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
 import { hashPassword } from "../app/security.js";
-import type { BotIdentityService } from "../modules/identity/bot-identity-service.js";
+import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import { InMemoryArchiveRepository } from "./support/in-memory-archive-repository.js";
 const apiAccessToken = "fictional-api-access-token-32-chars-long";
 const config: AppConfig = {
@@ -291,5 +291,91 @@ describe("Bot identity administrator API", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("retries transient deadlock errors in BotIdentityService.work up to three attempts", async () => {
+    const claimed = {
+      id: "job-1",
+      through_index: "10",
+      message_id: "msg-1",
+      cursor_message: null,
+      workflow_id: null,
+    };
+    const deadlock = Object.assign(new Error("deadlock detected"), {
+      code: "40P01",
+    });
+    let attempts = 0;
+    const poolQuery = vi.fn((sql: string) => {
+      if (sql.includes("UPDATE bot_attribution_jobs SET status='running'")) {
+        return Promise.resolve({ rows: [claimed], rowCount: 1 });
+      }
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    });
+    const connect = vi.fn(() => {
+      attempts++;
+      const current = attempts;
+      const clientQuery = vi.fn((sql: string) => {
+        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK")
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        if (sql.includes("FROM bot_attribution_jobs WHERE id=$1"))
+          return Promise.resolve({ rows: [{ id: claimed.id }], rowCount: 1 });
+        if (sql.includes("FROM messages m WHERE m.is_from_me")) {
+          if (current === 1) return Promise.reject(deadlock);
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        }
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      });
+      return Promise.resolve({ query: clientQuery, release: vi.fn() });
+    });
+    const fakeService = Object.create(
+      BotIdentityService.prototype,
+    ) as BotIdentityService;
+    Object.defineProperty(fakeService, "pool", {
+      value: { query: poolQuery, connect },
+    });
+
+    await fakeService.work(claimed.id);
+    expect(attempts).toBe(2);
+    expect(
+      poolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("status='failed'"),
+      ),
+    ).toBe(false);
+
+    // Exhausting all three deadlock attempts marks the job failed.
+    let failAttempts = 0;
+    const failPoolQuery = vi.fn((sql: string) => {
+      if (sql.includes("UPDATE bot_attribution_jobs SET status='running'")) {
+        return Promise.resolve({ rows: [claimed], rowCount: 1 });
+      }
+      return Promise.resolve({ rows: [], rowCount: 1 });
+    });
+    const failConnect = vi.fn(() => {
+      failAttempts++;
+      const clientQuery = vi.fn((sql: string) => {
+        if (sql === "BEGIN" || sql === "ROLLBACK")
+          return Promise.resolve({ rows: [], rowCount: 0 });
+        if (sql.includes("FROM bot_attribution_jobs WHERE id=$1"))
+          return Promise.resolve({ rows: [{ id: claimed.id }], rowCount: 1 });
+        return Promise.reject(deadlock);
+      });
+      return Promise.resolve({ query: clientQuery, release: vi.fn() });
+    });
+    const failingService = Object.create(
+      BotIdentityService.prototype,
+    ) as BotIdentityService;
+    Object.defineProperty(failingService, "pool", {
+      value: { query: failPoolQuery, connect: failConnect },
+    });
+
+    await expect(failingService.work(claimed.id)).rejects.toThrow(
+      "deadlock detected",
+    );
+    expect(failAttempts).toBe(3);
+    expect(
+      failPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("status='failed'"),
+      ),
+    ).toBe(true);
   });
 });
