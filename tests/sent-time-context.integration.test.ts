@@ -154,6 +154,104 @@ describe.runIf(!!url)(
         });
       return { send, earlier, trigger, snapshot, execution, scope, load };
     }
+    async function waitForBlockedContext(blocker: number) {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const result = await db.query(
+          `SELECT 1 FROM pg_stat_activity
+           WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+           AND (query LIKE '%freeze_execution_history%' OR query LIKE 'UPDATE workflow_executions%')`,
+          [blocker],
+        );
+        if (result.rowCount) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(
+        "Context did not reach the expected database lock barrier",
+      );
+    }
+
+    it("loads context while an image summary owns the source message and inserts its chat lease", async () => {
+      const f = await fixture();
+      const job = randomUUID();
+      await db.query(
+        `INSERT INTO message_image_summaries(id,message_id,source_type,source_key,attachment_ref,status)
+         VALUES($1,$2,'attachment','fictional-image','fictional-image','processing')`,
+        [job, f.trigger.id],
+      );
+      const image = await db.connect();
+      let pending: ReturnType<typeof f.load> | undefined;
+      try {
+        await image.query("BEGIN");
+        await image.query("SET LOCAL statement_timeout='2s'");
+        const pid = (
+          await image.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")
+        ).rows[0]!.pid;
+        // Same order as PostgresImageSummaryRepository.withLockedJob:
+        // message -> summary -> content lease (whose FK takes KEY SHARE on chat).
+        await image.query("SELECT id FROM messages WHERE id=$1 FOR UPDATE", [
+          f.trigger.id,
+        ]);
+        await image.query(
+          "SELECT id FROM message_image_summaries WHERE id=$1 FOR UPDATE",
+          [job],
+        );
+        pending = f.load();
+        // Observe failures below after releasing locks; avoid an unhandled rejection
+        // when deliberately running this regression against the pre-fix function.
+        void pending.catch(() => undefined);
+        await waitForBlockedContext(pid);
+        await image.query(
+          `INSERT INTO image_summary_content_leases(chat_id,image_content_hash,strategy_fingerprint,job_id,token,expires_at)
+           VALUES($1,'fictional-hash','fictional-strategy',$2,$3,now()+interval '1 minute')
+           ON CONFLICT(chat_id,image_content_hash,strategy_fingerprint) DO UPDATE
+           SET job_id=EXCLUDED.job_id,token=EXCLUDED.token,expires_at=EXCLUDED.expires_at
+           WHERE image_summary_content_leases.expires_at<=clock_timestamp() RETURNING token`,
+          [f.snapshot.chatId, job, randomUUID()],
+        );
+        await image.query("COMMIT");
+        const loaded = await pending;
+        expect(loaded.messages.map((m) => m.providerMessageId)).toEqual([
+          f.earlier.guid,
+        ]);
+        expect(loaded.contextSnapshot.contract).toBe("raw-context-v2");
+        expect((await f.load()).contextSnapshot).toEqual(
+          loaded.contextSnapshot,
+        );
+      } finally {
+        await image.query("ROLLBACK");
+        image.release();
+        await pending?.catch(() => undefined);
+      }
+    }, 10_000);
+
+    it("still waits for an in-flight chat index allocation before freezing history", async () => {
+      const f = await fixture();
+      const writer = await db.connect();
+      let pending: ReturnType<typeof f.load> | undefined;
+      try {
+        await writer.query("BEGIN");
+        const pid = (
+          await writer.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")
+        ).rows[0]!.pid;
+        const updated = await writer.query<{ upper: string }>(
+          "UPDATE chats SET next_message_index=next_message_index+1 WHERE id=$1 RETURNING next_message_index::text AS upper",
+          [f.snapshot.chatId],
+        );
+        pending = f.load();
+        void pending.catch(() => undefined);
+        await waitForBlockedContext(pid);
+        await writer.query("COMMIT");
+        expect((await pending).contextSnapshot.historyUpperIndex).toBe(
+          updated.rows[0]!.upper,
+        );
+      } finally {
+        await writer.query("ROLLBACK");
+        writer.release();
+        await pending?.catch(() => undefined);
+      }
+    }, 10_000);
+
     it("includes late earlier images, excludes later and equal-time late messages, and freezes across restart", async () => {
       const f = await fixture();
       const image = await f.send("Fictional late picture", 10, true);

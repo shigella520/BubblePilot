@@ -225,6 +225,7 @@ interface ExecutionDetail extends Execution {
     errorCode: string | null;
     inputSummary: unknown;
     outputSummary: unknown;
+    errorSummary: string | null;
   }>;
   deliveries: Array<{
     kind?: "text" | "meme" | "generated_image";
@@ -1515,6 +1516,12 @@ function contextSnapshotValue(
                     等待前序回复
                     {{ waitSeconds(replyOrderWait(node.outputSummary) ?? 0) }}
                     秒
+                  </p>
+                  <p
+                    v-if="node.nodeType === 'load-context' && node.errorSummary"
+                    role="status"
+                  >
+                    {{ node.errorSummary }}
                   </p>
                   <AgentBudgetDetails
                     v-if="node.nodeType === 'ai-chat'"

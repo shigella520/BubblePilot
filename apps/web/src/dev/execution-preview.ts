@@ -125,11 +125,26 @@ const records = [
         : Array.from({ length: 20 }, (_, i) => ({
             id: `node-${i}`,
             nodeId: `示例步骤-${i}`,
-            nodeType: i === 0 ? "ai-chat" : "log",
+            nodeType:
+              previewOptions.has("contextFailure") && i === 0
+                ? "load-context"
+                : i === 0
+                  ? "ai-chat"
+                  : "log",
             attempt: 1,
-            status: "succeeded",
+            status:
+              previewOptions.has("contextFailure") && i === 0
+                ? "failed"
+                : "succeeded",
             durationMs: 20,
-            errorCode: null,
+            errorCode:
+              previewOptions.has("contextFailure") && i === 0
+                ? "CONTEXT_LOAD_FAILED"
+                : null,
+            errorSummary:
+              previewOptions.has("contextFailure") && i === 0
+                ? "读取聊天上下文时发生数据库死锁。"
+                : null,
             inputSummary: {},
             outputSummary: {},
           })),

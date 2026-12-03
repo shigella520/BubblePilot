@@ -1,4 +1,8 @@
 import {
+  contextLoadFailure,
+  contextLoadRetryPolicy,
+} from "./context-load-failure.js";
+import {
   conversationMessageContent,
   historyAttachmentProjection,
 } from "./conversation-prompt.js";
@@ -476,6 +480,10 @@ class RenderTextNodeHandler extends BaseNodeHandler {
 class LoadContextNodeHandler extends BaseNodeHandler {
   readonly type = "load-context" as const;
 
+  override retryPolicy(): NodeRetryPolicy {
+    return { ...contextLoadRetryPolicy };
+  }
+
   constructor(
     private readonly archive: ArchiveRepository,
     private readonly conversationContext?: ConversationContextService,
@@ -599,12 +607,14 @@ class LoadContextNodeHandler extends BaseNodeHandler {
         },
       };
     } catch (error) {
+      const failure = contextLoadFailure(error);
       throw new WorkflowExecutionError(
         "CONTEXT_LOAD_FAILED",
-        "The bounded message context could not be loaded.",
-        true,
+        failure.reason,
+        failure.retryable,
         false,
         { cause: error },
+        { contextLoadFailure: failure },
       );
     }
   }
