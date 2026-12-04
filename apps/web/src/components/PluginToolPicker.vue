@@ -4,13 +4,31 @@ interface Tool {
   server: string;
   hash: string;
   definition: { name: string; description: string };
+  ordering?: "chat";
 }
+type OrderingChoice = "chat" | "none";
 const props = defineProps<{
   tools: Tool[];
   modelValue: string[];
   disabled?: boolean;
+  /** Administrator ordering overrides keyed by `server/tool`. */
+  ordering?: Record<string, OrderingChoice>;
 }>();
-const emit = defineEmits<{ "update:modelValue": [value: string[]] }>();
+const emit = defineEmits<{
+  "update:modelValue": [value: string[]];
+  "update:ordering": [value: Record<string, OrderingChoice>];
+}>();
+const toolName = (tool: Tool) => `${tool.server}/${tool.definition.name}`;
+function orderingValue(tool: Tool): "" | OrderingChoice {
+  return props.ordering?.[toolName(tool)] ?? "";
+}
+function setOrdering(tool: Tool, event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  const next = { ...(props.ordering ?? {}) };
+  if (value === "chat" || value === "none") next[toolName(tool)] = value;
+  else delete next[toolName(tool)];
+  emit("update:ordering", next);
+}
 const query = ref("");
 const scope = ref("all");
 const keyOf = (tool: Tool) =>
@@ -102,6 +120,28 @@ function toggle(tool: Tool, event: Event) {
             selected.has(keyOf(tool)) ? "已选择" : "未选择"
           }}</span>
         </label>
+        <label
+          v-if="ordering !== undefined && selected.has(keyOf(tool))"
+          class="tool-ordering"
+        >
+          <span>调用顺序</span>
+          <select
+            :value="orderingValue(tool)"
+            :disabled="disabled"
+            @change="setOrdering(tool, $event)"
+          >
+            <option value="">
+              跟随插件声明（{{
+                tool.ordering === "chat" ? "按聊天排序" : "不排序"
+              }}）
+            </option>
+            <option value="chat">按聊天排序</option>
+            <option value="none">不排序</option>
+          </select>
+          <small
+            >按聊天排序：调用前等待同一聊天中更早的请求结束，用于会修改共享状态的工具。</small
+          >
+        </label>
         <details class="tool-description">
           <summary>查看完整描述</summary>
           <p>{{ tool.definition.description || "服务未提供描述。" }}</p>
@@ -121,6 +161,12 @@ function toggle(tool: Tool, event: Event) {
 <style scoped>
 .tool-picker {
   min-width: 0;
+}
+.tool-ordering {
+  margin-top: 8px;
+}
+.tool-ordering select {
+  max-width: 320px;
 }
 .tool-picker-heading {
   display: flex;
@@ -161,7 +207,7 @@ function toggle(tool: Tool, event: Event) {
   border: 1px solid #cbd5e1;
   border-radius: 9px;
   padding: 9px 12px;
-  background: var(--surface, #fff);
+  background: var(--bubblepilot-surface, #fff);
   color: inherit;
   font: inherit;
   min-width: 0;
@@ -183,11 +229,11 @@ function toggle(tool: Tool, event: Event) {
   margin: 14px 0;
 }
 .tool-item {
-  border: 1px solid var(--border-color, #dce2ea);
+  border: 1px solid var(--bubblepilot-line, #dce2ea);
   border-radius: 12px;
   padding: 14px;
   min-width: 0;
-  background: var(--surface, #fff);
+  background: var(--bubblepilot-surface, #fff);
 }
 .tool-item.is-selected {
   border-color: #9fbeda;

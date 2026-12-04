@@ -104,6 +104,9 @@ const environmentSchema = z
       .min(1_000)
       .max(120_000)
       .default(30_000),
+    BLUEBUBBLES_RECONCILE_MODE: z
+      .enum(["off", "observe", "ingest"])
+      .default("observe"),
     ENABLE_WEB_SEARCH: z
       .preprocess(
         (value) =>
@@ -158,7 +161,7 @@ const environmentSchema = z
       .int()
       .min(1)
       .max(256)
-      .default(4),
+      .default(6),
     WORKFLOW_QUEUE_CAPACITY: z.coerce
       .number()
       .int()
@@ -213,6 +216,7 @@ export interface AppConfig {
   blueBubblesAccessToken: string;
   blueBubblesSendMethod: "private-api" | "apple-script";
   blueBubblesRequestTimeoutMs: number;
+  blueBubblesReconcileMode: "off" | "observe" | "ingest";
   enableWebSearch?: boolean;
   searxngBaseUrl?: string;
   searxngEngines?: readonly string[];
@@ -273,6 +277,7 @@ export function loadConfig(
     blueBubblesAccessToken: parsed.BLUEBUBBLES_ACCESS_TOKEN,
     blueBubblesSendMethod: parsed.BLUEBUBBLES_SEND_METHOD,
     blueBubblesRequestTimeoutMs: parsed.BLUEBUBBLES_REQUEST_TIMEOUT_MS,
+    blueBubblesReconcileMode: parsed.BLUEBUBBLES_RECONCILE_MODE,
     enableWebSearch: parsed.ENABLE_WEB_SEARCH,
     searxngBaseUrl: parsed.SEARXNG_BASE_URL.replace(/\/+$/u, ""),
     searxngEngines,

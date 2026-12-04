@@ -405,4 +405,168 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
       ),
     ).toEqual(new Set([a.workflow, b.workflow]));
   });
+
+  async function waitForBlockedAttribution(blocker: number) {
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      const result = await db.query(
+        `SELECT 1 FROM pg_stat_activity
+         WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+           AND (query LIKE 'UPDATE messages SET bot_attribution_issue%'
+                OR query LIKE 'INSERT INTO message_bot_attributions%')`,
+        [blocker],
+      );
+      if (result.rowCount) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(
+      "Attribution job did not reach expected message lock barrier",
+    );
+  }
+
+  it("attributes a bot message while an image summary holds the message lock and inserts its chat lease", async () => {
+    const f = await fixture();
+    await service.update(f.workflow, {
+      nickname: "虚构兰博",
+      expectedVersion: 0,
+    });
+    const e = await f.execution();
+    const guid = randomUUID();
+    await f.delivery(e, guid);
+    const m = await f.message(1, guid);
+    const imageJob = randomUUID();
+    await db.query(
+      `INSERT INTO message_image_summaries(id,message_id,source_type,source_key,attachment_ref,status)
+       VALUES($1,$2,'attachment','fictional-image','fictional-image','processing')`,
+      [imageJob, m.id],
+    );
+    const attrJob = (
+      await db.query<{ id: string }>(
+        `SELECT id FROM bot_attribution_jobs WHERE message_id=$1 AND status='queued' ORDER BY created_at LIMIT 1`,
+        [m.id],
+      )
+    ).rows[0]!;
+    const image = await db.connect();
+    let pending: Promise<void> | undefined;
+    try {
+      await image.query("BEGIN");
+      await image.query("SET LOCAL statement_timeout='2s'");
+      const pid = (
+        await image.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")
+      ).rows[0]!.pid;
+      await image.query("SELECT id FROM messages WHERE id=$1 FOR UPDATE", [
+        m.id,
+      ]);
+      await image.query(
+        "SELECT id FROM message_image_summaries WHERE id=$1 FOR UPDATE",
+        [imageJob],
+      );
+      pending = service.work(attrJob.id);
+      void pending.catch(() => undefined);
+      await waitForBlockedAttribution(pid);
+      await image.query(
+        `INSERT INTO image_summary_content_leases(chat_id,image_content_hash,strategy_fingerprint,job_id,token,expires_at)
+         VALUES($1,'fictional-attr-hash','fictional-strategy',$2,$3,now()+interval '1 minute')
+         ON CONFLICT(chat_id,image_content_hash,strategy_fingerprint) DO UPDATE
+         SET job_id=EXCLUDED.job_id,token=EXCLUDED.token,expires_at=EXCLUDED.expires_at
+         WHERE image_summary_content_leases.expires_at<=clock_timestamp() RETURNING token`,
+        [f.chat, imageJob, randomUUID()],
+      );
+      await image.query("COMMIT");
+      await pending;
+      expect(
+        (
+          await db.query<{
+            author: { kind: string; workflowId: string; nickname: string };
+          }>("SELECT bot_message_author($1) author", [m.id])
+        ).rows[0]?.author,
+      ).toMatchObject({
+        kind: "bot",
+        workflowId: f.workflow,
+        nickname: "虚构兰博",
+      });
+      expect(
+        (
+          await db.query<{ status: string }>(
+            "SELECT status FROM bot_attribution_jobs WHERE id=$1",
+            [attrJob.id],
+          )
+        ).rows[0]?.status,
+      ).toBe("succeeded");
+    } finally {
+      await image.query("ROLLBACK").catch(() => undefined);
+      image.release();
+      await pending?.catch(() => undefined);
+    }
+  }, 10_000);
+
+  it("queues and links a follow-up attribution job when delivery confirms while an earlier job is running", async () => {
+    const f = await fixture();
+    await service.update(f.workflow, {
+      nickname: "虚构兰博",
+      expectedVersion: 0,
+    });
+    const e = await f.execution();
+    const deliveryId = await f.delivery(e, null);
+    const m = await f.message(1);
+    const firstJob = (
+      await db.query<{ id: string }>(
+        `SELECT id FROM bot_attribution_jobs WHERE message_id=$1 AND status='queued' ORDER BY created_at LIMIT 1`,
+        [m.id],
+      )
+    ).rows[0]!;
+    const blocker = await db.connect();
+    let pending: Promise<void> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      const pid = (
+        await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")
+      ).rows[0]!.pid;
+      await blocker.query(
+        "SELECT id FROM messages WHERE id=$1 FOR NO KEY UPDATE",
+        [m.id],
+      );
+      pending = service.work(firstJob.id);
+      void pending.catch(() => undefined);
+      await waitForBlockedAttribution(pid);
+      // Delivery confirms while firstJob is running after reading 0 matches.
+      await db.query(
+        "UPDATE outbound_deliveries SET provider_message_id=$2 WHERE id=$1",
+        [deliveryId, m.guid],
+      );
+      const followUp = (
+        await db.query<{ id: string }>(
+          `SELECT id FROM bot_attribution_jobs WHERE message_id=$1 AND status='queued' AND id<>$2`,
+          [m.id, firstJob.id],
+        )
+      ).rows[0];
+      expect(followUp).toBeDefined();
+      await blocker.query("COMMIT");
+      await pending;
+      await service.work(followUp!.id);
+      expect(
+        (
+          await db.query<{
+            author: { kind: string; workflowId: string; nickname: string };
+          }>("SELECT bot_message_author($1) author", [m.id])
+        ).rows[0]?.author,
+      ).toMatchObject({
+        kind: "bot",
+        workflowId: f.workflow,
+        nickname: "虚构兰博",
+      });
+      expect(
+        (
+          await db.query<{ bot_attribution_issue: string | null }>(
+            "SELECT bot_attribution_issue FROM messages WHERE id=$1",
+            [m.id],
+          )
+        ).rows[0]?.bot_attribution_issue,
+      ).toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK").catch(() => undefined);
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  }, 10_000);
 });

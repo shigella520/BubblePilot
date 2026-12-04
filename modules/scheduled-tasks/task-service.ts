@@ -1,3 +1,5 @@
+import { modelTimestamp } from "../shared/local-time.js";
+import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { z } from "zod";
@@ -97,6 +99,28 @@ export function publicTask(t: TaskRow) {
               : t.consumed_count - (t.status === "running" ? 1 : 0),
           )
         : [],
+  };
+}
+/**
+ * Tool-result view of a task: times in the task timezone so the model can
+ * confirm the local date and hour directly. HTTP responses and audit events
+ * keep publicTask's UTC instants.
+ */
+export function modelTaskView<
+  T extends {
+    scheduledAt: string;
+    nextScheduledAt: string | null;
+    upcoming: string[];
+    timeZone: string;
+  },
+>(task: T): T {
+  const local = (value: string) => modelTimestamp(value, task.timeZone);
+  return {
+    ...task,
+    scheduledAt: local(task.scheduledAt),
+    nextScheduledAt:
+      task.nextScheduledAt === null ? null : local(task.nextScheduledAt),
+    upcoming: task.upcoming.map(local),
   };
 }
 export class TaskService {
@@ -235,6 +259,8 @@ export class TaskService {
         definition,
         diagnostics: "metadata-only" as const,
         metadata: { capability: "scheduled-task" },
+        // Every task tool except listing changes the chat's task list.
+        ordered: name !== "list_scheduled_tasks",
         execute: async (args: string, ctx: AgentToolContext) => {
           try {
             // Reserve enough response budget BEFORE committing a mutation.
@@ -279,11 +305,13 @@ export class TaskService {
             if (name === "create_scheduled_task")
               return JSON.stringify({
                 status: "created",
-                task: publicTask(
-                  await this.create(
-                    executionId,
-                    createTaskSchema.parse(parsed),
-                    ctx,
+                task: modelTaskView(
+                  publicTask(
+                    await this.create(
+                      executionId,
+                      createTaskSchema.parse(parsed),
+                      ctx,
+                    ),
                   ),
                 ),
               });
@@ -295,7 +323,11 @@ export class TaskService {
                 workflowId: scope.workflow_id,
                 senderId: scope.sender_id,
               });
-              const output = JSON.stringify({ status: "ok", ...items });
+              const output = JSON.stringify({
+                status: "ok",
+                ...items,
+                items: items.items.map(modelTaskView),
+              });
               return output.length <= ctx.maxOutputCharacters
                 ? output
                 : JSON.stringify({
@@ -327,7 +359,10 @@ export class TaskService {
                   name === "cancel_scheduled_task",
                   ctx,
                 );
-            return JSON.stringify({ status: "ok", task: publicTask(updated) });
+            return JSON.stringify({
+              status: "ok",
+              task: modelTaskView(publicTask(updated)),
+            });
           } catch (e) {
             return JSON.stringify({
               status: "failed",
@@ -429,8 +464,10 @@ export class TaskService {
         timeZone: input.timeZone,
       });
       if (
-        JSON.stringify({ status: "created", task: publicTask(task) }).length >
-        ctx.maxOutputCharacters
+        JSON.stringify({
+          status: "created",
+          task: modelTaskView(publicTask(task)),
+        }).length > ctx.maxOutputCharacters
       )
         throw new TaskError("TASK_RESULT_BUDGET");
       ctx.signal.throwIfAborted();
@@ -550,7 +587,7 @@ export class TaskService {
         );
         if (
           ctx &&
-          JSON.stringify(publicTask(updated)).length + 100 >
+          JSON.stringify(modelTaskView(publicTask(updated))).length + 100 >
             ctx.maxOutputCharacters
         )
           throw new TaskError("TASK_RESULT_BUDGET");
@@ -725,7 +762,7 @@ export class TaskService {
       );
       if (
         ctx &&
-        JSON.stringify(publicTask(updated)).length + 100 >
+        JSON.stringify(modelTaskView(publicTask(updated))).length + 100 >
           ctx.maxOutputCharacters
       )
         throw new TaskError("TASK_RESULT_BUDGET");
@@ -894,7 +931,7 @@ export class TaskService {
         creator_real_name: string | null;
       }
     >(
-      `SELECT t.*,c.display_name AS chat_name,w.name AS workflow_name,i.real_name AS creator_real_name FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id
+      `SELECT t.*,${chatDisplayNameSql("c")} AS chat_name,w.name AS workflow_name,i.real_name AS creator_real_name FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id
    LEFT JOIN chat_participant_identities i ON i.chat_id=t.chat_id AND i.sender_id=t.creator_sender_id
    WHERE ($1::uuid IS NULL OR t.workflow_id=$1) AND ($2::uuid IS NULL OR t.chat_id=$2) AND ($3::text IS NULL OR t.creator_sender_id=$3) AND ($4::text IS NULL OR t.status=$4) AND ($7::text IS NULL OR t.lifecycle=$7) ORDER BY t.created_at DESC,t.id DESC LIMIT $5 OFFSET $6`,
       [

@@ -1,7 +1,23 @@
 <script setup lang="ts">
+import ModalShell from "../components/ModalShell.vue";
+import { enumLabel } from "../utils/status-labels";
+import LockedHint from "../components/LockedHint.vue";
+import { confirmAction } from "../services/confirm";
+import { formatDateTime, formatTime } from "../utils/format";
+import StatusBadge from "../components/StatusBadge.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
 import MemoryPanel from "../components/MemoryPanel.vue";
+import MemoryHealthBadge from "../components/MemoryHealthBadge.vue";
+import { ProgressPoller } from "../services/progress-poller";
+import {
+  chatHealth,
+  isRepairable,
+  memoryHealthPath,
+  repairErrorMessage,
+  repairNotice,
+  type MemoryHealthView,
+} from "../utils/memory-health";
 import AdminDetailDialog from "../components/AdminDetailDialog.vue";
 import {
   Download,
@@ -14,6 +30,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Users,
+  Wrench,
   X,
 } from "@lucide/vue";
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -52,53 +69,54 @@ function openChatMemory(chat: Chat, event: MouseEvent) {
   memoryChat.value = chat;
 }
 
-interface RebuildStatus {
-  chats: Array<{
-    id: string;
-    bot_memory_rebuild_required: boolean;
-  }>;
+// Long-term retrieval health for every chat in one request (R1 / R8).
+const memoryHealth = ref<MemoryHealthView | null>(null);
+const memoryHealthFailed = ref(false);
+const repairBusyIds = reactive(new Set<string>());
+async function loadMemoryHealth() {
+  try {
+    memoryHealth.value = await apiRequest<MemoryHealthView>(memoryHealthPath);
+    memoryHealthFailed.value = false;
+  } catch {
+    memoryHealthFailed.value = true;
+  }
 }
-const rebuildStatus = ref<RebuildStatus | null>(null);
-const rebuildBusyIds = reactive(new Set<string>());
-function needsRebuild(id: string, _target: "memory") {
-  void _target;
-  return (
-    rebuildStatus.value?.chats.find((c) => c.id === id)
-      ?.bot_memory_rebuild_required === true
-  );
+const memoryHealthPoller = new ProgressPoller({
+  enabled: () => !document.hidden && chats.value.length > 0,
+  load: () => apiRequest<MemoryHealthView>(memoryHealthPath),
+  apply: (value) => {
+    memoryHealth.value = value;
+    memoryHealthFailed.value = false;
+  },
+  failed: () => {
+    memoryHealthFailed.value = true;
+  },
+  intervalMs: 20_000,
+});
+function healthFor(chat: Chat) {
+  return memoryHealthFailed.value && !memoryHealth.value
+    ? null
+    : chatHealth(memoryHealth.value, chat.id);
 }
-async function loadRebuildStatus() {
-  rebuildStatus.value = null;
-  rebuildStatus.value = await apiRequest<RebuildStatus>(
-    "/api/v1/bot-attributions",
-  );
-}
-async function rebuildChat(chat: Chat, target: "memory") {
-  if (
-    !session.sensitiveActive ||
-    !needsRebuild(chat.id, target) ||
-    rebuildBusyIds.has(chat.id) ||
-    !chat.enabled
-  )
-    return;
-  rebuildBusyIds.add(chat.id);
+async function repairChatMemory(chat: Chat) {
+  if (!session.sensitiveActive) return session.requestUnlock();
+  if (repairBusyIds.has(chat.id)) return;
+  repairBusyIds.add(chat.id);
   message.value = "";
   messageIsError.value = false;
-  const label = "索引";
   try {
-    const result = await apiRequest<{ memory: boolean }>(
-      `/api/v1/chats/${chat.id}/bot-identity/rebuild`,
-      { method: "POST", body: JSON.stringify({ target }) },
-    );
-    message.value = result[target]
-      ? `「${chat.displayName || chat.providerChatId}」${label}重建已启动，请到执行与审计的历史索引查看进度。`
-      : `未启动${label}重建，请检查对应服务配置及聊天授权。`;
-    await loadRebuildStatus();
+    const result = await apiRequest<{
+      action: "backfill" | "rebuild";
+      jobIds: string[];
+    }>(`/api/v1/chats/${chat.id}/memory/repair`, { method: "POST" });
+    message.value = `「${chat.displayName || chat.providerChatId}」${repairNotice(result)}`;
   } catch (cause) {
-    message.value = errorMessage(cause);
+    message.value = repairErrorMessage(cause);
     messageIsError.value = true;
   } finally {
-    rebuildBusyIds.delete(chat.id);
+    repairBusyIds.delete(chat.id);
+    memoryHealthPoller.invalidate();
+    await loadMemoryHealth();
   }
 }
 
@@ -238,6 +256,9 @@ interface MessageMediaDetail {
     declaredMimeType: string | null;
     sizeBytes: number | null;
     summaryStatus: ImageSummaryStatus;
+    resultOrigin?: "model" | "cache" | "legacy" | null;
+    reusedAt?: string | null;
+    providerAttemptCount?: number;
     summary: string | null;
     providerName: string | null;
     model: string | null;
@@ -508,6 +529,13 @@ function updateMemoryAuthorization(state: {
       if (chat.id === state.chatId) chat.memoryAuthorized = state.enabled;
     }
   }
+  memoryHealthPoller.invalidate();
+  void loadMemoryHealth();
+}
+function closeChatMemory() {
+  memoryChat.value = null;
+  memoryHealthPoller.invalidate();
+  void loadMemoryHealth();
 }
 
 async function loadChats(reset = false) {
@@ -518,7 +546,7 @@ async function loadChats(reset = false) {
     await Promise.all([
       reset ? chatPager.first() : chatPager.refresh(),
       loadChatOptions(),
-      loadRebuildStatus(),
+      loadMemoryHealth(),
     ]);
   } catch (cause) {
     message.value = errorMessage(cause);
@@ -585,7 +613,9 @@ async function deleteChat(chat: Chat) {
   }
   const label = chat.displayName || chat.providerChatId;
   if (
-    !window.confirm(`确认删除聊天「${label}」？历史消息和执行记录仍会保留。`)
+    !(await confirmAction(
+      `确认删除聊天「${label}」？历史消息和执行记录仍会保留。`,
+    ))
   ) {
     return;
   }
@@ -686,7 +716,16 @@ async function saveParticipants() {
       },
     );
     if (participantChat.value?.id === chat.id) applyParticipantSet(updated);
-    message.value = `聊天「${chat.displayName || chat.providerChatId}」的成员映射已保存。`;
+    try {
+      await Promise.all([chatPager.refresh(), loadChatOptions()]);
+      const refreshed = chats.value.find((item) => item.id === chat.id);
+      if (refreshed && participantChat.value?.id === chat.id)
+        participantChat.value = refreshed;
+      message.value = "成员映射已保存，聊天名称已更新。";
+    } catch {
+      message.value = "成员映射已保存，但聊天名称刷新失败，请点击刷新重试。";
+      messageIsError.value = true;
+    }
   } catch (cause) {
     message.value = errorMessage(cause);
     messageIsError.value = true;
@@ -695,8 +734,11 @@ async function saveParticipants() {
   }
 }
 
+/** True once a search has run; before that the list is not "empty". */
+const searched = ref(false);
 async function search() {
   if (!session.sensitiveActive) return;
+  searched.value = true;
   busy.value = true;
   message.value = "";
   messageIsError.value = false;
@@ -871,18 +913,22 @@ watch(
 onMounted(() => {
   document.addEventListener("keydown", handleMediaKeydown);
   void Promise.all([loadChats(true), loadExports(true)]);
+  memoryHealthPoller.start();
+  // Already authorized when the page opens: show results right away.
+  if (session.sensitiveActive) void search();
 });
-onBeforeUnmount(() =>
-  document.removeEventListener("keydown", handleMediaKeydown),
-);
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", handleMediaKeydown);
+  memoryHealthPoller.stop();
+});
 </script>
 
 <template>
   <main class="page-container split-admin-page reveal">
     <aside class="admin-sidebar">
       <div>
-        <p class="eyebrow">MESSAGES</p>
-        <h2>聊天与归档</h2>
+        <p class="eyebrow">消息</p>
+        <h1>消息</h1>
       </div>
       <SectionNavigation
         :items="[
@@ -896,17 +942,11 @@ onBeforeUnmount(() =>
       </div>
     </aside>
     <div class="admin-workspace">
-      <DismissibleMessage
-        v-if="message"
-        :error="messageIsError"
-        @close="message = ''"
-        >{{ message }}</DismissibleMessage
-      >
       <section id="monitoring" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">MONITORING</p>
-            <h1>聊天监听配置</h1>
+            <p class="card-kicker">监听</p>
+            <h2>聊天监听配置</h2>
           </div>
           <button
             class="button secondary"
@@ -918,8 +958,9 @@ onBeforeUnmount(() =>
         </div>
         <p class="panel-description">
           这里列出 Webhook
-          已发现的聊天。启停操作需要二次验证，并使用版本号防止并发覆盖。
-          长期记忆授权独立于聊天监听；已授权不代表全局服务已开启或索引已完成，可点击对应聊天的“配置”调整。角色昵称和归属回填完成后，需要重建的聊天会显示重建按钮。重建需要二次验证，会更新聊天共享历史并产生模型用量；索引记录在“历史索引”。
+          已发现的聊天。启停操作需要敏感操作授权，并使用版本号防止并发覆盖。
+          “长期检索”列显示每个聊天的索引状态，点击状态或“配置”可启用、停用并查看详情；启用后自动为全部历史建立索引。出现缺失、服务异常或需重建时可点击“修复”（需要敏感操作授权；归属重建会产生模型用量），进度见「AI
+          服务 → 索引任务」。
         </p>
         <div class="table-shell">
           <table>
@@ -931,7 +972,7 @@ onBeforeUnmount(() =>
                 <th>最后发现</th>
                 <th>成员身份</th>
                 <th>监听</th>
-                <th>长期记忆授权</th>
+                <th>长期检索</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -953,9 +994,9 @@ onBeforeUnmount(() =>
                   <strong>{{ chat.displayName || "未命名聊天" }}</strong
                   ><span class="keyline">{{ chat.providerChatId }}</span>
                 </td>
-                <td>{{ chat.type }}</td>
+                <td>{{ enumLabel("chatType", chat.type) }}</td>
                 <td>{{ chat.messageCount }}</td>
-                <td>{{ new Date(chat.updatedAt).toLocaleString() }}</td>
+                <td>{{ formatDateTime(chat.updatedAt) }}</td>
                 <td>
                   <button
                     class="button secondary tiny"
@@ -983,6 +1024,8 @@ onBeforeUnmount(() =>
                 <td>
                   <button
                     class="switch-button"
+                    role="switch"
+                    :aria-checked="chat.enabled"
                     :class="{ active: chat.enabled }"
                     type="button"
                     :disabled="
@@ -1002,45 +1045,46 @@ onBeforeUnmount(() =>
                   </button>
                 </td>
                 <td>
-                  <span class="state-badge">{{
-                    chat.memoryAuthorized === true
-                      ? "已授权"
-                      : chat.memoryAuthorized === false
-                        ? "未授权"
-                        : "状态未知"
-                  }}</span>
-                  <button
-                    class="button secondary tiny"
-                    type="button"
-                    :aria-label="`配置 ${chat.displayName || chat.providerChatId} 的长期记忆`"
-                    @click="openChatMemory(chat, $event)"
-                  >
-                    配置
-                  </button>
+                  <div class="memory-health-cell">
+                    <button
+                      class="memory-health-trigger"
+                      type="button"
+                      :aria-label="`查看 ${chat.displayName || chat.providerChatId} 的长期检索`"
+                      @click="openChatMemory(chat, $event)"
+                    >
+                      <MemoryHealthBadge :health="healthFor(chat)" />
+                    </button>
+                    <button
+                      v-if="isRepairable(healthFor(chat))"
+                      class="button tiny secondary"
+                      type="button"
+                      :disabled="repairBusyIds.has(chat.id)"
+                      :aria-busy="repairBusyIds.has(chat.id)"
+                      :title="
+                        session.sensitiveActive
+                          ? '修复该聊天的长期检索'
+                          : '需要敏感操作授权，点击解锁'
+                      "
+                      @click="repairChatMemory(chat)"
+                    >
+                      <Wrench :size="14" />{{
+                        repairBusyIds.has(chat.id) ? "修复中…" : "修复"
+                      }}
+                    </button>
+                    <button
+                      class="button secondary tiny"
+                      type="button"
+                      :aria-label="`配置 ${chat.displayName || chat.providerChatId} 的长期检索`"
+                      @click="openChatMemory(chat, $event)"
+                    >
+                      配置
+                    </button>
+                  </div>
                 </td>
                 <td>
                   <div class="row-actions">
                     <button
-                      v-if="needsRebuild(chat.id, 'memory')"
-                      class="button tiny secondary"
-                      :disabled="
-                        !session.sensitiveActive ||
-                        !chat.enabled ||
-                        rebuildBusyIds.has(chat.id) ||
-                        busy
-                      "
-                      :title="
-                        !session.sensitiveActive
-                          ? '请先解锁敏感操作'
-                          : undefined
-                      "
-                      @click="rebuildChat(chat, 'memory')"
-                    >
-                      {{ rebuildBusyIds.has(chat.id) ? "处理中…" : "重建索引" }}
-                    </button>
-
-                    <button
-                      class="button tiny secondary"
+                      class="button tiny danger-ghost"
                       type="button"
                       :disabled="
                         chat.enabled ||
@@ -1073,7 +1117,6 @@ onBeforeUnmount(() =>
           :sensitive-required="false"
           @close="closeParticipantEditor"
         >
-          <p v-if="message" role="status">{{ message }}</p>
           <div v-if="participantBusy" class="empty-panel">
             <Users :size="28" /><strong>正在读取历史成员…</strong>
           </div>
@@ -1099,9 +1142,7 @@ onBeforeUnmount(() =>
                   <td>
                     <strong class="mono">{{ participant.senderId }}</strong>
                     <span class="keyline">
-                      最后出现：{{
-                        new Date(participant.lastSeenAt).toLocaleString()
-                      }}
+                      最后出现：{{ formatDateTime(participant.lastSeenAt) }}
                     </span>
                   </td>
                   <td>{{ participant.messageCount }} 条</td>
@@ -1156,22 +1197,21 @@ onBeforeUnmount(() =>
       </section>
       <AdminDetailDialog
         v-if="memoryChat"
-        :title="`长期记忆 · ${memoryChat.displayName || memoryChat.providerChatId}`"
+        :title="`长期检索 · ${memoryChat.displayName || memoryChat.providerChatId}`"
         :return-focus="memoryTrigger"
-        @close="memoryChat = null"
+        @close="closeChatMemory"
       >
         <MemoryPanel
           :key="memoryChat.id"
-          mode="chat"
-          :fixed-chat-id="memoryChat.id"
-          embedded
-          @authorization-changed="updateMemoryAuthorization"
+          :chat-id="memoryChat.id"
+          :message-count="memoryChat.messageCount"
+          @changed="updateMemoryAuthorization"
         />
       </AdminDetailDialog>
       <section id="search" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">ARCHIVE SEARCH</p>
+            <p class="card-kicker">归档搜索</p>
             <h2>消息搜索</h2>
           </div>
           <span class="state-badge">仅已监听范围</span>
@@ -1227,19 +1267,19 @@ onBeforeUnmount(() =>
         <div v-if="!session.sensitiveActive" class="empty-panel sensitive-mask">
           <Search :size="24" />
           <strong>消息正文已遮蔽</strong>
-          <span>完成二次验证后才能搜索和显示归档内容。</span>
+          <LockedHint reason="完成敏感操作授权后才能搜索和显示归档内容。" />
         </div>
         <div v-else class="message-results">
           <article v-for="item in messages" :key="item.id">
             <header>
               <strong>{{ item.chatDisplayName || item.providerChatId }}</strong
-              ><span>{{ new Date(item.sentAt).toLocaleString() }}</span>
+              ><span>{{ formatDateTime(item.sentAt) }}</span>
             </header>
             <p
               v-if="item.editedAt && item.revisionState === 'active'"
               class="muted"
             >
-              已编辑 · {{ new Date(item.editedAt).toLocaleString() }}
+              已编辑 · {{ formatDateTime(item.editedAt) }}
             </p>
             <blockquote
               v-if="item.replyTo && !item.contentRedactedAt"
@@ -1304,7 +1344,11 @@ onBeforeUnmount(() =>
                 <p>{{ item.body }}</p>
               </details>
             </template>
-            <p v-else>{{ item.body || `【${item.contentType}】` }}</p>
+            <p v-else>
+              {{
+                item.body || `【${enumLabel("contentType", item.contentType)}】`
+              }}
+            </p>
             <div
               v-if="item.linkPreview.status !== 'not-requested'"
               class="message-link-preview"
@@ -1378,8 +1422,12 @@ onBeforeUnmount(() =>
             </footer>
           </article>
           <div v-if="!messages.length" class="empty-panel">
-            <MessageCircle :size="28" /><strong>没有搜索结果</strong
-            ><span>调整聊天、关键词、发送者或时间范围后重试。</span>
+            <MessageCircle :size="28" /><strong>{{
+              searched ? "没有搜索结果" : "正在加载…"
+            }}</strong
+            ><span v-if="searched"
+              >调整聊天、关键词、发送者或时间范围后重试。</span
+            >
           </div>
         </div>
         <CursorPagination
@@ -1396,7 +1444,7 @@ onBeforeUnmount(() =>
       <section id="export" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">BOUNDED EXPORT</p>
+            <p class="card-kicker">数据导出</p>
             <h2>受控数据导出</h2>
           </div>
           <span class="state-badge">JSON Lines · 最长 31 天</span>
@@ -1463,9 +1511,7 @@ onBeforeUnmount(() =>
         <article v-if="exportPreview" class="export-preview">
           <header>
             <div>
-              <span class="table-status" :class="exportPreview.status">{{
-                exportPreview.status
-              }}</span>
+              <StatusBadge domain="dataExport" :status="exportPreview.status" />
               <h3>确认冻结范围</h3>
             </div>
             <button
@@ -1505,9 +1551,9 @@ onBeforeUnmount(() =>
             </div>
           </div>
           <p>
-            快照时间 {{ new Date(exportPreview.snapshotAt).toLocaleString() }} ·
+            快照时间 {{ formatDateTime(exportPreview.snapshotAt) }} ·
             当前阶段有效至
-            {{ new Date(exportPreview.expiresAt).toLocaleTimeString() }}
+            {{ formatTime(exportPreview.expiresAt) }}
           </p>
           <label
             v-if="exportPreview.status === 'awaiting-confirmation'"
@@ -1568,19 +1614,21 @@ onBeforeUnmount(() =>
                 <td colspan="5" class="empty-cell">暂无导出任务</td>
               </tr>
               <tr v-for="job in exportJobs" :key="job.id">
-                <td>{{ new Date(job.createdAt).toLocaleString() }}</td>
+                <td>{{ formatDateTime(job.createdAt) }}</td>
                 <td>
-                  {{ job.scope.types.join(" + ") }}
+                  {{
+                    job.scope.types
+                      .map((type) => enumLabel("exportType", type))
+                      .join("、")
+                  }}
                   <span class="keyline"
-                    >{{ new Date(job.scope.sentFrom).toLocaleString() }} —
-                    {{ new Date(job.scope.sentTo).toLocaleString() }}</span
+                    >{{ formatDateTime(job.scope.sentFrom) }} —
+                    {{ formatDateTime(job.scope.sentTo) }}</span
                   >
                 </td>
                 <td>{{ job.recordCount }}</td>
                 <td>
-                  <span class="table-status" :class="job.status">{{
-                    job.status
-                  }}</span>
+                  <StatusBadge domain="dataExport" :status="job.status" />
                 </td>
                 <td>
                   <button
@@ -1621,7 +1669,7 @@ onBeforeUnmount(() =>
     <template v-else-if="quotedMessage">
       <p class="muted">
         {{ quotedMessage.senderId || "未知发送者" }} ·
-        {{ new Date(quotedMessage.sentAt).toLocaleString() }}
+        {{ formatDateTime(quotedMessage.sentAt) }}
       </p>
       <p v-if="quotedMessage.contentRedactedAt">内容已按保留策略清理</p>
       <div
@@ -1651,25 +1699,19 @@ onBeforeUnmount(() =>
     </template>
   </AdminDetailDialog>
   <Teleport to="body">
-    <div
+    <ModalShell
       v-if="mediaMessage"
-      class="message-media-backdrop"
-      @click.self="closeMessageMedia"
-      @keyup.esc="closeMessageMedia"
+      labelledby="message-media-title"
+      @close="closeMessageMedia"
     >
-      <section
-        class="message-media-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="message-media-title"
-      >
+      <section class="message-media-dialog">
         <header class="message-media-dialog-head">
           <div>
-            <p class="card-kicker">IMAGE ARCHIVE</p>
+            <p class="card-kicker">图片归档</p>
             <h2 id="message-media-title">图片与 AI 摘要</h2>
             <span>
               {{ mediaMessage.chatDisplayName || mediaMessage.providerChatId }}
-              · {{ new Date(mediaMessage.sentAt).toLocaleString() }}
+              · {{ formatDateTime(mediaMessage.sentAt) }}
             </span>
           </div>
           <div class="message-media-dialog-actions">
@@ -1731,7 +1773,7 @@ onBeforeUnmount(() =>
               <div class="message-media-copy">
                 <header>
                   <div>
-                    <span>{{ item.sourceType }}</span>
+                    <span>{{ enumLabel("mediaSource", item.sourceType) }}</span>
                     <h3>{{ item.fileName || item.label }}</h3>
                   </div>
                   <span class="summary-state" :class="item.summaryStatus">{{
@@ -1743,7 +1785,16 @@ onBeforeUnmount(() =>
                   {{ formatMediaBytes(item.sizeBytes) }}
                 </p>
                 <div v-if="item.summary" class="message-media-summary">
-                  <span>AI 摘要</span>
+                  <span
+                    >AI 摘要 ·
+                    {{
+                      item.resultOrigin === "cache"
+                        ? "缓存复用"
+                        : item.resultOrigin === "model"
+                          ? "模型生成"
+                          : "历史记录"
+                    }}</span
+                  >
                   <p>{{ item.summary }}</p>
                 </div>
                 <p v-else class="message-media-status-copy">
@@ -1751,11 +1802,21 @@ onBeforeUnmount(() =>
                 </p>
                 <dl class="message-media-diagnostics">
                   <div>
-                    <dt>Provider</dt>
+                    <dt>
+                      {{
+                        item.resultOrigin === "cache"
+                          ? "原摘要 Provider"
+                          : "Provider"
+                      }}
+                    </dt>
                     <dd>{{ item.providerName || "—" }}</dd>
                   </div>
                   <div>
-                    <dt>模型</dt>
+                    <dt>
+                      {{
+                        item.resultOrigin === "cache" ? "原摘要模型" : "模型"
+                      }}
+                    </dt>
                     <dd>{{ item.model || "—" }}</dd>
                   </div>
                   <div>
@@ -1767,8 +1828,26 @@ onBeforeUnmount(() =>
                     </dd>
                   </div>
                   <div>
-                    <dt>尝试</dt>
-                    <dd>{{ item.attemptCount || "—" }}</dd>
+                    <dt>任务尝试</dt>
+                    <dd>{{ item.attemptCount }}</dd>
+                  </div>
+                  <div>
+                    <dt>模型调用次数</dt>
+                    <dd>{{ item.providerAttemptCount ?? "—" }}</dd>
+                  </div>
+                  <div v-if="item.generatedAt">
+                    <dt>
+                      {{
+                        item.resultOrigin === "cache"
+                          ? "原始生成时间"
+                          : "生成时间"
+                      }}
+                    </dt>
+                    <dd>{{ formatDateTime(item.generatedAt) }}</dd>
+                  </div>
+                  <div v-if="item.reusedAt">
+                    <dt>复用时间</dt>
+                    <dd>{{ formatDateTime(item.reusedAt) }}</dd>
                   </div>
                 </dl>
                 <div
@@ -1800,7 +1879,13 @@ onBeforeUnmount(() =>
                   </article>
                 </div>
                 <p v-else class="message-media-status-copy">
-                  历史任务未记录路由决策，不使用当前配置反推。
+                  {{
+                    item.resultOrigin === "cache"
+                      ? "本次摘要来自同聊天图片的缓存复用。"
+                      : item.resultOrigin === "model"
+                        ? "当前任务暂无路由记录。"
+                        : "历史任务未记录路由决策，不使用当前配置反推。"
+                  }}
                 </p>
                 <code v-if="item.errorCode" class="message-media-error">{{
                   item.errorCode
@@ -1810,11 +1895,39 @@ onBeforeUnmount(() =>
           </div>
         </div>
       </section>
-    </div>
+    </ModalShell>
   </Teleport>
+  <!-- Last in the template: a toast raised as a dialog closes (e.g. the member
+    editor failing to load) must not be placed into that closing dialog. -->
+  <DismissibleMessage
+    v-if="message"
+    :error="messageIsError"
+    @close="message = ''"
+    >{{ message }}</DismissibleMessage
+  >
 </template>
 
 <style scoped>
+.memory-health-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.memory-health-trigger {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.memory-health-trigger:hover {
+  background: var(--bubblepilot-neutral-bg);
+}
+.memory-health-trigger:focus-visible {
+  outline: 2px solid var(--bubblepilot-accent);
+  outline-offset: 2px;
+}
 .message-quote,
 .message-revision-body {
   margin: 12px 0;
@@ -1845,7 +1958,7 @@ onBeforeUnmount(() =>
   padding: 3px 9px;
   border: 1px solid currentColor;
   border-radius: 999px;
-  color: var(--color-text-muted, #776d60);
+  color: var(--bubblepilot-muted, #776d60);
   font-size: 12px;
   line-height: 1.5;
 }

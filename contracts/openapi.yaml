@@ -9,7 +9,7 @@ paths:
   /api/v1/plugins/image-export-targets:
     get:
       operationId: listImageExportTargets
-      description: Approved sandbox services with PNG or file export v1; returns allowed fileTypes. Legacy path retained. Does not enable workflows or create sandboxes.
+      description: Approved plugin services with PNG or file export v1; returns allowed fileTypes (including gif for file export v1). kind is sandbox (bound through imageReply) or generator (bound through imageGeneration); anchorTool and workspacePrefix identify the approved transport anchor and path namespace. Legacy path retained. Does not enable workflows or create sandboxes.
       security: [{ sessionAuth: [] }]
       responses:
         "200":
@@ -17,7 +17,10 @@ paths:
             description: List of pluginId,
             pluginName,
             server,
-            version and fileTypes,
+            version,
+            kind,
+            anchorTool,
+            workspacePrefix and fileTypes,
           }
         "401": { $ref: "#/components/responses/Error" }
   /api/v1/executions/{executionId}/generated-images:
@@ -57,9 +60,11 @@ paths:
       security: [{ sessionAuth: [] }]
       responses:
         "200":
-          description: Original validated attachment with Content-Disposition attachment and nosniff
+          description: Original validated attachment with Content-Disposition attachment and nosniff; GIF uses image/gif and preserves animation bytes
           content:
             application/octet-stream:
+              schema: { type: string, format: binary }
+            image/gif:
               schema: { type: string, format: binary }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -82,14 +87,18 @@ paths:
   /api/v1/plugins/attachment-targets:
     get:
       operationId: listAttachmentSandboxTargets
-      description: Approved enabled plugin services advertising attachment protocol v1. Metadata only; no sandbox is created. Publish and runtime independently revalidate the binding.
+      description: Approved enabled plugin services advertising attachment protocol v1. kind is sandbox (bound through attachmentHandling) or generator (bound through imageGeneration, with accepted image mimeTypes). Metadata only; no sandbox is created. Publish and runtime independently revalidate the binding.
       security: [{ sessionAuth: [] }]
       responses:
         "200":
           {
             description: List of pluginId,
             pluginName,
-            server and protocol version.,
+            server,
+            protocol version,
+            kind,
+            anchorTool,
+            workspacePrefix and optional mimeTypes.,
           }
         "401": { $ref: "#/components/responses/Error" }
   /api/v1/scheduled-tasks:
@@ -465,6 +474,23 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
         "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/executions/{executionId}/source-message:
+    get:
+      operationId: viewExecutionSourceMessage
+      description: 管理员且敏感解锁后读取执行绑定的触发消息；读取当前归档版本，不是触发时快照。已清理、停用聊天、调度执行或无关联时不可读取。审计 message.content.view，响应 private, no-store。
+      security:
+        - sessionAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ExecutionId"
+      responses:
+        "200":
+          description: 当前归档消息的 ID、时间、发送者、正文、撤回留存正文、修订状态和附件元数据；不含下载地址或供应商原始事件。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
           $ref: "#/components/responses/Error"
   /api/v1/executions/{executionId}/image-inputs/{imageInputId}/source:
     get:
@@ -1377,6 +1403,126 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/MemorySettingsInput"
+  /api/v1/ai/memory/purge:
+    post:
+      operationId: postapiv1aimemorypurge
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 清理历史向量数据：立即删除已被替换模型的向量、分块与索引标记，代次记录保留为“已清理”。需要敏感操作二次验证并记录审计。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/memory/health:
+    get:
+      operationId: getapiv1memoryhealth
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 所有已配置聊天的长期检索健康状态（未启用、全局已关闭、需重建、索引中、服务异常、有缺失、正常），一次查询返回。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/memory/repair:
+    post:
+      operationId: postapiv1memoryrepair
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 修复全部：对所有有缺失、服务异常或需重建的聊天执行一键修复；服务异常时先测试连接。需要敏感操作二次验证并记录审计。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/chats/{chatId}/memory/repair:
+    parameters:
+      - name: chatId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postapiv1chatschatIdmemoryrepair
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 一键修复：重排等待重试的任务，替换失败与暂停的任务为只补缺口的补建；需重建时启动归属重建。需要敏感操作二次验证并记录审计。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/system/data-retention:
+    get:
+      operationId: getapiv1systemdataretention
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 执行明细保留天数。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: putapiv1systemdataretention
+      security:
+        - sessionAuth: []
+        - bearerAuth: []
+      description: 修改执行明细保留天数；超过期限的节点、工具、路由与图片输入明细会被清理。需要敏感操作二次验证并记录审计。
+      responses:
+        "200":
+          description: 操作成功。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataRetentionInput"
   /api/v1/chats/{chatId}/memory:
     parameters:
       - name: chatId
@@ -1810,9 +1956,11 @@ paths:
       responses:
         "202":
           description: >-
-            事件已归档、被监听范围忽略或判定为重复；响应同时返回自动化判定、
-            匹配的触发器和执行 ID。只有首次调度未完成且仍为 evaluation-pending
-            的重复事件会安全恢复判定；其他重复事件不再次执行。
+            事件已归档、被监听范围忽略或判定为重复。消息归档后立即响应，
+            自动化在后台判定与执行：此时 automationOutcome 为 evaluation-pending，
+            matchedTriggerIds 与 executionIds 为空。未完成判定的事件由后台
+            每 30 秒补偿重新投递，5 分钟内未完成的记为 evaluation-expired。
+            仍为 evaluation-pending 的重复事件会安全恢复判定；其他重复事件不再次执行。
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -1831,6 +1979,12 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
+        - name: source
+          in: query
+          required: false
+          description: 只返回指定来源的事件：webhook 推送，或 reconcile 消息补录对账补入。
+          schema:
+            enum: [webhook, reconcile]
       responses:
         "200":
           description: 最近的入站事件和自动化判定状态。
@@ -1863,7 +2017,7 @@ paths:
         - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
-          description: 已启用监听的聊天列表。
+          description: 已启用监听的聊天列表。BlueBubbles direct 的 displayName 按当前聊天对端成员映射的本名、昵称、原始号码或邮箱依次取值；群聊名称不变。
         "401":
           $ref: "#/components/responses/Error"
   /api/v1/chats/{chatId}/messages:
@@ -2004,7 +2158,7 @@ paths:
         - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
-          description: 返回已发现聊天的监听状态、长期记忆授权 memoryAuthorized（无授权记录为 false）、乐观版本和消息数量，不返回正文。
+          description: 返回已发现聊天的监听状态、长期记忆授权 memoryAuthorized（无授权记录为 false）、乐观版本和消息数量，不返回正文。displayName 与聊天列表共用私聊本名、昵称、原始标识的优先级。
         "401":
           $ref: "#/components/responses/Error"
   /api/v1/chat-monitoring/{chatId}:
@@ -2108,7 +2262,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: 图片媒体和摘要诊断；摘要正文只通过该敏感消息查看接口返回。
+          description: 图片媒体和摘要诊断；摘要正文只通过该敏感消息查看接口返回。resultOrigin 为 model/cache/legacy/null，reusedAt 为可空 ISO 时间，providerAttemptCount 为当前任务真实模型调用次数（含失败、重试与降级，缓存命中不产生调用）。generatedAt 保留原摘要生成时间；缓存来源任务的调用轨迹不复制到当前任务。
         "401":
           $ref: "#/components/responses/Error"
         "403":
@@ -3293,7 +3447,7 @@ paths:
             pattern: "^\\s*(created|running|retrying|succeeded|skipped|failed|dead-lettered|closed)(\\s*,\\s*(created|running|retrying|succeeded|skipped|failed|dead-lettered|closed))*\\s*$"
       responses:
         "200":
-          description: 按创建时间倒序分页返回工作流执行列表；每项包含匹配聊天名称/ID、回复缓存统计和只读 timing 耗时概览。timing 区分实际总历时与模型/工具/回复/其他节点累计时间，缺失返回 null，运行值截至 observedAt，关闭记录不计算总历时；分项不能相加为总耗时。图片摘要等后台操作不计入回复缓存统计。无可统计的对话回复请求或 Provider 未返回缓存统计时命中率为 null。
+          description: 按创建时间倒序分页返回工作流执行列表；每项包含匹配聊天名称/ID、calledModels 字符串数组、回复缓存统计和只读 timing 耗时概览。calledModels 从本执行关联的 Provider Attempt 模型快照去重，按首次记录时间升序、同时间按模型名稳定排序，包含失败及降级尝试，不区分 Provider，无记录时为空数组；不推测未关联的后台摘要模型。timing 区分实际总历时与模型/工具/回复/其他节点累计时间，缺失返回 null，运行值截至 observedAt，关闭记录不计算总历时；分项不能相加为总耗时。图片摘要等后台操作不计入回复缓存统计。无可统计的对话回复请求或 Provider 未返回缓存统计时命中率为 null。
         "401":
           $ref: "#/components/responses/Error"
   /api/v1/executions/{executionId}:
@@ -3311,7 +3465,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、reply 或 null，分别表示原条件、回复 Bot 消息或未记录。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
+          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、reply 或 null，分别表示原条件、回复 Bot 消息或未记录。可选 reconciled=true 表示触发消息由消息补录对账补入。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
         "404":
           $ref: "#/components/responses/Error"
   /api/v1/executions/{executionId}/ai-attempts/{attemptId}/raw-request:
@@ -3422,7 +3576,7 @@ paths:
   /api/v1/operations/status:
     get:
       operationId: getOperationsStatus
-      description: 汇总失败队列、未知出站、工作流容量、AI Provider 降级和消息内容保留任务告警，不返回正文或 Secret。
+      description: 汇总失败队列、未知出站、工作流容量、AI Provider 降级、消息内容保留任务和消息补录对账告警，不返回正文或 Secret。messageReconcile 含 mode（off、observe、ingest）、last24h（近 24 小时补录并判定 reconciled、补录超时只归档 late）、lastRunAt、lastSuccessAt、lastErrorAt 与 sinceStart（本进程启动以来 reconciled、late、wouldReconcile、failed）；最近一次对账查询失败且其后无成功时告警 MESSAGE_RECONCILE_UNAVAILABLE（warning）。
       security:
         - bearerAuth: []
         - sessionAuth: []
@@ -3665,6 +3819,10 @@ paths:
                 autoSyncTools:
                   type: boolean
                   description: Opt in to hourly compatible updates for already approved tools; absent retains the saved setting (legacy default false). Does not authorize new tools, addresses, or credentials.
+                toolOrdering:
+                  type: object
+                  additionalProperties: { enum: [chat, none] }
+                  description: 'Administrator override per `server/tool`: `chat` makes calls wait for earlier requests of the same chat lane to finish, `none` disables the server''s `_meta["bubblepilot/ordering"]` declaration. Absent retains saved choices; entries for unapproved tools are dropped.'
       responses:
         "200":
           description: Operation result in data envelope
@@ -4045,6 +4203,20 @@ components:
             - conflict
             - missing
         version: *a1
+    DataRetentionInput:
+      type: object
+      additionalProperties: false
+      required:
+        - executionDetailDays
+        - expectedVersion
+      properties:
+        executionDetailDays:
+          type: integer
+          minimum: 7
+          maximum: 3650
+        expectedVersion:
+          type: integer
+          minimum: 1
     MemorySettingsInput:
       type: object
       required:
@@ -4072,13 +4244,30 @@ components:
         dimensions:
           type: integer
           minimum: 1
-          maximum: 16000
+          maximum: 4000
+          description: 请求模型按此维度输出；float32 最多 2000，float16 最多 4000（pgvector 可建索引的上限）。
+        precision:
+          enum:
+            - float32
+            - float16
+          default: float32
+          description: 向量存储精度。修改精度、维度或模型即切换代次，立即生效并从零重建索引。
+        retentionDays:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: 被替换模型的向量保留天数（默认 3），期间改回该模型可直接恢复。
         modelVersion:
           type: string
           maxLength: 200
         queryPrefix:
           type: string
           maxLength: 1000
+        timeoutSeconds:
+          type: integer
+          minimum: 5
+          maximum: 120
+          description: Embedding 请求超时（索引、查询向量、测试连接）；省略时保留已保存值，缺省 15。不属于索引代次配置，修改不会新建代次；只改此项且未更换凭据时保存不探测服务。
         expectedVersion:
           type: integer
           minimum: 0
@@ -4163,6 +4352,33 @@ components:
         cursor_index:
           { type: string, description: "诊断游标，不是已处理数量。" }
         through_index: { type: string }
+        auto_retries:
+          {
+            type: integer,
+            description: "上游错误的自动重试轮数；>0 且状态为 queued 表示等待重试。",
+          }
+        next_attempt_at:
+          {
+            type: string,
+            format: date-time,
+            description: "下次可执行时间（等待重试时为下次重试时间）。",
+          }
+        error_code:
+          {
+            type: [string, "null"],
+            description: "最近一次失败的错误码；任务之后成功时保留，作为历史参考。",
+          }
+        error_detail:
+          type: [object, "null"]
+          description: 最近一次失败的脱敏事实，不含上游响应正文、消息内容或凭据；0080 之前的失败为空。
+          properties:
+            kind: { type: string, enum: [timeout, network, http, response] }
+            httpStatus: { type: integer, minimum: 100, maximum: 599 }
+            upstreamRequestId: { type: string, maxLength: 128 }
+            upstreamCode: { type: string, maxLength: 64 }
+            elapsedMs: { type: integer, minimum: 0 }
+            timeoutMs: { type: integer, minimum: 1 }
+            at: { type: string, format: date-time }
         progress:
           $ref: "#/components/schemas/MemoryJobProgress"
     MemoryJobProgress:
@@ -4476,7 +4692,7 @@ components:
         characterLimit:
           type: integer
           minimum: 100
-          maximum: 20000
+          maximum: 60000
         expectedVersion:
           type: integer
           minimum: 0
@@ -4606,6 +4822,7 @@ components:
         - eventType
         - ingestionStatus
         - automationOutcome
+        - source
         - receivedAt
       properties:
         id:
@@ -4627,10 +4844,15 @@ components:
             - unsupported-event
             - chat-not-monitored
             - evaluation-pending
+            - evaluation-expired
+            - reconciled-late
             - not-evaluated
             - no-active-triggers
             - no-trigger-match
             - matched
+        source:
+          description: webhook 推送，或消息补录对账（reconcile）补入。
+          enum: [webhook, reconcile]
         replyWake:
           type: object
           description: 已评估引用的有限诊断；旧记录或未评估时可省略，不含引用正文。

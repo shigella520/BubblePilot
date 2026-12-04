@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import DismissibleMessage from "../DismissibleMessage.vue";
+import LockedHint from "../LockedHint.vue";
+import { confirmAction } from "../../services/confirm";
 import TaskScheduleEditor from "./TaskScheduleEditor.vue";
 import type { TaskSchedule } from "../../../../../modules/scheduled-tasks/task-schedule";
 import AdminFormDialog from "../AdminFormDialog.vue";
@@ -94,6 +97,8 @@ const workflowId = ref(""),
   busy = ref(false),
   mutating = ref(false),
   error = ref(""),
+  /** List load failed while the table is empty: explained above the table. */
+  loadError = ref(""),
   detail = ref<TaskDetail | null>(null),
   detailTask = ref<Task | null>(null),
   editing = ref<Task | null>(null),
@@ -147,7 +152,7 @@ function eventLabel(type: string) {
 async function load() {
   const ticket = ++generation;
   busy.value = true;
-  error.value = "";
+  loadError.value = "";
   try {
     const query = new URLSearchParams({
       offset: String(offset.value),
@@ -163,7 +168,9 @@ async function load() {
     items.value = data.items;
     hasMore.value = data.hasMore;
   } catch (e) {
-    if (ticket === generation) error.value = errorMessage(e);
+    if (ticket !== generation) return;
+    if (items.value.length) error.value = errorMessage(e);
+    else loadError.value = errorMessage(e);
   } finally {
     if (ticket === generation) busy.value = false;
   }
@@ -287,6 +294,20 @@ async function control(
   task: Task,
   operation: "pause" | "resume" | "skip-next",
 ) {
+  if (
+    operation !== "resume" &&
+    !(await confirmAction(
+      operation === "pause"
+        ? "暂停后不再按周期发送，直到手动恢复；暂停期间的周期不会补发。"
+        : "仅跳过下一次发送，之后的周期照常进行。",
+      {
+        title: operation === "pause" ? "暂停该周期任务？" : "跳过下一次？",
+        confirmText: operation === "pause" ? "暂停周期" : "跳过下一次",
+        danger: false,
+      },
+    ))
+  )
+    return;
   await action(async () => {
     const result = await apiRequest<Task>(
       `/api/v1/scheduled-tasks/${task.id}/${operation}`,
@@ -301,6 +322,13 @@ async function control(
   });
 }
 async function cancel(task: Task) {
+  if (
+    !(await confirmAction(
+      "取消后该任务（含所有后续周期）不再发送，且不能恢复；如本次发送已提交，仍可能送达。",
+      { title: "取消整个任务？", confirmText: "取消任务" },
+    ))
+  )
+    return;
   await action(async () => {
     const result = await apiRequest<Task>(
       `/api/v1/scheduled-tasks/${task.id}/cancel`,
@@ -362,17 +390,13 @@ onBeforeUnmount(() => generation++);
 </script>
 <template>
   <section class="admin-panel scheduled-tasks">
-    <p v-if="notice" role="status">{{ notice }}</p>
-    <header class="scheduled-tasks-heading">
+    <div class="panel-head">
       <div>
-        <p class="eyebrow">SCHEDULED TASKS</p>
+        <p class="card-kicker">定时任务</p>
         <h2>定时任务</h2>
-        <p>
-          按创建时间从新到旧排列，默认显示待执行任务。修改、暂停、跳过、取消和删除需要敏感验证。已结束任务按系统设置中的保留天数自动清理。
-        </p>
       </div>
       <button
-        class="button secondary scheduled-tasks-refresh"
+        class="button secondary"
         type="button"
         :disabled="busy || mutating"
         @click="load"
@@ -380,24 +404,30 @@ onBeforeUnmount(() => generation++);
         <RefreshCw :size="16" :class="{ 'button-spinner': busy }" />
         {{ busy ? "刷新中…" : "刷新" }}
       </button>
-    </header>
+    </div>
+    <p class="panel-description">
+      按创建时间从新到旧排列，默认显示待执行任务。修改、暂停、跳过、取消和删除需要敏感操作授权。已结束任务按下方「定时任务全局设置」中的保留天数自动清理。
+    </p>
     <div class="task-filters">
       <label
-        >工作流<select v-model="workflowId">
+        ><span>工作流</span
+        ><select v-model="workflowId">
           <option value="">全部工作流</option>
           <option v-for="w in workflows" :key="w.id" :value="w.id">
             {{ w.name }}
           </option>
         </select></label
       ><label
-        >聊天<select v-model="chatId">
+        ><span>聊天</span
+        ><select v-model="chatId">
           <option value="">全部聊天</option>
           <option v-for="c in chats" :key="c.id" :value="c.id">
             {{ c.displayName ?? c.id }}
           </option>
         </select></label
       ><label
-        >状态<select v-model="status">
+        ><span>状态</span
+        ><select v-model="status">
           <option value="">全部状态</option>
           <option v-for="(label, key) in taskLabels" :key="key" :value="key">
             {{ label }}
@@ -405,11 +435,11 @@ onBeforeUnmount(() => generation++);
         </select></label
       >
     </div>
-    <p v-if="!session.sensitiveActive">
-      请先在顶部完成敏感验证，才能修改任务或查看详情。
-    </p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <div class="table-scroll">
+    <LockedHint reason="完成敏感操作授权后才能修改任务或查看详情。" />
+    <DismissibleMessage v-if="loadError" error inline @close="loadError = ''">{{
+      loadError
+    }}</DismissibleMessage>
+    <div class="table-shell scheduled-task-table">
       <table>
         <thead>
           <tr>
@@ -559,7 +589,6 @@ onBeforeUnmount(() => generation++);
         <p v-if="deleting.status === 'delivery_unknown'">
           此任务的发送结果未知，删除不代表确认未发送，也不会重试。
         </p>
-        <p v-if="error" class="task-alert" role="alert">{{ error }}</p>
         <button
           class="button danger-ghost"
           :disabled="mutating || !session.sensitiveActive"
@@ -586,7 +615,6 @@ onBeforeUnmount(() => generation++);
             labels[editing.status]
           }}</span>
         </div>
-        <p v-if="error" class="task-alert" role="alert">{{ error }}</p>
         <section class="task-card">
           <label class="task-field"
             >任务概要<input
@@ -725,7 +753,7 @@ onBeforeUnmount(() => generation++);
             <CalendarClock :size="17" />调度规则与逐次记录
           </h3>
           <p>{{ detail.summary?.scheduleSummary }}</p>
-          <div class="table-scroll">
+          <div class="table-shell">
             <table>
               <thead>
                 <tr>
@@ -747,14 +775,19 @@ onBeforeUnmount(() => generation++);
                   </td>
                   <td>
                     {{ labels[o.status] ?? o.status
-                    }}<small v-if="o.reason_code"> · {{ o.reason_code }}</small>
+                    }}<small v-if="o.reason_code" class="diagnostic-code">
+                      · 诊断：{{ o.reason_code }}</small
+                    >
                   </td>
                   <td>
-                    <a
+                    <RouterLink
                       v-if="o.execution_id"
-                      :href="`#/executions?executionId=${encodeURIComponent(o.execution_id)}`"
+                      :to="{
+                        path: '/executions',
+                        query: { executionId: o.execution_id },
+                      }"
                       @click="detail = null"
-                      >详情</a
+                      >详情</RouterLink
                     ><span v-else>—</span>
                   </td>
                 </tr>
@@ -812,14 +845,17 @@ onBeforeUnmount(() => generation++);
                 timeZone: detail.task.timezone,
               })
             }}</time>
-            <p v-if="run.reason_code" class="task-help">
-              {{ run.reason_code }}
+            <p v-if="run.reason_code" class="task-help diagnostic-code">
+              诊断：{{ run.reason_code }}
             </p>
-            <a
+            <RouterLink
               class="task-execution-link"
-              :href="`#/executions?executionId=${encodeURIComponent(run.execution_id)}`"
+              :to="{
+                path: '/executions',
+                query: { executionId: run.execution_id },
+              }"
               @click="detail = null"
-              >查看执行详情 →</a
+              >查看执行详情 →</RouterLink
             >
           </article>
         </section>
@@ -839,8 +875,8 @@ onBeforeUnmount(() => generation++);
                   })
                 }}</time>
               </div>
-              <p v-if="event.reason_code" class="task-help">
-                {{ event.reason_code }}
+              <p v-if="event.reason_code" class="task-help diagnostic-code">
+                诊断：{{ event.reason_code }}
               </p>
             </li>
           </ol>
@@ -853,6 +889,14 @@ onBeforeUnmount(() => generation++);
         </div>
       </div>
     </AdminDetailDialog>
+    <!-- Toasts after the dialogs: a toast raised as a dialog closes must not
+      be placed into that closing dialog. -->
+    <DismissibleMessage v-if="notice" @close="notice = ''">{{
+      notice
+    }}</DismissibleMessage>
+    <DismissibleMessage v-if="error" error @close="error = ''">{{
+      error
+    }}</DismissibleMessage>
   </section>
 </template>
 <style scoped>
@@ -870,14 +914,6 @@ footer {
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.scheduled-tasks-heading {
-  align-items: flex-start;
-}
-.scheduled-tasks-refresh {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  white-space: nowrap;
-}
 .task-filters label,
 .task-editor label {
   display: grid;
@@ -890,24 +926,8 @@ footer {
 .task-filters label {
   min-width: 0;
 }
-.table-scroll {
-  overflow: auto;
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.scheduled-tasks > .table-scroll > table {
+.scheduled-task-table > table {
   min-width: 1040px;
-}
-th {
-  white-space: nowrap;
-}
-th,
-td {
-  text-align: left;
-  padding: 12px;
-  border-bottom: 1px solid #e5e7eb;
 }
 td:first-child {
   min-width: 160px;
@@ -1232,14 +1252,6 @@ textarea {
 .task-timeline strong {
   font-size: 14px;
   font-weight: 500;
-}
-.task-alert {
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: #fff0ed;
-  color: var(--bubblepilot-danger);
-  font-size: 13px;
-  margin: 0;
 }
 @media (max-width: 600px) {
   .task-card {

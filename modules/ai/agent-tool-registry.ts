@@ -13,6 +13,12 @@ export interface MultimodalToolResult {
 export interface RegisteredAgentTool {
   definition: AiToolDefinition;
   metadata?: Record<string, unknown>;
+  /**
+   * Changes state a later request in the same chat may depend on: calls wait
+   * for earlier requests of the chat lane to finish
+   * (doc/迭代需求-聊天并行编排.md §2.4).
+   */
+  ordered?: boolean;
   execute(
     argumentsJson: string,
     context: AgentToolContext,

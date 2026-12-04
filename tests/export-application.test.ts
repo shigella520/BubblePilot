@@ -51,6 +51,7 @@ describe("bounded data export API", () => {
       blueBubblesAccessToken: "fictional-bluebubbles-token",
       blueBubblesSendMethod: "private-api",
       blueBubblesRequestTimeoutMs: 30_000,
+      blueBubblesReconcileMode: "off",
       monitoredChatIds: new Set(),
       messageRetentionDays: 90,
       webhookBodyLimitBytes: 1_048_576,

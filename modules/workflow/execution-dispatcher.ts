@@ -1,15 +1,15 @@
 import type { MessageEnvelope } from "../ingestion/message-envelope.js";
-import type { ConversationContextTrigger } from "./conversation-context-service.js";
-import type { AutomationResult, MessageAutomation } from "./workflow-engine.js";
+import type {
+  AutomationOptions,
+  AutomationResult,
+  MessageAutomation,
+} from "./workflow-engine.js";
 
 export interface WorkflowExecutionDispatcher {
   readonly mode: "in-process" | "external-worker";
   dispatch(
     envelope: MessageEnvelope,
-    options?: {
-      contextTrigger?: ConversationContextTrigger;
-      retryPending?: boolean;
-    },
+    options?: AutomationOptions,
   ): Promise<AutomationResult>;
 }
 
@@ -20,10 +20,7 @@ export class InProcessWorkflowExecutionDispatcher implements WorkflowExecutionDi
 
   dispatch(
     envelope: MessageEnvelope,
-    options?: {
-      contextTrigger?: ConversationContextTrigger;
-      retryPending?: boolean;
-    },
+    options?: AutomationOptions,
   ): Promise<AutomationResult> {
     return this.automation.handleMessage(envelope, options);
   }

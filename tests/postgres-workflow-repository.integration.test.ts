@@ -171,6 +171,50 @@ describe.runIf(testDatabaseUrl !== undefined)(
         expect(
           page.find((x) => x.id === empty)?.timing?.categories.model,
         ).toEqual({ durationMs: null, count: 0, recordedCount: 0 });
+        expect(page.find((x) => x.id === id)?.calledModels).toEqual([
+          "fictional",
+        ]);
+        expect(page.find((x) => x.id === empty)?.calledModels).toEqual([]);
+        // Deliberately insert out of order: first use determines display order,
+        // even when it failed; provider snapshots do not split identical models.
+        for (const [sequence, model, createdAt, status, providerName] of [
+          [3, "fictional-a", "2025-01-02T00:00:00Z", "succeeded", "Provider A"],
+          [4, "fictional-z", "2025-01-01T00:00:00Z", "failed", "Provider A"],
+          [5, "fictional-z", "2025-01-03T00:00:00Z", "succeeded", "Provider B"],
+          [6, "fictional-b", "2025-01-02T00:00:00Z", "succeeded", "Provider B"],
+        ] as const)
+          await db.query(
+            `INSERT INTO ai_provider_attempts(id,execution_id,node_id,route_id,route_version,provider_id,provider_name,provider_version,model,round,sequence,status,selection_health_state,health_state,duration_ms,created_at)
+             VALUES($1,$2,'ai',$3,1,$4,$5,1,$6,1,$7,$8,'healthy','healthy',0,$9)`,
+            [
+              randomUUID(),
+              id,
+              route,
+              provider,
+              providerName,
+              model,
+              sequence,
+              status,
+              createdAt,
+            ],
+          );
+        await db.query(
+          "UPDATE ai_providers SET model='fictional-current-config' WHERE id=$1",
+          [provider],
+        );
+        const modelsPage = await repository.listExecutions({
+          limit: 100,
+          cursor: null,
+        });
+        expect(modelsPage.find((x) => x.id === id)?.calledModels).toEqual([
+          "fictional-z",
+          "fictional-a",
+          "fictional-b",
+          "fictional",
+        ]);
+        expect(modelsPage.find((x) => x.id === empty)?.calledModels).toEqual(
+          [],
+        );
         await db.query(
           `UPDATE workflow_executions SET status='closed',startup_closure='{"closedAt":"2026-01-01T00:00:10Z"}' WHERE id=$1`,
           [empty],
@@ -343,6 +387,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       const normalized = new BlueBubblesWebhookAdapter().normalize(
         newMessageWebhook({
           messageGuid: `fake-workflow-message-${suffix}`,
+          senderAddress: `fake-chat-${suffix}`,
           chatGuid: `iMessage;-;fake-chat-${suffix}`,
           chatDisplayName: `Fictional chat ${suffix}`,
           text: "/db run",
@@ -353,7 +398,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       if (normalized.kind !== "message") {
         return;
       }
-      await archive.ingestMessage(normalized.envelope, true);
+      const ingested = await archive.ingestMessage(normalized.envelope, true);
 
       const gateway = new ConfirmingReplyGateway();
       const engine = new WorkflowEngine(
@@ -364,6 +409,33 @@ describe.runIf(testDatabaseUrl !== undefined)(
       const duplicate = await engine.handleMessage(normalized.envelope);
       const detail = await repository.getExecution(first.executionIds[0] ?? "");
 
+      expect(detail?.sourceMessageId).toBe(ingested.messageId);
+      const legacy = new Client({ connectionString: connection });
+      await legacy.connect();
+      try {
+        await legacy.query(
+          "UPDATE workflow_executions SET source_message_id=NULL WHERE id=$1",
+          [detail!.id],
+        );
+        expect(
+          (await repository.getExecution(detail!.id))?.sourceMessageId,
+        ).toBe(ingested.messageId);
+        // Executions of reconciled messages are marked.
+        expect(detail?.reconciled).toBeUndefined();
+        await legacy.query(
+          "UPDATE inbound_events SET source='reconcile' WHERE external_event_id=$1",
+          [normalized.envelope.eventId],
+        );
+        expect((await repository.getExecution(detail!.id))?.reconciled).toBe(
+          true,
+        );
+        await legacy.query(
+          "UPDATE inbound_events SET source='webhook' WHERE external_event_id=$1",
+          [normalized.envelope.eventId],
+        );
+      } finally {
+        await legacy.end();
+      }
       expect(first.executionIds).toHaveLength(1);
       expect(duplicate.executionIds).toEqual(first.executionIds);
       expect(gateway.commands).toHaveLength(1);
@@ -413,13 +485,40 @@ describe.runIf(testDatabaseUrl !== undefined)(
           expect.objectContaining({
             id: first.executionIds[0],
             providerChatId: `iMessage;-;fake-chat-${suffix}`,
-            chatDisplayName: `Fictional chat ${suffix}`,
+            chatDisplayName: `fake-chat-${suffix}`,
             cachedPromptTokens: null,
             cacheEligiblePromptTokens: 0,
             cacheHitRate: null,
           }),
         ]),
       );
+
+      const namedChat = (
+        await archive.listChats({ limit: 100, cursor: null })
+      ).find(
+        (chat) =>
+          chat.providerChatId === normalized.envelope.chat.providerChatId,
+      )!;
+      await archive.saveChatParticipantIdentities({
+        chatId: namedChat.id,
+        expectedVersion: 1,
+        identities: [
+          {
+            senderId: `fake-chat-${suffix}`,
+            realName: "虚构本名",
+            nickname: "虚构昵称",
+          },
+        ],
+      });
+      expect(
+        (await repository.getExecution(first.executionIds[0]!))
+          ?.chatDisplayName,
+      ).toBe("虚构本名");
+      expect(
+        (await repository.listExecutions({ limit: 100, cursor: null })).find(
+          (e) => e.id === first.executionIds[0],
+        )?.chatDisplayName,
+      ).toBe("虚构本名");
 
       // Fictional delivery: closing resolves attention without rewriting delivery history.
       const attentionDatabase = new Client({

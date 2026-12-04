@@ -17,6 +17,7 @@ interface Target {
   pluginId: string;
   pluginName: string;
   server: string;
+  kind?: "sandbox" | "generator";
   fileTypes?: string[];
 }
 const targets = ref<Target[]>([]),
@@ -38,8 +39,11 @@ onMounted(async () => {
     if (active) loading.value = false;
   }
 });
+// Image generators are bound separately in the image generation section.
 const candidates = computed(() =>
-  targets.value.filter((t) => props.pluginIds.includes(t.pluginId)),
+  targets.value.filter(
+    (t) => t.kind !== "generator" && props.pluginIds.includes(t.pluginId),
+  ),
 );
 const selected = computed(() =>
   candidates.value.find(
@@ -54,6 +58,7 @@ const allowed = computed<ReplyFileType[]>(
 const labels: Record<ReplyFileType, string> = {
   png: "PNG 图片",
   jpeg: "JPEG 图片",
+  gif: "GIF 动图",
   pdf: "PDF 文档",
   xlsx: "Excel 表格",
   csv: "CSV 数据",
@@ -118,7 +123,7 @@ function choose(value: string) {
     </div>
     <p>
       允许将本次沙箱中的一个文件发到当前聊天，可配说明文字。图片最多 8
-      MiB，其他文件最多 20 MiB。
+      MiB，其他文件最多 20 MiB。GIF 保留动画，最多 200 帧、累计 6400 万像素。
     </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="loading">正在读取已批准的图片导出能力…</p>
@@ -174,7 +179,7 @@ function choose(value: string) {
 .image-reply-settings {
   display: grid;
   gap: 10px;
-  border-top: 1px solid var(--bubblepilot-border, #dbe3ec);
+  border-top: 1px solid var(--bubblepilot-line, #dbe3ec);
   padding-top: 16px;
   min-width: 0;
 }
@@ -207,7 +212,7 @@ select {
   flex-wrap: wrap;
   gap: 10px 18px;
   min-width: 0;
-  border: 1px solid var(--bubblepilot-border, #dbe3ec);
+  border: 1px solid var(--bubblepilot-line, #dbe3ec);
   border-radius: 10px;
   padding: 12px;
 }

@@ -5,7 +5,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 /** Fictional local fixture. No production data, credentials, or message gateway. */
-export async function startMockMcp(port = 0) {
+export async function startMockMcp(
+  port = 0,
+  options: { register?: (server: McpServer) => void } = {},
+) {
   const sessions = new Map<
     string,
     { server: McpServer; transport: StreamableHTTPServerTransport }
@@ -24,6 +27,7 @@ export async function startMockMcp(port = 0) {
           name: "fictional-public-data",
           version: "1.0.0",
         });
+        options.register?.(server);
         server.registerTool(
           "lookup",
           {

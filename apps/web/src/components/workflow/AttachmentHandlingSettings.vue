@@ -19,14 +19,18 @@ interface Target {
   pluginId: string;
   pluginName: string;
   server: string;
+  kind?: "sandbox" | "generator";
 }
 const targets = ref<Target[]>([]);
 const loading = ref(true);
 const error = ref("");
 const showLimits = ref(false);
 const draft = ref(attachmentLimitsSchema.parse({}));
+// Image generators are bound separately in the image generation section.
 const candidates = computed(() =>
-  targets.value.filter((t) => props.pluginIds.includes(t.pluginId)),
+  targets.value.filter(
+    (t) => t.kind !== "generator" && props.pluginIds.includes(t.pluginId),
+  ),
 );
 const selected = computed(() =>
   candidates.value.find(
@@ -182,13 +186,13 @@ function applyLimits() {
 .attachment-settings {
   display: grid;
   gap: 12px;
-  border-top: 1px solid var(--border-color, #e5e7eb);
+  border-top: 1px solid var(--bubblepilot-line, #e5e7eb);
   padding-top: 16px;
   margin-top: 16px;
 }
 .attachment-settings p {
   font-size: 13px;
-  color: var(--text-muted, #64748b);
+  color: var(--bubblepilot-muted, #64748b);
   line-height: 1.6;
 }
 .attachment-settings label,

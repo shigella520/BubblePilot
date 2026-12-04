@@ -76,8 +76,13 @@ export interface StartupExecutionClosure {
 }
 
 export interface WorkflowExecutionRecord {
+  /** Distinct model snapshots, ordered by their first recorded attempt (list only). */
+  calledModels?: readonly string[];
+  sourceMessageId?: string | null;
   timing?: ExecutionTiming;
   messageMatchSource?: MessageMatchSource | null;
+  /** Triggered by a message that message reconciliation added. */
+  reconciled?: boolean;
   startupClosure?: StartupExecutionClosure | null;
   triggerEvent?: BackgroundWorkflowEvent | null;
   botIdentity?: BotIdentity | null;
@@ -103,6 +108,8 @@ export interface WorkflowExecutionRecord {
   startedAt: string | null;
   completedAt: string | null;
   createdAt: string;
+  /** Node, tool and route details were removed by the retention policy. */
+  detailsPurgedAt?: string | null;
   cachedPromptTokens: number | null;
   cacheEligiblePromptTokens: number;
   cacheHitRate: number | null;

@@ -2,7 +2,10 @@ import {
   attachmentContextMessage,
   attachmentMetadataCharacters,
 } from "../attachments/attachment-catalogue.js";
-import { messageRevisionNotice } from "../archive/message-revision.js";
+import {
+  conversationMessageContent,
+  historyAttachmentProjection,
+} from "./conversation-prompt.js";
 import type {
   ReplyPreview,
   RevisionState,
@@ -19,6 +22,11 @@ import {
 } from "../ingestion/link-preview.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 import type { ContextRuntimeSettings } from "./context-settings-types.js";
+import {
+  readExecutionHistoryBoundary,
+  withExecutionHistory,
+  type ExecutionHistoryBoundary,
+} from "./execution-history-filter.js";
 interface MessageRow {
   revision_state: RevisionState;
   edited_at: Date | null;
@@ -93,19 +101,24 @@ export function retainedWindowCount(
     : count - Math.floor((count - base) / buffer) * buffer;
 }
 export interface ConversationContextSnapshot {
-  contract: "raw-context-v1";
+  contract: "raw-context-v1" | "raw-context-v2";
   chatId: string;
   triggerMessageIndex: string;
   afterMessageIndex: string;
   settings: ContextRuntimeSettings;
   settingsVersion: number;
   compatibilityInitialized: boolean;
+  /** Frozen membership, metadata only. Content is still checked at read time. */
+  messageIds?: string[];
+  historyUpperIndex?: string;
+  historyBeforeSentAt?: string;
 }
 export interface ConversationContextTrigger {
   triggerMessageIndex: string;
   contextSnapshot: ConversationContextSnapshot;
 }
 export interface ConversationContextLoadInput {
+  timeZone?: string;
   executionId: string | null;
   provider: string;
   providerChatId: string;
@@ -175,32 +188,17 @@ function contextMessage(row: MessageRow): IndexedContextMessage {
   };
 }
 
-function messageCharacters(message: ContextMessage): number {
-  const previewCharacters = message.linkPreview.items.reduce(
-    (total, item) =>
-      total +
-      item.url.length +
-      (item.title?.length ?? 0) +
-      (item.summary?.length ?? 0) +
-      (item.siteName?.length ?? 0),
-    0,
-  );
-  const attachmentCharacters = attachmentMetadataCharacters(
-    attachmentContextMessage(message),
-  );
-  const imageSummaryCharacters = (message.imageSummaries ?? []).reduce(
-    (total, summary) =>
-      total +
-      (summary.status === "succeeded" ? (summary.summary?.length ?? 0) : 0),
-    0,
-  );
+export function contextMessageCharacters(
+  message: ContextMessage,
+  timeZone = "UTC",
+): number {
   return (
-    message.body.length +
-    messageRevisionNotice(message).length +
-    (message.replyTo ? JSON.stringify(message.replyTo).length : 0) +
-    previewCharacters +
-    attachmentCharacters +
-    imageSummaryCharacters
+    conversationMessageContent(
+      message,
+      timeZone,
+      "chat_history",
+      historyAttachmentProjection(message, new Set()),
+    ).length + attachmentMetadataCharacters(attachmentContextMessage(message))
   );
 }
 
@@ -213,13 +211,14 @@ function messageCharacters(message: ContextMessage): number {
 export function fitContextMessages(
   messages: readonly ContextMessage[],
   characterLimit: number,
+  timeZone = "UTC",
 ): readonly ContextMessage[] {
   const selected: ContextMessage[] = [];
   let characters = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) continue;
-    const size = messageCharacters(message);
+    const size = contextMessageCharacters(message, timeZone);
     if (characters + size > characterLimit) {
       if (selected.length === 0) selected.unshift(message);
       break;
@@ -263,7 +262,7 @@ export class ConversationContextService {
       await db.query("BEGIN");
       const chat = (
         await db.query<{ id: string }>(
-          `SELECT id FROM chats WHERE provider=$1 AND provider_chat_id=$2 AND enabled AND deleted_at IS NULL FOR UPDATE`,
+          `SELECT id FROM chats WHERE provider=$1 AND provider_chat_id=$2 AND enabled AND deleted_at IS NULL FOR NO KEY UPDATE`,
           [input.provider, input.providerChatId],
         )
       ).rows[0];
@@ -310,22 +309,26 @@ export class ConversationContextService {
         previous.settings.includeFromMe === settings.includeFromMe;
       const after = same ? previous.afterMessageIndex : "0";
       const values = [chat.id, trigger, settings.includeFromMe, after];
-      const count = Number(
-        (
-          await db.query<{ count: string }>(
-            `SELECT count(*)::text FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.message_index<$2 AND m.message_index>$4 AND ${this.eligible()}`,
-            values,
-          )
-        ).rows[0]?.count ?? 0,
-      );
+      // A fresh window keeps min(count, base) rows, and OFFSET past the end
+      // returns no row, so OFFSET base alone gives the same answer without
+      // counting the whole history. A continued window starts from the
+      // previous boundary, so its count stays small.
       const keep = same
         ? retainedWindowCount(
-            count,
+            Number(
+              (
+                await db.query<{ count: string }>(
+                  `SELECT count(*)::text FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.message_index<$2 AND m.message_index>$4 AND ${this.eligible()}`,
+                  values,
+                )
+              ).rows[0]?.count ?? 0,
+            ),
             settings.baseMessageWindow,
             settings.redundancyMessageWindow,
           )
-        : Math.min(count, settings.baseMessageWindow);
+        : settings.baseMessageWindow;
       // Find the last omitted actual row, rather than treating index gaps as messages.
+      // Backward scan of (chat_id, message_index) from the trigger, stopping at keep+1.
       const omitted = (
         await db.query<{ message_index: string }>(
           `SELECT m.message_index::text FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.message_index<$2 AND m.message_index>$4 AND ${this.eligible()} ORDER BY m.message_index DESC OFFSET $5 LIMIT 1`,
@@ -399,8 +402,9 @@ export class ConversationContextService {
     input: ConversationContextLoadInput,
   ): Promise<ConversationContextResult> {
     // Store the fallback before reading evidence so subsequent retries keep its boundary.
-    const snapshot =
-      input.contextSnapshot?.contract === "raw-context-v1"
+    let snapshot =
+      input.contextSnapshot?.contract === "raw-context-v1" ||
+      input.contextSnapshot?.contract === "raw-context-v2"
         ? input.contextSnapshot
         : input.idleExecutionId
           ? await this.snapshotForIdle(input)
@@ -415,8 +419,89 @@ export class ConversationContextService {
               })
             ).contextSnapshot;
     const db = await this.pool.connect();
+    // Read once per load; queries over many rows inline it instead of calling
+    // execution_history_allows() per row. Only read after the freeze below.
+    let history: ExecutionHistoryBoundary | undefined;
+    const historyBoundary = async () =>
+      (history ??= await readExecutionHistoryBoundary(db, input.executionId));
     try {
-      await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      // Freeze once at the first read, not when the webhook creates its trigger.
+      // The short transaction also persists window membership before returning it.
+      await db.query("BEGIN");
+      if (input.executionId && !input.idleExecutionId) {
+        const boundary = (
+          await db.query<{
+            boundary: {
+              upperIndex?: string;
+              beforeSentAt?: string;
+              window?: ConversationContextSnapshot;
+            } | null;
+          }>("SELECT freeze_execution_history($1) AS boundary", [
+            input.executionId,
+          ])
+        ).rows[0]?.boundary;
+        if (boundary?.upperIndex) {
+          await db.query(
+            "SELECT id FROM workflow_executions WHERE id=$1 FOR UPDATE",
+            [input.executionId],
+          );
+          const saved = (
+            await db.query<{ window: ConversationContextSnapshot | null }>(
+              "SELECT history_boundary->'window' AS window FROM workflow_executions WHERE id=$1",
+              [input.executionId],
+            )
+          ).rows[0]?.window;
+          if (saved) snapshot = saved;
+          else {
+            // Preserve the existing buffered-window budget, but choose its members
+            // chronologically from the entire frozen range, including late arrivals.
+            const values = [
+              snapshot.chatId,
+              snapshot.triggerMessageIndex,
+              snapshot.settings.includeFromMe,
+              snapshot.afterMessageIndex,
+            ];
+            const boundaryFilter = await historyBoundary();
+            const counted = withExecutionHistory(values, boundaryFilter);
+            const count = Number(
+              (
+                await db.query<{ n: string }>(
+                  `SELECT count(*)::text AS n FROM messages m JOIN chats c ON c.id=m.chat_id
+               WHERE m.chat_id=$1 AND m.message_index>$4 AND ${counted.sql}
+               AND $2::bigint IS NOT NULL AND ${this.eligible()}`,
+                  counted.values,
+                )
+              ).rows[0]?.n ?? 0,
+            );
+            const keep = retainedWindowCount(
+              count,
+              snapshot.settings.baseMessageWindow,
+              snapshot.settings.redundancyMessageWindow,
+            );
+            const chosen = withExecutionHistory(
+              [...values, keep],
+              boundaryFilter,
+            );
+            const members = await db.query<{ id: string }>(
+              `SELECT m.id FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1
+               AND ${chosen.sql} AND $2::bigint IS NOT NULL AND $4::bigint IS NOT NULL
+               AND ${this.eligible()} ORDER BY m.sent_at DESC,m.message_index DESC LIMIT $5`,
+              chosen.values,
+            );
+            snapshot = {
+              ...snapshot,
+              contract: "raw-context-v2",
+              messageIds: members.rows.map((r) => r.id),
+              historyUpperIndex: boundary.upperIndex,
+              historyBeforeSentAt: boundary.beforeSentAt!,
+            };
+            await db.query(
+              "UPDATE workflow_executions SET history_boundary=jsonb_set(history_boundary,'{window}',$2::jsonb) WHERE id=$1",
+              [input.executionId, JSON.stringify(snapshot)],
+            );
+          }
+        }
+      }
       const authorized = input.idleExecutionId
         ? await db.query(
             `SELECT 1 FROM workflow_executions e JOIN chats c ON c.id=e.target_chat_id WHERE e.id=$1 AND c.id=$2 AND c.enabled AND c.deleted_at IS NULL AND COALESCE(e.trigger_event->'idle'->>'upperMessageIndex',e.trigger_event->'scheduled'->>'upperMessageIndex')=$3`,
@@ -444,11 +529,42 @@ export class ConversationContextService {
         snapshot.settings.includeFromMe,
         snapshot.afterMessageIndex,
       ];
-      const rows = await db.query<MessageRow>(
-        `SELECT m.revision_state,m.edited_at,message_reply_preview(m.id,$4,LEAST(m.message_index,$2)) AS reply_to,m.message_index::text,m.provider_message_id,m.sender_id,m.sent_at,COALESCE(m.body,'') AS body,m.is_from_me,bot_message_author(m.id) AS author,m.attachments,m.link_preview_status,m.link_previews,m.link_preview_error_code FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.message_index<$2 AND m.message_index>$4 AND ${this.eligible()} ORDER BY m.message_index`,
-        values,
-      );
-      const windowEvicted = await this.evictedRange(db, values);
+      const windowRows =
+        snapshot.contract === "raw-context-v2"
+          ? withExecutionHistory(
+              [
+                snapshot.chatId,
+                snapshot.triggerMessageIndex,
+                snapshot.settings.includeFromMe,
+                snapshot.messageIds,
+                input.executionId,
+                snapshot.historyUpperIndex,
+              ],
+              await historyBoundary(),
+            )
+          : null;
+      const rows = windowRows
+        ? await db.query<MessageRow>(
+            `SELECT m.revision_state,m.edited_at,execution_reply_preview(m.id,$5,0,$6,NOT chat_history_authorized(m.chat_id)) AS reply_to,
+         m.message_index::text,m.provider_message_id,m.sender_id,m.sent_at,COALESCE(m.body,'') AS body,
+         m.is_from_me,bot_message_author(m.id) AS author,m.attachments,m.link_preview_status,m.link_previews,m.link_preview_error_code
+         FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.id=ANY($4::uuid[])
+         AND $2::bigint IS NOT NULL AND ${windowRows.sql} AND ${this.eligible()}
+         ORDER BY m.sent_at,m.message_index`,
+            windowRows.values,
+          )
+        : await db.query<MessageRow>(
+            `SELECT m.revision_state,m.edited_at,message_reply_preview(m.id,CASE WHEN chat_history_authorized(m.chat_id) THEN 0 ELSE $4 END,LEAST(m.message_index,$2)) AS reply_to,m.message_index::text,m.provider_message_id,m.sender_id,m.sent_at,COALESCE(m.body,'') AS body,m.is_from_me,bot_message_author(m.id) AS author,m.attachments,m.link_preview_status,m.link_previews,m.link_preview_error_code FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.message_index<$2 AND m.message_index>$4 AND ${this.eligible()} ORDER BY m.message_index`,
+            values,
+          );
+      const windowEvicted =
+        snapshot.contract === "raw-context-v2"
+          ? await this.sentTimeEvictedRange(
+              db,
+              snapshot,
+              await historyBoundary(),
+            )
+          : await this.evictedRange(db, values);
       await db.query("COMMIT");
       const raw = rows.rows.map(contextMessage);
       const images = await this.imageSummaries?.listForProviderMessageIds(
@@ -461,8 +577,12 @@ export class ConversationContextService {
       const messages = fitContextMessages(
         candidates,
         snapshot.settings.characterLimit,
+        input.timeZone,
       );
-      const characters = messages.reduce((n, m) => n + messageCharacters(m), 0);
+      const characters = messages.reduce(
+        (n, m) => n + contextMessageCharacters(m, input.timeZone),
+        0,
+      );
       const reasons = [
         ...(windowEvicted ? ["window-evicted"] : []),
         ...(messages.length < candidates.length ? ["history-trimmed"] : []),
@@ -490,6 +610,48 @@ export class ConversationContextService {
       db.release();
     }
   }
+  private async sentTimeEvictedRange(
+    db: PoolClient,
+    snapshot: ConversationContextSnapshot,
+    boundary: ExecutionHistoryBoundary,
+  ): Promise<HistoryMessageRange | null> {
+    // With a frozen boundary the predicate includes message_index<upperIndex,
+    // so this is a bounded (chat_id, message_index) range scan.
+    const evicted = withExecutionHistory(
+      [
+        snapshot.chatId,
+        snapshot.triggerMessageIndex,
+        snapshot.settings.includeFromMe,
+        snapshot.messageIds,
+      ],
+      boundary,
+    );
+    const row = (
+      await db.query<{
+        count: string;
+        first: string | null;
+        last: string | null;
+        earliest: Date | null;
+        latest: Date | null;
+      }>(
+        `SELECT count(*)::text AS count,min(m.message_index)::text AS first,max(m.message_index)::text AS last,
+       min(m.sent_at) AS earliest,max(m.sent_at) AS latest FROM messages m JOIN chats c ON c.id=m.chat_id
+       WHERE m.chat_id=$1 AND $2::bigint IS NOT NULL AND ${this.eligible()}
+       AND ${evicted.sql} AND NOT(m.id=ANY($4::uuid[]))`,
+        evicted.values,
+      )
+    ).rows[0];
+    return row?.first && row.last && row.earliest && row.latest
+      ? {
+          count: Number(row.count),
+          firstMessageIndex: row.first,
+          lastMessageIndex: row.last,
+          earliestSentAt: row.earliest.toISOString(),
+          latestSentAt: row.latest.toISOString(),
+        }
+      : null;
+  }
+
   private async evictedRange(
     db: PoolClient,
     values: unknown[],

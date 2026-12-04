@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import ExtensionSidebar from "../components/ExtensionSidebar.vue";
+import ModalShell from "../components/ModalShell.vue";
+import DismissibleMessage from "../components/DismissibleMessage.vue";
+import { confirmAction } from "../services/confirm";
+import { formatDateTime } from "../utils/format";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import {
@@ -60,7 +65,12 @@ const items = ref<Meme[]>([]),
   status = ref(""),
   loading = ref(false),
   busy = ref(false),
+  /** Action results (save, delete, batch, select…): corner toast. */
   error = ref(""),
+  /** The library list failed to load: shown above the list. */
+  loadError = ref(""),
+  /** The picked upload file was rejected: shown next to the file picker. */
+  fileError = ref(""),
   modal = ref(false),
   editing = ref<Meme | null>(null),
   progress = ref(0),
@@ -260,9 +270,9 @@ async function deleteCollection() {
     return;
   }
   if (
-    !window.confirm(
+    !(await confirmAction(
       `删除合集“${fresh.name}”？其中 ${fresh.count} 张表情将移入未分类，图片和启用状态不变。`,
-    )
+    ))
   )
     return;
   await perform(async () => {
@@ -336,9 +346,9 @@ async function runBatch(action: BatchAction, retry = false) {
       }));
   if (!targets.length) return;
   if (
-    !window.confirm(
+    !(await confirmAction(
       `${action.type === "delete" ? "删除" : action.type === "move" ? "移动" : action.enabled ? "启用" : "停用"}所选的 ${targets.length} 张表情？${action.type === "delete" ? "删除后退出检索，历史投递记录保留。" : ""}`,
-    )
+    ))
   )
     return;
   bulkBusy.value = true;
@@ -421,6 +431,7 @@ watch(modal, (value) => {
   if (!value) {
     file.value = null;
     dragging.value = false;
+    fileError.value = "";
   }
 });
 const labels: Record<string, string> = {
@@ -469,11 +480,11 @@ async function load(background = false) {
       loadedFilters.value = scope;
       items.value = result.items;
       total.value = result.total;
-      error.value = "";
+      loadError.value = "";
     }
   } catch (e) {
     if (seq === sequence)
-      error.value = e instanceof Error ? e.message : "加载失败，请重试。";
+      loadError.value = e instanceof Error ? e.message : "加载失败，请重试。";
   } finally {
     if (seq === sequence) loading.value = false;
   }
@@ -498,6 +509,7 @@ function open(item: Meme | null) {
   progress.value = 0;
   modal.value = true;
   error.value = "";
+  fileError.value = "";
 }
 async function perform(action: () => Promise<unknown>) {
   if (busy.value) return;
@@ -549,18 +561,36 @@ async function save() {
     modal.value = false;
   });
 }
+function editorDirty() {
+  const item = editing.value;
+  if (!item) return false;
+  return (
+    name.value !== item.name ||
+    description.value !== item.description ||
+    summary.value !== (item.summary ?? "") ||
+    tags.value !== item.tags.join("，") ||
+    active.value !== item.enabled ||
+    assetCollection.value !== (item.collectionId ?? "")
+  );
+}
+/** Esc, backdrop and the close button must not silently drop edits. */
+async function requestCloseEditor() {
+  if (busy.value) return;
+  if (
+    editorDirty() &&
+    !(await confirmAction("有尚未保存的修改，关闭后将丢弃。", {
+      title: "关闭编辑？",
+      confirmText: "放弃修改并关闭",
+      danger: true,
+    }))
+  )
+    return;
+  modal.value = false;
+}
 async function refreshEditing() {
   const item = editing.value;
   if (!item) return;
-  if (
-    (name.value !== item.name ||
-      description.value !== item.description ||
-      summary.value !== (item.summary ?? "") ||
-      tags.value !== item.tags.join("，") ||
-      active.value !== item.enabled ||
-      assetCollection.value !== (item.collectionId ?? "")) &&
-    !window.confirm("刷新会丢弃未保存的修改，继续？")
-  )
+  if (editorDirty() && !(await confirmAction("刷新会丢弃未保存的修改，继续？")))
     return;
   await perform(async () => {
     open(await apiRequest<Meme>(`/api/v1/memes/${item.id}`));
@@ -595,7 +625,10 @@ async function adopt() {
 }
 async function remove() {
   const item = editing.value;
-  if (!item || !window.confirm(`删除“${item.name}”？已产生的投递记录会保留。`))
+  if (
+    !item ||
+    !(await confirmAction(`删除“${item.name}”？已产生的投递记录会保留。`))
+  )
     return;
   await perform(async () => {
     await apiRequest(`/api/v1/memes/${item.id}`, {
@@ -608,7 +641,7 @@ async function remove() {
 function chooseFiles(files: FileList | null | undefined) {
   if (busy.value || !files?.length) return;
   if (files.length !== 1) {
-    error.value = "每次请选择一张图片。";
+    fileError.value = "每次请选择一张图片。";
     return;
   }
   const candidate = files[0];
@@ -617,14 +650,14 @@ function chooseFiles(files: FileList | null | undefined) {
       candidate.type,
     )
   ) {
-    error.value = "请选择 JPEG、PNG、静态 WebP 或 GIF 图片。";
+    fileError.value = "请选择 JPEG、PNG、静态 WebP 或 GIF 图片。";
     return;
   }
   if (candidate.size > 10 * 1024 * 1024) {
-    error.value = "图片超过 10 MiB，请选择更小的文件。";
+    fileError.value = "图片超过 10 MiB，请选择更小的文件。";
     return;
   }
-  error.value = "";
+  fileError.value = "";
   file.value = candidate;
 }
 function pick(event: Event) {
@@ -655,6 +688,8 @@ onMounted(() => {
   window.addEventListener("beforeunload", protectBatch);
   timer = setInterval(() => {
     if (
+      // Background tabs do not poll; the next visible tick catches up.
+      document.visibilityState === "visible" &&
       !modal.value &&
       !collectionModal.value &&
       !busy.value &&
@@ -666,7 +701,7 @@ onMounted(() => {
       void load(true);
       void loadCollections();
     }
-  }, 5000);
+  }, 15000);
 });
 onUnmounted(() => {
   window.removeEventListener("beforeunload", protectBatch);
@@ -676,732 +711,758 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <main class="meme-page">
-    <header class="meme-heading">
-      <div>
-        <h1>表情包</h1>
-        <p>全局共享表情库。上传后自动生成摘要，在 AI 节点中按需启用。</p>
-      </div>
-      <button class="button primary" @click="open(null)">
-        <ImagePlus :size="18" aria-hidden="true" />上传表情
-      </button>
-    </header>
-    <div class="meme-library-layout">
-      <aside class="meme-collections" aria-label="表情合集">
-        <div class="meme-collections-heading">
-          <strong>我的合集</strong
-          ><button
-            class="meme-close"
-            aria-label="新建合集"
-            :disabled="bulkBusy"
-            @click="editCollection(null)"
-          >
-            <FolderPlus :size="18" />
-          </button>
-        </div>
-        <p v-if="collectionError" role="alert">
-          {{ collectionError }}
-          <button class="button secondary" @click="loadCollections">
-            重试
-          </button>
-        </p>
-        <nav class="meme-collection-desktop">
-          <button
-            :class="{ active: collection === 'all' }"
-            :disabled="bulkBusy"
-            @click="chooseCollection('all')"
-          >
-            <Folder :size="18" /><span>全部表情</span
-            ><small>{{ collectionTotal }}</small>
-          </button>
-          <button
-            :class="{ active: collection === 'unclassified' }"
-            :disabled="bulkBusy"
-            @click="chooseCollection('unclassified')"
-          >
-            <Folder :size="18" /><span>未分类</span
-            ><small>{{ unclassified }}</small>
-          </button>
-          <button
-            v-for="c in collections"
-            :key="c.id"
-            :class="{ active: collection === c.id }"
-            :disabled="bulkBusy"
-            @click="chooseCollection(c.id)"
-          >
-            <img
-              v-if="c.effectiveCoverMemeId"
-              :src="`/api/v1/memes/${c.effectiveCoverMemeId}/thumbnail`"
-              alt=""
-              loading="lazy"
-            /><Folder v-else :size="18" /><span>{{ c.name }}</span
-            ><small>{{ c.count }}</small>
-          </button>
-        </nav>
-        <select
-          class="meme-collection-mobile"
-          aria-label="选择合集"
-          :value="collection"
-          :disabled="bulkBusy"
-          @change="chooseCollection(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="all">全部表情（{{ collectionTotal }}）</option>
-          <option value="unclassified">未分类（{{ unclassified }}）</option>
-          <option v-for="c in collections" :key="c.id" :value="c.id">
-            {{ c.name }}（{{ c.count }}）
-          </option>
-        </select>
-      </aside>
-      <section class="meme-library-content" :aria-label="collectionTitle">
-        <div class="meme-collection-title">
+  <main class="page-container split-admin-page reveal">
+    <ExtensionSidebar
+      note="表情包为全局共享素材库，上传后自动生成摘要，在 AI 节点中按需启用。"
+    />
+    <div class="admin-workspace">
+      <section id="memes" class="admin-panel meme-page">
+        <div class="panel-head">
           <div>
-            <h2>{{ collectionTitle }}</h2>
-            <p v-if="currentCollection?.description">
-              {{ currentCollection.description }}
-            </p>
+            <p class="card-kicker">表情包</p>
+            <h2>表情库</h2>
           </div>
-          <button
-            v-if="currentCollection"
-            class="button secondary"
-            :disabled="bulkBusy"
-            @click="editCollection(currentCollection)"
-          >
-            <Settings2 :size="16" />管理合集
+          <button class="button primary" @click="open(null)">
+            <ImagePlus :size="18" aria-hidden="true" />上传表情
           </button>
         </div>
-        <form
-          class="meme-filters"
-          @submit.prevent="
-            page = 0;
-            load();
-          "
-        >
-          <input
-            v-model="query"
-            :disabled="bulkBusy"
-            placeholder="搜索名称或标签"
-            aria-label="搜索名称或标签"
-          /><select
-            v-model="enabled"
-            :disabled="bulkBusy"
-            aria-label="启用状态"
-          >
-            <option value="">全部启用状态</option>
-            <option value="true">已启用</option>
-            <option value="false">已停用</option></select
-          ><select v-model="status" :disabled="bulkBusy" aria-label="摘要状态">
-            <option value="">全部摘要状态</option>
-            <option v-for="(label, key) in labels" :key="key" :value="key">
-              {{ label }}
-            </option></select
-          ><select
-            v-model="sort"
-            :disabled="bulkBusy"
-            aria-label="排序"
-            @change="load()"
-          >
-            <option v-for="(label, key) in sortOptions" :key="key" :value="key">
-              {{ label }}
-            </option></select
-          ><button
-            class="button secondary meme-query"
-            :disabled="loading || bulkBusy"
-          >
-            <LoaderCircle
-              v-if="loading"
-              :size="16"
-              class="meme-spinner"
-              aria-hidden="true"
-            />{{ loading ? "查询中" : "查询" }}
-          </button>
-        </form>
-        <p class="meme-summary-hint">
-          使用次数为 BlueBubbles
-          确认发送成功的累计次数，不代表已读；升级前已清理的投递无法补算。
+        <p class="panel-description">
+          全局共享表情库。上传后自动生成摘要，在 AI 节点中按需启用。
         </p>
-        <p v-if="error" role="alert">{{ error }}</p>
-
-        <p v-if="filtersPending && !loading">
-          筛选条件已更改，请先查询再选择素材。
-        </p>
-        <div class="meme-selection-bar">
-          <button
-            class="button secondary"
-            :disabled="loading || filtersPending || bulkBusy || !items.length"
-            @click="selectPage"
-          >
-            选择当前页
-          </button>
-          <button
-            class="button secondary"
-            :disabled="
-              loading || filtersPending || bulkBusy || selecting || !total
-            "
-            @click="selectAll"
-          >
-            {{ selecting ? "正在选择…" : `选择筛选结果全部 ${total} 张` }}
-          </button>
-          <span>已选 {{ selected.size }} 张</span
-          ><button
-            v-if="selected.size"
-            class="button secondary"
-            :disabled="bulkBusy"
-            @click="selected.clear()"
-          >
-            清空
-          </button>
-        </div>
-        <div
-          v-if="selected.size || bulkResults.length || bulkBusy"
-          class="meme-bulk-panel"
-        >
-          <div class="meme-bulk-controls">
-            <select
-              v-model="bulkTarget"
-              aria-label="批量移动目标"
-              :disabled="bulkBusy"
-            >
-              <option value="">未分类</option>
-              <option v-for="c in collections" :key="c.id" :value="c.id">
-                {{ c.name }}
-              </option></select
-            ><button
-              class="button secondary"
-              :disabled="
-                bulkBusy ||
-                !selected.size ||
-                bulkFailures.some((r) => r.status === 'unknown')
-              "
-              @click="
-                runBatch({ type: 'move', collectionId: bulkTarget || null })
-              "
-            >
-              移动到</button
-            ><button
-              class="button secondary"
-              :disabled="
-                bulkBusy ||
-                !selected.size ||
-                bulkFailures.some((r) => r.status === 'unknown')
-              "
-              @click="runBatch({ type: 'enable', enabled: true })"
-            >
-              启用</button
-            ><button
-              class="button secondary"
-              :disabled="
-                bulkBusy ||
-                !selected.size ||
-                bulkFailures.some((r) => r.status === 'unknown')
-              "
-              @click="runBatch({ type: 'enable', enabled: false })"
-            >
-              停用</button
-            ><button
-              class="button secondary meme-delete"
-              :disabled="
-                bulkBusy ||
-                !selected.size ||
-                bulkFailures.some((r) => r.status === 'unknown')
-              "
-              @click="runBatch({ type: 'delete' })"
-            >
-              删除
-            </button>
-          </div>
-          <div v-if="bulkTotal" role="status" class="meme-bulk-progress">
-            已处理 {{ bulkResults.length }} / {{ bulkTotal }} · 成功
-            {{ bulkSucceeded }} · 失败
-            {{ bulkFailures.filter((r) => r.status !== "unknown").length }} ·
-            待核对
-            {{ bulkFailures.filter((r) => r.status === "unknown").length }} ·
-            未开始 {{ Math.max(0, bulkTotal - bulkResults.length)
-            }}<span v-if="stopBatch"> · 已停止后续批次</span>
-          </div>
-          <button
-            v-if="bulkBusy"
-            class="button secondary"
-            :disabled="stopBatch"
-            @click="stopBatch = true"
-          >
-            停止后续批次
-          </button>
-          <template v-else-if="bulkFailures.length"
-            ><button
-              v-if="bulkFailures.some((r) => r.status === 'unknown')"
-              class="button secondary"
-              @click="checkUnknown"
-            >
-              核对未知结果</button
-            ><button
-              v-if="
-                lastAction && bulkFailures.some((r) => r.status !== 'unknown')
-              "
-              class="button secondary"
-              :disabled="bulkFailures.some((r) => r.status === 'unknown')"
-              @click="runBatch(lastAction, true)"
-            >
-              刷新并重试失败项
-            </button>
-            <details>
-              <summary>查看未完成项</summary>
-              <ul>
-                <li v-for="r in bulkFailures" :key="r.id">
-                  {{ r.id }} ·
-                  {{
-                    r.status === "unknown"
-                      ? "结果待核对"
-                      : r.status === "missing"
-                        ? "素材不存在"
-                        : "版本或状态已变化"
-                  }}
-                </li>
-              </ul>
-            </details></template
-          >
-        </div>
-        <div class="meme-grid" :aria-busy="loading">
-          <article
-            v-for="item in items"
-            :key="item.id"
-            class="meme-card"
-            :class="{ 'is-selected': selected.has(item.id) }"
-          >
-            <label class="meme-card-select"
-              ><input
-                type="checkbox"
-                :checked="selected.has(item.id)"
-                :disabled="bulkBusy || filtersPending || loading"
-                :aria-label="`选择 ${item.name}`"
-                @change="toggleSelection(item)" /></label
-            ><button
-              class="meme-card-open"
-              :disabled="bulkBusy"
-              @click="open(item)"
-            >
-              <img
-                :src="`/api/v1/memes/${item.id}/thumbnail`"
-                :alt="item.name"
-                loading="lazy"
-              /><strong>{{ item.name }}</strong
-              ><span>{{ item.tags.join(" · ") || "无标签" }}</span
-              ><small
-                >{{ item.enabled ? "已启用" : "已停用" }} ·
-                {{ labels[item.summaryStatus] }}</small
+        <div class="meme-library-layout">
+          <aside class="meme-collections" aria-label="表情合集">
+            <div class="meme-collections-heading">
+              <strong>我的合集</strong
+              ><button
+                class="meme-close"
+                aria-label="新建合集"
+                :disabled="bulkBusy"
+                @click="editCollection(null)"
               >
-              <small>已使用 {{ item.usageCount }} 次</small>
-            </button>
-          </article>
-        </div>
-        <p v-if="!loading && !items.length">暂无匹配表情。</p>
-        <footer class="meme-filters">
-          <button
-            :disabled="page === 0 || loading || bulkBusy"
-            @click="
-              page--;
-              load();
-            "
-          >
-            上一页</button
-          ><span>共 {{ total }} 张 · 第 {{ page + 1 }} 页</span
-          ><button
-            :disabled="(page + 1) * 24 >= total || loading || bulkBusy"
-            @click="
-              page++;
-              load();
-            "
-          >
-            下一页
-          </button>
-        </footer>
-      </section>
-    </div>
-    <div
-      v-if="collectionModal"
-      class="meme-overlay"
-      @click.self="!busy && (collectionModal = false)"
-    >
-      <section
-        class="meme-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="collection-title"
-      >
-        <header class="meme-dialog-heading">
-          <div>
-            <h2 id="collection-title">
-              {{ collectionEditing ? "管理合集" : "新建合集" }}
-            </h2>
-            <p>按系列整理表情，标签继续用于情绪和场景检索。</p>
-          </div>
-          <button
-            class="meme-close"
-            aria-label="关闭合集弹窗"
-            :disabled="busy"
-            @click="collectionModal = false"
-          >
-            <X :size="20" />
-          </button>
-        </header>
-        <p v-if="error" role="alert">{{ error }}</p>
-        <form @submit.prevent="saveCollection">
-          <label
-            >合集名称<input
-              v-model="collectionName"
-              required
-              maxlength="120"
-              :disabled="busy"
-              placeholder="例如：什么猫" /></label
-          ><label
-            >说明<textarea
-              v-model="collectionDescription"
-              maxlength="2000"
-              :disabled="busy"
-              placeholder="简短说明这个系列的特点"
-            /></label
-          ><label v-if="collectionEditing"
-            >封面<select v-model="collectionCover" :disabled="busy">
-              <option value="">自动使用最早加入的表情</option>
-              <option
-                v-if="collectionEditing.coverMemeId"
-                :value="collectionEditing.coverMemeId"
-              >
-                保留指定封面
-              </option>
-            </select></label
-          >
-          <p class="meme-summary-hint">
-            可在合集内任一表情的编辑弹窗中将其设为封面。
-          </p>
-          <footer class="meme-dialog-actions">
-            <button
-              v-if="collectionEditing"
-              type="button"
-              class="button secondary meme-delete"
-              :disabled="busy"
-              @click="deleteCollection"
-            >
-              删除合集</button
-            ><button
-              type="button"
-              class="button secondary"
-              :disabled="busy"
-              @click="collectionModal = false"
-            >
-              取消</button
-            ><button class="button primary" :disabled="busy">
-              {{ busy ? "保存中…" : "保存" }}
-            </button>
-          </footer>
-        </form>
-      </section>
-    </div>
-    <div
-      v-if="modal"
-      class="meme-overlay"
-      @click.self="!busy && (modal = false)"
-    >
-      <section
-        class="meme-dialog"
-        :class="{ 'is-editing': editing }"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="meme-title"
-      >
-        <header class="meme-dialog-heading">
-          <div>
-            <h2 id="meme-title">{{ editing ? "编辑表情" : "上传表情" }}</h2>
-            <p>
-              {{
-                editing
-                  ? "完善素材信息，让 AI 更容易找到它。"
-                  : "收藏一个表情，让聊天多一点趣味。"
-              }}
-            </p>
-          </div>
-          <button
-            type="button"
-            class="meme-close"
-            aria-label="关闭表情弹窗"
-            :disabled="busy"
-            @click="modal = false"
-          >
-            <X :size="20" />
-          </button>
-        </header>
-        <p v-if="error" role="alert">{{ error }}</p>
-        <form class="meme-editor" @submit.prevent="save">
-          <aside v-if="editing" class="meme-media-panel">
-            <div class="meme-preview-stage">
-              <img
-                class="meme-preview"
-                :src="`/api/v1/memes/${editing.id}/${play ? 'file' : 'thumbnail'}`"
-                :alt="editing.name"
-              />
-            </div>
-            <div class="meme-preview-toolbar">
-              <span class="meme-format">{{
-                editing.mimeType.split("/")[1].toUpperCase()
-              }}</span>
-              <button
-                v-if="editing.mimeType === 'image/gif'"
-                type="button"
-                class="button secondary"
-                :aria-pressed="play"
-                @click="play = !play"
-              >
-                <Square v-if="play" :size="15" aria-hidden="true" />
-                <Play v-else :size="15" aria-hidden="true" />
-                {{ play ? "停止播放" : "播放 GIF" }}
+                <FolderPlus :size="18" />
               </button>
             </div>
-            <p class="meme-media-note">发送时使用原图，GIF 保留动画。</p>
-            <div class="meme-availability">
+            <p v-if="collectionError" role="alert">
+              {{ collectionError }}
+              <button class="button secondary" @click="loadCollections">
+                重试
+              </button>
+            </p>
+            <nav class="meme-collection-desktop">
+              <button
+                :class="{ active: collection === 'all' }"
+                :disabled="bulkBusy"
+                @click="chooseCollection('all')"
+              >
+                <Folder :size="18" /><span>全部表情</span
+                ><small>{{ collectionTotal }}</small>
+              </button>
+              <button
+                :class="{ active: collection === 'unclassified' }"
+                :disabled="bulkBusy"
+                @click="chooseCollection('unclassified')"
+              >
+                <Folder :size="18" /><span>未分类</span
+                ><small>{{ unclassified }}</small>
+              </button>
+              <button
+                v-for="c in collections"
+                :key="c.id"
+                :class="{ active: collection === c.id }"
+                :disabled="bulkBusy"
+                @click="chooseCollection(c.id)"
+              >
+                <img
+                  v-if="c.effectiveCoverMemeId"
+                  :src="`/api/v1/memes/${c.effectiveCoverMemeId}/thumbnail`"
+                  alt=""
+                  loading="lazy"
+                /><Folder v-else :size="18" /><span>{{ c.name }}</span
+                ><small>{{ c.count }}</small>
+              </button>
+            </nav>
+            <select
+              class="meme-collection-mobile"
+              aria-label="选择合集"
+              :value="collection"
+              :disabled="bulkBusy"
+              @change="
+                chooseCollection(($event.target as HTMLSelectElement).value)
+              "
+            >
+              <option value="all">全部表情（{{ collectionTotal }}）</option>
+              <option value="unclassified">未分类（{{ unclassified }}）</option>
+              <option v-for="c in collections" :key="c.id" :value="c.id">
+                {{ c.name }}（{{ c.count }}）
+              </option>
+            </select>
+          </aside>
+          <section class="meme-library-content" :aria-label="collectionTitle">
+            <div class="meme-collection-title">
               <div>
-                <strong>允许 AI 使用</strong>
+                <h2>{{ collectionTitle }}</h2>
+                <p v-if="currentCollection?.description">
+                  {{ currentCollection.description }}
+                </p>
+              </div>
+              <button
+                v-if="currentCollection"
+                class="button secondary"
+                :disabled="bulkBusy"
+                @click="editCollection(currentCollection)"
+              >
+                <Settings2 :size="16" />管理合集
+              </button>
+            </div>
+            <form
+              class="meme-filters"
+              @submit.prevent="
+                page = 0;
+                load();
+              "
+            >
+              <input
+                v-model="query"
+                :disabled="bulkBusy"
+                placeholder="搜索名称或标签"
+                aria-label="搜索名称或标签"
+              /><select
+                v-model="enabled"
+                :disabled="bulkBusy"
+                aria-label="启用状态"
+              >
+                <option value="">全部启用状态</option>
+                <option value="true">已启用</option>
+                <option value="false">已停用</option></select
+              ><select
+                v-model="status"
+                :disabled="bulkBusy"
+                aria-label="摘要状态"
+              >
+                <option value="">全部摘要状态</option>
+                <option v-for="(label, key) in labels" :key="key" :value="key">
+                  {{ label }}
+                </option></select
+              ><select
+                v-model="sort"
+                :disabled="bulkBusy"
+                aria-label="排序"
+                @change="load()"
+              >
+                <option
+                  v-for="(label, key) in sortOptions"
+                  :key="key"
+                  :value="key"
+                >
+                  {{ label }}
+                </option></select
+              ><button
+                class="button secondary meme-query"
+                :disabled="loading || bulkBusy"
+              >
+                <LoaderCircle
+                  v-if="loading"
+                  :size="16"
+                  class="meme-spinner"
+                  aria-hidden="true"
+                />{{ loading ? "查询中" : "查询" }}
+              </button>
+            </form>
+            <p class="meme-summary-hint">
+              使用次数为 BlueBubbles
+              确认发送成功的累计次数，不代表已读；升级前已清理的投递无法补算。
+            </p>
+            <p v-if="loadError" role="alert">{{ loadError }}</p>
+
+            <p v-if="filtersPending && !loading">
+              筛选条件已更改，请先查询再选择素材。
+            </p>
+            <div class="meme-selection-bar">
+              <button
+                class="button secondary"
+                :disabled="
+                  loading || filtersPending || bulkBusy || !items.length
+                "
+                @click="selectPage"
+              >
+                选择当前页
+              </button>
+              <button
+                class="button secondary"
+                :disabled="
+                  loading || filtersPending || bulkBusy || selecting || !total
+                "
+                @click="selectAll"
+              >
+                {{ selecting ? "正在选择…" : `选择筛选结果全部 ${total} 张` }}
+              </button>
+              <span>已选 {{ selected.size }} 张</span
+              ><button
+                v-if="selected.size"
+                class="button secondary"
+                :disabled="bulkBusy"
+                @click="selected.clear()"
+              >
+                清空
+              </button>
+            </div>
+            <div
+              v-if="selected.size || bulkResults.length || bulkBusy"
+              class="meme-bulk-panel"
+            >
+              <div class="meme-bulk-controls">
+                <select
+                  v-model="bulkTarget"
+                  aria-label="批量移动目标"
+                  :disabled="bulkBusy"
+                >
+                  <option value="">未分类</option>
+                  <option v-for="c in collections" :key="c.id" :value="c.id">
+                    {{ c.name }}
+                  </option></select
+                ><button
+                  class="button secondary"
+                  :disabled="
+                    bulkBusy ||
+                    !selected.size ||
+                    bulkFailures.some((r) => r.status === 'unknown')
+                  "
+                  @click="
+                    runBatch({ type: 'move', collectionId: bulkTarget || null })
+                  "
+                >
+                  移动到</button
+                ><button
+                  class="button secondary"
+                  :disabled="
+                    bulkBusy ||
+                    !selected.size ||
+                    bulkFailures.some((r) => r.status === 'unknown')
+                  "
+                  @click="runBatch({ type: 'enable', enabled: true })"
+                >
+                  启用</button
+                ><button
+                  class="button secondary"
+                  :disabled="
+                    bulkBusy ||
+                    !selected.size ||
+                    bulkFailures.some((r) => r.status === 'unknown')
+                  "
+                  @click="runBatch({ type: 'enable', enabled: false })"
+                >
+                  停用</button
+                ><button
+                  class="button danger-ghost meme-delete"
+                  :disabled="
+                    bulkBusy ||
+                    !selected.size ||
+                    bulkFailures.some((r) => r.status === 'unknown')
+                  "
+                  @click="runBatch({ type: 'delete' })"
+                >
+                  删除
+                </button>
+              </div>
+              <div v-if="bulkTotal" role="status" class="meme-bulk-progress">
+                已处理 {{ bulkResults.length }} / {{ bulkTotal }} · 成功
+                {{ bulkSucceeded }} · 失败
+                {{ bulkFailures.filter((r) => r.status !== "unknown").length }}
+                · 待核对
+                {{ bulkFailures.filter((r) => r.status === "unknown").length }}
+                · 未开始 {{ Math.max(0, bulkTotal - bulkResults.length)
+                }}<span v-if="stopBatch"> · 已停止后续批次</span>
+              </div>
+              <button
+                v-if="bulkBusy"
+                class="button secondary"
+                :disabled="stopBatch"
+                @click="stopBatch = true"
+              >
+                停止后续批次
+              </button>
+              <template v-else-if="bulkFailures.length"
+                ><button
+                  v-if="bulkFailures.some((r) => r.status === 'unknown')"
+                  class="button secondary"
+                  @click="checkUnknown"
+                >
+                  核对未知结果</button
+                ><button
+                  v-if="
+                    lastAction &&
+                    bulkFailures.some((r) => r.status !== 'unknown')
+                  "
+                  class="button secondary"
+                  :disabled="bulkFailures.some((r) => r.status === 'unknown')"
+                  @click="runBatch(lastAction, true)"
+                >
+                  刷新并重试失败项
+                </button>
+                <details>
+                  <summary>查看未完成项</summary>
+                  <ul>
+                    <li v-for="r in bulkFailures" :key="r.id">
+                      {{ r.id }} ·
+                      {{
+                        r.status === "unknown"
+                          ? "结果待核对"
+                          : r.status === "missing"
+                            ? "素材不存在"
+                            : "版本或状态已变化"
+                      }}
+                    </li>
+                  </ul>
+                </details></template
+              >
+            </div>
+            <div class="meme-grid" :aria-busy="loading">
+              <article
+                v-for="item in items"
+                :key="item.id"
+                class="meme-card"
+                :class="{ 'is-selected': selected.has(item.id) }"
+              >
+                <label class="meme-card-select"
+                  ><input
+                    type="checkbox"
+                    :checked="selected.has(item.id)"
+                    :disabled="bulkBusy || filtersPending || loading"
+                    :aria-label="`选择 ${item.name}`"
+                    @change="toggleSelection(item)" /></label
+                ><button
+                  class="meme-card-open"
+                  :disabled="bulkBusy"
+                  @click="open(item)"
+                >
+                  <img
+                    :src="`/api/v1/memes/${item.id}/thumbnail`"
+                    :alt="item.name"
+                    loading="lazy"
+                  /><strong>{{ item.name }}</strong
+                  ><span>{{ item.tags.join(" · ") || "无标签" }}</span
+                  ><small
+                    >{{ item.enabled ? "已启用" : "已停用" }} ·
+                    {{ labels[item.summaryStatus] }}</small
+                  >
+                  <small>已使用 {{ item.usageCount }} 次</small>
+                </button>
+              </article>
+            </div>
+            <p v-if="!loading && !items.length">暂无匹配表情。</p>
+            <footer class="meme-filters">
+              <button
+                :disabled="page === 0 || loading || bulkBusy"
+                @click="
+                  page--;
+                  load();
+                "
+              >
+                上一页</button
+              ><span>共 {{ total }} 张 · 第 {{ page + 1 }} 页</span
+              ><button
+                :disabled="(page + 1) * 24 >= total || loading || bulkBusy"
+                @click="
+                  page++;
+                  load();
+                "
+              >
+                下一页
+              </button>
+            </footer>
+          </section>
+        </div>
+        <ModalShell
+          v-if="collectionModal"
+          labelledby="collection-title"
+          @close="!busy && (collectionModal = false)"
+        >
+          <section class="meme-dialog">
+            <header class="meme-dialog-heading">
+              <div>
+                <h2 id="collection-title">
+                  {{ collectionEditing ? "管理合集" : "新建合集" }}
+                </h2>
+                <p>按系列整理表情，标签继续用于情绪和场景检索。</p>
+              </div>
+              <button
+                class="meme-close"
+                aria-label="关闭合集弹窗"
+                :disabled="busy"
+                @click="collectionModal = false"
+              >
+                <X :size="20" />
+              </button>
+            </header>
+            <form @submit.prevent="saveCollection">
+              <label
+                >合集名称<input
+                  v-model="collectionName"
+                  required
+                  maxlength="120"
+                  :disabled="busy"
+                  placeholder="例如：什么猫" /></label
+              ><label
+                >说明<textarea
+                  v-model="collectionDescription"
+                  maxlength="2000"
+                  :disabled="busy"
+                  placeholder="简短说明这个系列的特点"
+                /></label
+              ><label v-if="collectionEditing"
+                >封面<select v-model="collectionCover" :disabled="busy">
+                  <option value="">自动使用最早加入的表情</option>
+                  <option
+                    v-if="collectionEditing.coverMemeId"
+                    :value="collectionEditing.coverMemeId"
+                  >
+                    保留指定封面
+                  </option>
+                </select></label
+              >
+              <p class="meme-summary-hint">
+                可在合集内任一表情的编辑弹窗中将其设为封面。
+              </p>
+              <footer class="meme-dialog-actions">
+                <button
+                  v-if="collectionEditing"
+                  type="button"
+                  class="button danger-ghost meme-delete"
+                  :disabled="busy"
+                  @click="deleteCollection"
+                >
+                  删除合集</button
+                ><button
+                  type="button"
+                  class="button secondary"
+                  :disabled="busy"
+                  @click="collectionModal = false"
+                >
+                  取消</button
+                ><button class="button primary" :disabled="busy">
+                  {{ busy ? "保存中…" : "保存" }}
+                </button>
+              </footer>
+            </form>
+          </section>
+        </ModalShell>
+        <ModalShell
+          v-if="modal"
+          labelledby="meme-title"
+          @close="requestCloseEditor"
+        >
+          <section class="meme-dialog" :class="{ 'is-editing': editing }">
+            <header class="meme-dialog-heading">
+              <div>
+                <h2 id="meme-title">{{ editing ? "编辑表情" : "上传表情" }}</h2>
                 <p>
                   {{
-                    active
-                      ? "可被检索并用于聊天回复"
-                      : "已停用，不会出现在检索结果中"
+                    editing
+                      ? "完善素材信息，让 AI 更容易找到它。"
+                      : "收藏一个表情，让聊天多一点趣味。"
                   }}
                 </p>
               </div>
-              <ToggleSwitch
-                v-model="active"
-                label="允许 AI 使用"
+              <button
+                type="button"
+                class="meme-close"
+                aria-label="关闭表情弹窗"
                 :disabled="busy"
-              />
-            </div>
-          </aside>
-          <div
-            v-else
-            class="meme-drop"
-            :class="{ 'is-dragging': dragging, 'has-file': file }"
-            @dragover.prevent="dragging = !busy"
-            @dragleave.self="dragging = false"
-            @drop.prevent="drop"
-          >
-            <input
-              ref="fileInput"
-              class="meme-file-input"
-              type="file"
-              tabindex="-1"
-              aria-label="选择表情图片"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              :disabled="busy"
-              @change="pick"
-            />
-            <template v-if="file">
-              <img
-                class="meme-upload-preview"
-                :src="previewUrl"
-                alt="待上传表情预览"
-              />
-              <div class="meme-file-info">
-                <Check :size="16" aria-hidden="true" /><strong>{{
-                  file.name
-                }}</strong
-                ><span>{{
-                  file.size < 1024 * 1024
-                    ? `${Math.max(1, Math.round(file.size / 1024))} KiB`
-                    : `${(file.size / 1024 / 1024).toFixed(2)} MiB`
-                }}</span>
-              </div>
-            </template>
-            <template v-else>
-              <div class="meme-upload-icon">
-                <UploadCloud
-                  :size="30"
-                  :stroke-width="1.6"
-                  aria-hidden="true"
-                />
-              </div>
-              <strong>{{
-                dragging ? "松开鼠标，添加这张表情" : "把表情拖到这里"
-              }}</strong>
-              <span class="meme-drop-subtitle"
-                >也可以从设备中选择一张喜欢的图片</span
+                @click="requestCloseEditor"
               >
-            </template>
-            <button
-              type="button"
-              class="button secondary meme-choose"
-              :disabled="busy"
-              @click="fileInput?.click()"
-            >
-              <ImagePlus :size="18" aria-hidden="true" />{{
-                file ? "重新选择" : "选择图片"
-              }}
-            </button>
-            <small>JPEG、PNG、静态 WebP、GIF · 最大 10 MiB</small>
-            <div
-              v-if="busy"
-              class="meme-upload-progress"
-              role="status"
-              aria-live="polite"
-            >
-              <progress :value="progress" max="100" aria-label="图片上传进度" />
-              <span>{{
-                progress === 100
-                  ? "上传完成，正在处理图片…"
-                  : `正在上传 ${progress}%`
-              }}</span>
-            </div>
-          </div>
-          <div class="meme-editor-fields">
-            <label
-              >所属合集<select v-model="assetCollection" :disabled="busy">
-                <option value="">未分类</option>
-                <option v-for="c in collections" :key="c.id" :value="c.id">
-                  {{ c.name }}
-                </option>
-              </select></label
-            ><button
-              v-if="
-                editing?.collectionId &&
-                assetCollection === editing.collectionId
-              "
-              type="button"
-              class="button secondary"
-              :disabled="busy"
-              @click="setCover"
-            >
-              将此表情设为合集封面
-            </button>
-            <label
-              ><span>名称 <span class="meme-field-hint">必填</span></span
-              ><input
-                v-model="name"
-                required
-                maxlength="120"
-                placeholder="例如：小狗跳舞"
-                :disabled="busy" /></label
-            ><label
-              >描述<textarea
-                v-model="description"
-                maxlength="2000"
-                placeholder="描述表情的含义或适用场景，例如：开心到跳起来"
-                :disabled="busy"
-              /></label
-            ><label
-              >标签（逗号分隔）<input
-                v-model="tags"
-                placeholder="例如：开心，兴奋，卖萌"
-                :disabled="busy"
-            /></label>
-            <p v-if="editing">
-              已使用 {{ editing.usageCount }} 次 ·
-              {{
-                editing.usageCount === 0
-                  ? "尚未使用"
-                  : editing.lastUsedAt
-                    ? "最近使用：" +
-                      new Date(editing.lastUsedAt).toLocaleString()
-                    : "未记录使用时间"
-              }}
-            </p>
-            <section v-if="editing" class="meme-summary-panel">
-              <div class="meme-summary-heading">
-                <h3><Sparkles :size="17" aria-hidden="true" />AI 摘要</h3>
-                <span class="meme-status">{{
-                  labels[editing.summaryStatus]
-                }}</span>
-              </div>
-              <p class="meme-summary-hint">
-                帮助 AI
-                理解画面和使用场景，可直接编辑。重新生成的候选需确认后才会替换。
-              </p>
-              <label
-                ><span class="meme-field-hint">当前摘要</span
-                ><textarea
-                  v-model="summary"
-                  maxlength="2400"
+                <X :size="20" />
+              </button>
+            </header>
+            <form class="meme-editor" @submit.prevent="save">
+              <aside v-if="editing" class="meme-media-panel">
+                <div class="meme-preview-stage">
+                  <img
+                    class="meme-preview"
+                    :src="`/api/v1/memes/${editing.id}/${play ? 'file' : 'thumbnail'}`"
+                    :alt="editing.name"
+                  />
+                </div>
+                <div class="meme-preview-toolbar">
+                  <span class="meme-format">{{
+                    editing.mimeType.split("/")[1].toUpperCase()
+                  }}</span>
+                  <button
+                    v-if="editing.mimeType === 'image/gif'"
+                    type="button"
+                    class="button secondary"
+                    :aria-pressed="play"
+                    @click="play = !play"
+                  >
+                    <Square v-if="play" :size="15" aria-hidden="true" />
+                    <Play v-else :size="15" aria-hidden="true" />
+                    {{ play ? "停止播放" : "播放 GIF" }}
+                  </button>
+                </div>
+                <p class="meme-media-note">发送时使用原图，GIF 保留动画。</p>
+                <div class="meme-availability">
+                  <div>
+                    <strong>允许 AI 使用</strong>
+                    <p>
+                      {{
+                        active
+                          ? "可被检索并用于聊天回复"
+                          : "已停用，不会出现在检索结果中"
+                      }}
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    v-model="active"
+                    label="允许 AI 使用"
+                    :disabled="busy"
+                  />
+                </div>
+              </aside>
+              <div
+                v-else
+                class="meme-drop"
+                :class="{ 'is-dragging': dragging, 'has-file': file }"
+                @dragover.prevent="dragging = !busy"
+                @dragleave.self="dragging = false"
+                @drop.prevent="drop"
+              >
+                <input
+                  ref="fileInput"
+                  class="meme-file-input"
+                  type="file"
+                  tabindex="-1"
+                  aria-label="选择表情图片"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
                   :disabled="busy"
-                  rows="5"
+                  @change="pick"
                 />
-              </label>
-              <p
-                v-if="editing.summaryError"
-                class="meme-summary-hint"
-                role="status"
-              >
-                {{ summaryErrorMessage(editing.summaryError) }}
-              </p>
-              <div class="meme-summary-actions">
+                <template v-if="file">
+                  <img
+                    class="meme-upload-preview"
+                    :src="previewUrl"
+                    alt="待上传表情预览"
+                  />
+                  <div class="meme-file-info">
+                    <Check :size="16" aria-hidden="true" /><strong>{{
+                      file.name
+                    }}</strong
+                    ><span>{{
+                      file.size < 1024 * 1024
+                        ? `${Math.max(1, Math.round(file.size / 1024))} KiB`
+                        : `${(file.size / 1024 / 1024).toFixed(2)} MiB`
+                    }}</span>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="meme-upload-icon">
+                    <UploadCloud
+                      :size="30"
+                      :stroke-width="1.6"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <strong>{{
+                    dragging ? "松开鼠标，添加这张表情" : "把表情拖到这里"
+                  }}</strong>
+                  <span class="meme-drop-subtitle"
+                    >也可以从设备中选择一张喜欢的图片</span
+                  >
+                </template>
                 <button
-                  class="button secondary"
                   type="button"
-                  :disabled="
-                    busy ||
-                    ['pending', 'processing'].includes(editing.summaryStatus)
-                  "
-                  @click="generate"
+                  class="button secondary meme-choose"
+                  :disabled="busy"
+                  @click="fileInput?.click()"
                 >
-                  <Sparkles :size="16" aria-hidden="true" />{{
-                    editing.summary ? "重新生成候选" : "重试摘要"
+                  <ImagePlus :size="18" aria-hidden="true" />{{
+                    file ? "重新选择" : "选择图片"
                   }}
                 </button>
+                <small>JPEG、PNG、静态 WebP、GIF · 最大 10 MiB</small>
+                <p v-if="fileError" role="alert">{{ fileError }}</p>
+                <div
+                  v-if="busy"
+                  class="meme-upload-progress"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <progress
+                    :value="progress"
+                    max="100"
+                    aria-label="图片上传进度"
+                  />
+                  <span>{{
+                    progress === 100
+                      ? "上传完成，正在处理图片…"
+                      : `正在上传 ${progress}%`
+                  }}</span>
+                </div>
+              </div>
+              <div class="meme-editor-fields">
+                <label
+                  >所属合集<select v-model="assetCollection" :disabled="busy">
+                    <option value="">未分类</option>
+                    <option v-for="c in collections" :key="c.id" :value="c.id">
+                      {{ c.name }}
+                    </option>
+                  </select></label
+                ><button
+                  v-if="
+                    editing?.collectionId &&
+                    assetCollection === editing.collectionId
+                  "
+                  type="button"
+                  class="button secondary"
+                  :disabled="busy"
+                  @click="setCover"
+                >
+                  将此表情设为合集封面
+                </button>
+                <label
+                  ><span>名称 <span class="meme-field-hint">必填</span></span
+                  ><input
+                    v-model="name"
+                    required
+                    maxlength="120"
+                    placeholder="例如：小狗跳舞"
+                    :disabled="busy" /></label
+                ><label
+                  >描述<textarea
+                    v-model="description"
+                    maxlength="2000"
+                    placeholder="描述表情的含义或适用场景，例如：开心到跳起来"
+                    :disabled="busy"
+                  /></label
+                ><label
+                  >标签（逗号分隔）<input
+                    v-model="tags"
+                    placeholder="例如：开心，兴奋，卖萌"
+                    :disabled="busy"
+                /></label>
+                <p v-if="editing">
+                  已使用 {{ editing.usageCount }} 次 ·
+                  {{
+                    editing.usageCount === 0
+                      ? "尚未使用"
+                      : editing.lastUsedAt
+                        ? "最近使用：" + formatDateTime(editing.lastUsedAt)
+                        : "未记录使用时间"
+                  }}
+                </p>
+                <section v-if="editing" class="meme-summary-panel">
+                  <div class="meme-summary-heading">
+                    <h3><Sparkles :size="17" aria-hidden="true" />AI 摘要</h3>
+                    <span class="meme-status">{{
+                      labels[editing.summaryStatus]
+                    }}</span>
+                  </div>
+                  <p class="meme-summary-hint">
+                    帮助 AI
+                    理解画面和使用场景，可直接编辑。重新生成的候选需确认后才会替换。
+                  </p>
+                  <label
+                    ><span class="meme-field-hint">当前摘要</span
+                    ><textarea
+                      v-model="summary"
+                      maxlength="2400"
+                      :disabled="busy"
+                      rows="5"
+                    />
+                  </label>
+                  <p
+                    v-if="editing.summaryError"
+                    class="meme-summary-hint"
+                    role="status"
+                  >
+                    {{ summaryErrorMessage(editing.summaryError) }}
+                  </p>
+                  <div class="meme-summary-actions">
+                    <button
+                      class="button secondary"
+                      type="button"
+                      :disabled="
+                        busy ||
+                        ['pending', 'processing'].includes(
+                          editing.summaryStatus,
+                        )
+                      "
+                      @click="generate"
+                    >
+                      <Sparkles :size="16" aria-hidden="true" />{{
+                        editing.summary ? "重新生成候选" : "重试摘要"
+                      }}
+                    </button>
+                    <button
+                      class="button secondary"
+                      type="button"
+                      :disabled="busy"
+                      @click="refreshEditing"
+                    >
+                      <RefreshCw :size="16" aria-hidden="true" />刷新状态
+                    </button>
+                  </div>
+                  <div v-if="editing.candidateSummary" class="meme-candidate">
+                    <strong>新摘要候选</strong>
+                    <p>{{ editing.candidateSummary }}</p>
+                    <button
+                      class="button secondary"
+                      type="button"
+                      :disabled="busy"
+                      @click="adopt"
+                    >
+                      采用候选摘要
+                    </button>
+                  </div>
+                </section>
+                <p v-if="!editing" class="meme-summary-hint">
+                  上传后自动生成 AI 摘要；名称、描述和标签帮助 AI
+                  理解与检索表情。
+                </p>
+              </div>
+              <footer class="meme-dialog-actions">
+                <button
+                  v-if="editing"
+                  class="button danger-ghost meme-delete"
+                  type="button"
+                  :disabled="busy"
+                  @click="remove"
+                >
+                  <Trash2 :size="16" aria-hidden="true" />删除表情
+                </button>
                 <button
                   class="button secondary"
                   type="button"
                   :disabled="busy"
-                  @click="refreshEditing"
+                  @click="requestCloseEditor"
                 >
-                  <RefreshCw :size="16" aria-hidden="true" />刷新状态
-                </button>
-              </div>
-              <div v-if="editing.candidateSummary" class="meme-candidate">
-                <strong>新摘要候选</strong>
-                <p>{{ editing.candidateSummary }}</p>
-                <button
-                  class="button secondary"
-                  type="button"
-                  :disabled="busy"
-                  @click="adopt"
+                  取消</button
+                ><button
+                  class="button primary"
+                  :disabled="busy || (!editing && !file)"
                 >
-                  采用候选摘要
+                  <LoaderCircle
+                    v-if="busy"
+                    :size="18"
+                    class="meme-spinner"
+                    aria-hidden="true"
+                  />
+                  <UploadCloud
+                    v-else-if="!editing"
+                    :size="18"
+                    aria-hidden="true"
+                  />
+                  {{ busy ? "处理中…" : editing ? "保存修改" : "上传表情" }}
                 </button>
-              </div>
-            </section>
-            <p v-if="!editing" class="meme-summary-hint">
-              上传后自动生成 AI 摘要；名称、描述和标签帮助 AI 理解与检索表情。
-            </p>
-          </div>
-          <footer class="meme-dialog-actions">
-            <button
-              v-if="editing"
-              class="button secondary meme-delete"
-              type="button"
-              :disabled="busy"
-              @click="remove"
-            >
-              <Trash2 :size="16" aria-hidden="true" />删除表情
-            </button>
-            <button
-              class="button secondary"
-              type="button"
-              :disabled="busy"
-              @click="modal = false"
-            >
-              取消</button
-            ><button
-              class="button primary"
-              :disabled="busy || (!editing && !file)"
-            >
-              <LoaderCircle
-                v-if="busy"
-                :size="18"
-                class="meme-spinner"
-                aria-hidden="true"
-              />
-              <UploadCloud v-else-if="!editing" :size="18" aria-hidden="true" />
-              {{ busy ? "处理中…" : editing ? "保存修改" : "上传表情" }}
-            </button>
-          </footer>
-        </form>
+              </footer>
+            </form>
+          </section>
+        </ModalShell>
       </section>
     </div>
+    <!-- After the dialogs: a toast raised as a dialog closes must not be
+      placed into that closing dialog. -->
+    <DismissibleMessage v-if="error" error @close="error = ''">{{
+      error
+    }}</DismissibleMessage>
   </main>
 </template>
 <style scoped>
@@ -1413,21 +1474,12 @@ onUnmounted(() => {
 .meme-filters > select {
   width: auto;
 }
-.meme-page {
-  max-width: 1200px;
-  margin: auto;
-  padding: 24px;
-}
-.meme-heading,
 .meme-filters {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 20px;
-}
-.meme-heading {
-  justify-content: space-between;
 }
 .meme-grid {
   display: grid;
@@ -1440,9 +1492,9 @@ onUnmounted(() => {
   align-items: start;
   gap: 8px;
   padding: 14px;
-  border: 1px solid var(--border, #ddd);
+  border: 1px solid var(--bubblepilot-line, #ddd);
   border-radius: 16px;
-  background: var(--surface, #fff);
+  background: var(--bubblepilot-surface, #fff);
   color: inherit;
   text-align: left;
 }
@@ -1454,19 +1506,9 @@ onUnmounted(() => {
 .meme-card span {
   overflow-wrap: anywhere;
 }
-.meme-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: #0007;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
 .meme-dialog {
-  background: var(--surface, #fff);
-  color: var(--text, #222);
+  background: var(--bubblepilot-surface, #fff);
+  color: var(--bubblepilot-text, #222);
   border-radius: 18px;
   padding: 24px;
   width: 600px;
@@ -1544,7 +1586,7 @@ onUnmounted(() => {
   text-align: center;
 }
 .meme-drop.is-dragging {
-  border-color: #2563eb;
+  border-color: var(--bubblepilot-accent);
   background: #eff6ff;
 }
 .meme-upload-icon {
@@ -1553,7 +1595,7 @@ onUnmounted(() => {
   width: 60px;
   height: 60px;
   border-radius: 18px;
-  color: #2563eb;
+  color: var(--bubblepilot-accent);
   background: #eaf1ff;
 }
 .meme-drop-subtitle,
@@ -1606,7 +1648,7 @@ onUnmounted(() => {
 }
 .meme-upload-progress progress {
   width: 100%;
-  accent-color: #2563eb;
+  accent-color: var(--bubblepilot-accent);
 }
 .meme-field-hint {
   color: #9ca3af;
@@ -1637,9 +1679,6 @@ onUnmounted(() => {
 @media (max-width: 600px) {
   .meme-dialog {
     padding: 20px;
-  }
-  .meme-overlay {
-    padding: 12px;
   }
   .meme-drop {
     padding: 20px 12px;
@@ -1770,12 +1809,9 @@ onUnmounted(() => {
 }
 .meme-dialog-actions .meme-delete {
   margin-right: auto;
-  color: #b24444;
-  background: transparent;
-  box-shadow: none;
 }
 .meme-dialog button:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--bubblepilot-accent);
   outline-offset: 3px;
 }
 @media (max-width: 700px) {
@@ -1963,10 +1999,7 @@ onUnmounted(() => {
   width: 16px;
   height: 16px;
   margin: 0;
-  accent-color: #2563eb;
-}
-.meme-delete {
-  color: #b24444 !important;
+  accent-color: var(--bubblepilot-accent);
 }
 @media (max-width: 760px) {
   .meme-library-layout {

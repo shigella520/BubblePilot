@@ -1,15 +1,23 @@
 <script setup lang="ts">
+import { enumLabel } from "../utils/status-labels";
+import { confirmAction } from "../services/confirm";
+import { partialFailureMessage, settleAll } from "../utils/settle";
+import { formatDateTime } from "../utils/format";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
 import AgentSettingsPanel from "../components/AgentSettingsPanel.vue";
-import MemoryPanel from "../components/MemoryPanel.vue";
+import MemorySettingsPanel from "../components/MemorySettingsPanel.vue";
+import MemoryJobsPanel from "../components/MemoryJobsPanel.vue";
 import {
   Activity,
   Bot,
   ChevronDown,
   ChevronUp,
+  Cpu,
+  Globe,
   GripVertical,
   Image,
+  ListChecks,
   MessageCircle,
   Pencil,
   Plus,
@@ -20,10 +28,11 @@ import {
   TestTube2,
   Trash2,
 } from "@lucide/vue";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 
 import {
   apiRequest,
+  diagnosticSeparator,
   errorMessage,
   jsonBody,
   parseJsonObject,
@@ -188,6 +197,11 @@ const searchSettingsForm = reactive<WebSearchSettingsForm>({
 });
 const message = ref("");
 const messageIsError = ref(false);
+// A cleared message also clears the error tone, so a later success message
+// never inherits the red style of an earlier failure.
+watch(message, (value) => {
+  if (!value) messageIsError.value = false;
+});
 const busy = ref(false);
 const draggedId = ref<string | null>(null);
 const providerToggleBusyIds = reactive(new Set<string>());
@@ -310,29 +324,41 @@ async function load() {
   message.value = "";
   messageIsError.value = false;
   try {
-    const [
-      providerData,
-      routeData,
-      statusData,
-      settingsData,
-      imageSettingsData,
-      contextSettingsData,
-    ] = await Promise.all([
-      apiRequest<Provider[]>("/api/v1/ai/providers"),
-      apiRequest<AiRoute[]>("/api/v1/ai/routes"),
-      apiRequest<{ enabled: boolean; backend: string; ready: boolean }>(
-        "/api/v1/ai/search/status",
-      ),
-      apiRequest<WebSearchSettings>("/api/v1/ai/search/settings"),
-      apiRequest<ImageInputSettings>("/api/v1/ai/image-input/settings"),
-      apiRequest<ContextSettings>("/api/v1/ai/context/settings"),
-    ]);
-    providers.value = providerData;
-    routes.value = routeData;
-    searchStatus.value = statusData;
-    applySearchSettings(settingsData);
-    applyImageInputSettings(imageSettingsData);
-    applyContextSettings(contextSettingsData);
+    const { values, failed } = await settleAll({
+      providers: () => apiRequest<Provider[]>("/api/v1/ai/providers"),
+      routes: () => apiRequest<AiRoute[]>("/api/v1/ai/routes"),
+      searchStatus: () =>
+        apiRequest<{ enabled: boolean; backend: string; ready: boolean }>(
+          "/api/v1/ai/search/status",
+        ),
+      searchSettings: () =>
+        apiRequest<WebSearchSettings>("/api/v1/ai/search/settings"),
+      imageSettings: () =>
+        apiRequest<ImageInputSettings>("/api/v1/ai/image-input/settings"),
+      contextSettings: () =>
+        apiRequest<ContextSettings>("/api/v1/ai/context/settings"),
+    });
+    if (values.providers) providers.value = values.providers;
+    if (values.routes) routes.value = values.routes;
+    if (values.searchStatus) searchStatus.value = values.searchStatus;
+    if (values.searchSettings) applySearchSettings(values.searchSettings);
+    if (values.imageSettings) applyImageInputSettings(values.imageSettings);
+    if (values.contextSettings) applyContextSettings(values.contextSettings);
+    if (failed.length) {
+      message.value = partialFailureMessage(
+        failed,
+        {
+          providers: "Provider 列表",
+          routes: "路由",
+          searchStatus: "联网搜索状态",
+          searchSettings: "联网搜索设置",
+          imageSettings: "图片输入设置",
+          contextSettings: "聊天上下文设置",
+        },
+        errorMessage,
+      );
+      messageIsError.value = true;
+    }
   } catch (cause) {
     message.value = errorMessage(cause);
     messageIsError.value = true;
@@ -356,6 +382,7 @@ async function saveContextSettings() {
     );
     applyContextSettings(saved);
     message.value = "聊天上下文配置已保存，将用于后续执行。";
+    messageIsError.value = false;
   } catch (cause) {
     message.value = errorMessage(cause);
     messageIsError.value = true;
@@ -515,7 +542,7 @@ async function providerAction(
   if (action === "delete" && providerDeleteBusyIds.has(item.id)) return;
   if (
     action === "delete" &&
-    !window.confirm(`确认删除 AI Provider「${item.name}」？`)
+    !(await confirmAction(`确认删除 AI Provider「${item.name}」？`))
   )
     return;
   if (action === "toggle") {
@@ -584,9 +611,11 @@ async function providerAction(
       );
       feedback = result.success
         ? `AI Provider「${item.name}」${allVerified ? "测试通过" : "连接正常，但部分能力未通过"}：${result.message}（${result.model} · ${result.durationMs} ms）。`
-        : `AI Provider「${item.name}」连接测试失败：${result.message}${
-            result.errorCode === null ? "" : `（${result.errorCode}）`
-          }（${result.durationMs} ms）。`;
+        : `AI Provider「${item.name}」连接测试失败：${result.message}（${result.durationMs} ms）。${
+            result.errorCode === null
+              ? ""
+              : `${diagnosticSeparator}${result.errorCode}`
+          }`;
       feedbackIsError = !result.success || !allVerified;
       const imageMismatch = result.checks.find(
         (check) =>
@@ -597,7 +626,9 @@ async function providerAction(
       if (imageMismatch?.responsePreview) {
         feedback += ` 固定图片探测回复：${imageMismatch.responsePreview}`;
       }
-      await load();
+      // Refresh provider health only; reloading the page would discard
+      // unsaved edits in the other settings forms.
+      providers.value = await apiRequest<Provider[]>("/api/v1/ai/providers");
     }
     if (action === "reset") {
       const updated = await apiRequest<Provider>(
@@ -793,7 +824,7 @@ async function toggleRoute(item: AiRoute) {
 async function deleteRoute(item: AiRoute) {
   if (
     routeDeleteBusyIds.has(item.id) ||
-    !window.confirm(`确认删除 Provider 路由「${item.name}」？`)
+    !(await confirmAction(`确认删除 Provider 路由「${item.name}」？`))
   )
     return;
   routeDeleteBusyIds.add(item.id);
@@ -824,14 +855,15 @@ onMounted(async () => {
   <main class="page-container split-admin-page reveal">
     <aside class="admin-sidebar">
       <div>
-        <p class="eyebrow">AI ROUTING</p>
-        <h2>Provider 管理</h2>
+        <p class="eyebrow">路由</p>
+        <h1>AI 服务</h1>
       </div>
       <SectionNavigation
         :items="[
-          { id: 'agent-settings', label: 'Agent 执行配置', icon: Bot },
-          { id: 'memory-settings', label: '长期聊天检索', icon: Search },
-          { id: 'search-settings', label: '联网搜索', icon: Search },
+          { id: 'agent-settings', label: 'Agent 执行配置', icon: Cpu },
+          { id: 'memory-settings', label: '长期检索', icon: Search },
+          { id: 'memory-jobs', label: '索引任务', icon: ListChecks },
+          { id: 'search-settings', label: '联网搜索', icon: Globe },
           { id: 'context-settings', label: '聊天上下文', icon: MessageCircle },
           { id: 'image-input-settings', label: '原生图片输入', icon: Image },
           { id: 'providers', label: 'Provider', icon: Bot },
@@ -844,18 +876,13 @@ onMounted(async () => {
     </aside>
     <div class="admin-workspace">
       <AgentSettingsPanel />
-      <MemoryPanel id="memory-settings" mode="settings" embedded />
-      <DismissibleMessage
-        v-if="message"
-        :error="messageIsError"
-        @close="message = ''"
-        >{{ message }}</DismissibleMessage
-      >
+      <MemorySettingsPanel />
+      <MemoryJobsPanel id="memory-jobs" embedded />
       <section id="search-settings" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">WEB SEARCH</p>
-            <h1>联网搜索全局配置</h1>
+            <p class="card-kicker">联网搜索</p>
+            <h2>联网搜索全局配置</h2>
           </div>
           <button class="button secondary" :disabled="busy" @click="load">
             <RefreshCw :size="16" />刷新
@@ -957,7 +984,7 @@ onMounted(async () => {
       <section id="context-settings" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">CHAT CONTEXT</p>
+            <p class="card-kicker">上下文</p>
             <h2>聊天上下文配置</h2>
           </div>
           <span class="state-badge">全局配置</span>
@@ -992,7 +1019,7 @@ onMounted(async () => {
                 v-model.number="contextSettingsForm.characterLimit"
                 type="number"
                 min="100"
-                max="20000"
+                max="60000"
                 required
             /></label>
             <label
@@ -1012,7 +1039,7 @@ onMounted(async () => {
             · 版本 {{ contextSettings.version }} · 更新于
             {{
               contextSettings.updatedAt
-                ? new Date(contextSettings.updatedAt).toLocaleString()
+                ? formatDateTime(contextSettings.updatedAt)
                 : "尚未保存"
             }}
           </p>
@@ -1047,7 +1074,7 @@ onMounted(async () => {
       <section id="image-input-settings" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">NATIVE MULTIMODAL INPUT</p>
+            <p class="card-kicker">图片输入</p>
             <h2>原生图片输入</h2>
           </div>
           <span class="state-badge">全局配置</span>
@@ -1093,7 +1120,10 @@ onMounted(async () => {
           </div>
           <p class="panel-description">
             图片与插件共用可信 Fake-IP 域名，请前往
-            <a href="/#/settings#network">系统设置 → 外部网络</a> 管理。
+            <RouterLink :to="{ path: '/settings', hash: '#network' }"
+              >系统设置 → 外部网络</RouterLink
+            >
+            管理。
           </p>
           <details class="advanced-settings">
             <summary>高级限制（通常无需修改）</summary>
@@ -1176,8 +1206,8 @@ onMounted(async () => {
       <section id="providers" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">PROVIDERS</p>
-            <h1>AI Provider</h1>
+            <p class="card-kicker">模型服务</p>
+            <h2>AI Provider</h2>
           </div>
           <button class="button secondary" :disabled="busy" @click="load">
             <RefreshCw :size="16" />刷新
@@ -1243,7 +1273,9 @@ onMounted(async () => {
                   >已停用</span
                 >
               </header>
-              <p>{{ item.baseUrl }} · {{ item.apiKind }}</p>
+              <p>
+                {{ item.baseUrl }} · {{ enumLabel("apiKind", item.apiKind) }}
+              </p>
               <footer>
                 <span>{{ item.model }}</span
                 ><span>{{ item.requestTimeoutMs / 1000 }}s</span
@@ -1251,16 +1283,18 @@ onMounted(async () => {
                   v-if="
                     item.reasoningEffort && item.reasoningEffort !== 'default'
                   "
-                  >推理强度：{{ item.reasoningEffort }}</span
+                  >推理强度：{{
+                    enumLabel("reasoningEffort", item.reasoningEffort)
+                  }}</span
                 ><span v-if="item.sessionAffinity === 'session-id-header'"
                   >固定会话与缓存键</span
-                >
                 ><span>{{
                   item.secretConfigured ? "API Key 已配置" : "API Key 未配置"
                 }}</span
-                ><span v-if="item.health.lastErrorCode">{{
-                  item.health.lastErrorCode
-                }}</span
+                ><span
+                  v-if="item.health.lastErrorCode"
+                  :title="item.health.lastErrorCode"
+                  >最近有失败记录</span
                 ><span v-if="item.capabilities.functionCalling"
                   >Function Calling：{{
                     probeLabel(item.capabilityProbe.functionCalling)
@@ -1281,6 +1315,7 @@ onMounted(async () => {
                 class="button tiny secondary provider-test-action"
                 :disabled="providerTestBusyIds.has(item.id)"
                 :aria-busy="providerTestBusyIds.has(item.id)"
+                title="使用已保存的配置测试连接与能力"
                 @click="providerAction(item, 'test')"
               >
                 <TestTube2 :size="14" />{{
@@ -1353,7 +1388,6 @@ onMounted(async () => {
           :draft="providerForm"
           @close="providerDialog = false"
         >
-          <p v-if="message" role="alert">{{ message }}</p>
           <form
             id="provider-form"
             class="settings-form boxed-form"
@@ -1477,7 +1511,7 @@ onMounted(async () => {
       <section id="routes" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">RETRY · FALLBACK · DEGRADE</p>
+            <p class="card-kicker">重试 · 回退 · 降级</p>
             <h2>Provider 路由</h2>
           </div>
           <span class="state-badge">运行策略</span>
@@ -1514,6 +1548,8 @@ onMounted(async () => {
                 <td>
                   <button
                     class="switch-button"
+                    role="switch"
+                    :aria-checked="item.enabled"
                     :class="{ active: item.enabled }"
                     :disabled="routeToggleBusyIds.has(item.id)"
                     :aria-busy="routeToggleBusyIds.has(item.id)"
@@ -1557,7 +1593,7 @@ onMounted(async () => {
                   {{ item.degradePolicy.failureThreshold }} 次失败后冷却
                   {{ item.degradePolicy.cooldownMs / 1000 }}s
                 </td>
-                <td>{{ new Date(item.createdAt).toLocaleString() }}</td>
+                <td>{{ formatDateTime(item.createdAt) }}</td>
                 <td>
                   <div class="row-actions">
                     <button
@@ -1599,7 +1635,6 @@ onMounted(async () => {
           :draft="routeForm"
           @close="routeDialog = false"
         >
-          <p v-if="message" role="alert">{{ message }}</p>
           <form class="settings-form boxed-form" @submit.prevent="saveRoute">
             <h3>
               <Route :size="18" />{{ routeForm.id ? "编辑路由" : "新建路由" }}
@@ -1698,5 +1733,14 @@ onMounted(async () => {
         </AdminFormDialog>
       </section>
     </div>
+    <!-- After the Provider/route dialogs: saving closes the dialog and raises
+      the result toast in the same update; it must not go into the closing
+      dialog. -->
+    <DismissibleMessage
+      v-if="message"
+      :error="messageIsError"
+      @close="message = ''"
+      >{{ message }}</DismissibleMessage
+    >
   </main>
 </template>

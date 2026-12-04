@@ -1,3 +1,4 @@
+import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
 import { backgroundMetadata } from "./workflow-event.js";
 import {
   executionTiming,
@@ -93,6 +94,8 @@ interface TriggerRow {
 }
 
 interface ExecutionRow {
+  source_message_id: string | null;
+  reconciled: boolean | null;
   message_match_source: MessageMatchSource | null;
   trigger_event: BackgroundWorkflowEvent | null;
   bot_identity: BotIdentity | null;
@@ -124,6 +127,7 @@ interface ExecutionRow {
   cache_eligible_prompt_tokens: string | null;
   trigger_message_index: string | null;
   context_snapshot: Record<string, unknown> | null;
+  details_purged_at?: Date | null;
 }
 
 interface RecoveryEnvelopeRow {
@@ -207,8 +211,13 @@ const triggerSelect = `SELECT
 
 const executionSelect = `SELECT
   e.id, e.trigger_event, e.bot_identity, e.startup_closure, e.message_match_source, e.provider, e.external_event_id,
+  source_message.id AS source_message_id,
   source_message.provider_message_id AS source_provider_message_id,
-  source_chat.provider_chat_id, source_chat.display_name AS chat_display_name,
+  (SELECT reconcile_event.source = 'reconcile'
+   FROM inbound_events reconcile_event
+   WHERE reconcile_event.provider = e.provider
+     AND reconcile_event.external_event_id = e.external_event_id) AS reconciled,
+  source_chat.provider_chat_id, ${chatDisplayNameSql("source_chat")} AS chat_display_name,
   e.trigger_id,
   t.name AS trigger_name, v.workflow_id, w.name AS workflow_name,
   e.workflow_version_id, v.version AS workflow_version,
@@ -216,7 +225,7 @@ const executionSelect = `SELECT
   e.status, e.current_node_id, e.error_code, e.error_summary, e.next_retry_at,
   e.started_at, e.completed_at, e.created_at,
   cache_usage.cached_prompt_tokens, cache_usage.cache_eligible_prompt_tokens,
-  e.trigger_message_index, e.context_snapshot
+  e.trigger_message_index, e.context_snapshot, e.details_purged_at
 FROM workflow_executions e
 INNER JOIN bot_triggers t ON t.id = e.trigger_id
 INNER JOIN workflow_versions v ON v.id = e.workflow_version_id
@@ -285,6 +294,8 @@ function executionRecord(row: ExecutionRow): WorkflowExecutionRecord {
       ? null
       : Number(row.cached_prompt_tokens ?? 0);
   return {
+    sourceMessageId: row.source_message_id,
+    ...(row.reconciled ? { reconciled: true } : {}),
     messageMatchSource: row.message_match_source,
     triggerEvent: row.trigger_event,
     startupClosure: row.startup_closure ?? null,
@@ -310,6 +321,7 @@ function executionRecord(row: ExecutionRow): WorkflowExecutionRecord {
     startedAt: row.started_at?.toISOString() ?? null,
     completedAt: row.completed_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
+    detailsPurgedAt: row.details_purged_at?.toISOString() ?? null,
     cachedPromptTokens,
     cacheEligiblePromptTokens,
     cacheHitRate:
@@ -1457,11 +1469,39 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       ],
     );
     const records = result.rows.map(executionRecord);
-    const timings = await this.loadExecutionTimings(records);
+    const [timings, calledModels] = await Promise.all([
+      this.loadExecutionTimings(records),
+      this.loadCalledModels(records),
+    ]);
     return records.map((record) => ({
       ...record,
       timing: timings.get(record.id)!,
+      calledModels: calledModels.get(record.id) ?? [],
     }));
+  }
+
+  private async loadCalledModels(records: readonly WorkflowExecutionRecord[]) {
+    const models = new Map<string, string[]>();
+    if (!records.length) return models;
+    // Read snapshots from attempts, not mutable provider configuration. Include
+    // failed calls and deduplicate the same model across providers and retries.
+    const result = await this.pool.query<{
+      execution_id: string;
+      model: string;
+    }>(
+      `SELECT execution_id, model
+       FROM ai_provider_attempts
+       WHERE execution_id=ANY($1::uuid[]) AND BTRIM(model)<>''
+       GROUP BY execution_id, model
+       ORDER BY execution_id, MIN(created_at), model COLLATE "C"`,
+      [records.map((record) => record.id)],
+    );
+    for (const row of result.rows) {
+      const values = models.get(row.execution_id) ?? [];
+      values.push(row.model);
+      models.set(row.execution_id, values);
+    }
+    return models;
   }
 
   private async loadExecutionTimings(
@@ -1522,17 +1562,24 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     if (providerMessageIds.length === 0) return [];
     const result = await this.pool.query<ExecutionRow>(
       `${executionSelect}
-       WHERE COALESCE(
-         e.source_message_id,
-         (SELECT m.id
-          FROM inbound_events i
-          INNER JOIN messages m ON m.source_event_id = i.id
-          WHERE i.provider = e.provider
-            AND i.external_event_id = e.external_event_id)
-       ) IN (
-         SELECT m.id FROM messages m
-         WHERE m.provider = 'bluebubbles'
-           AND m.provider_message_id = ANY($1::text[])
+       -- Start from the few requested messages and follow two indexed paths:
+       -- source_message_id (0082 index) and, for legacy rows without it, the
+       -- inbound event → (provider, external_event_id) unique index. Avoids
+       -- evaluating a fallback subquery for every execution row.
+       WHERE e.id IN (
+         WITH target AS (
+           SELECT m.id, m.source_event_id FROM messages m
+           WHERE m.provider = 'bluebubbles'
+             AND m.provider_message_id = ANY($1::text[])
+         )
+         SELECT x.id FROM workflow_executions x
+         JOIN target t ON x.source_message_id = t.id
+         UNION
+         SELECT x.id FROM target t
+         JOIN inbound_events i ON i.id = t.source_event_id
+         JOIN workflow_executions x
+           ON x.provider = i.provider AND x.external_event_id = i.external_event_id
+         WHERE x.source_message_id IS NULL
        )
        ORDER BY e.created_at, e.id`,
       [providerMessageIds],
@@ -1592,20 +1639,21 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         stale_retrying: string;
         oldest_dead_letter_at: Date | null;
       }>(
+        // One index range per status on workflow_executions_status_idx
+        // (status, created_at DESC) instead of a sequential scan of every
+        // execution row. Terminal totals stay exact: their counts are
+        // index-only scans, and the oldest dead letter is the index endpoint.
         `SELECT
-           COUNT(*) FILTER (WHERE status = 'created') AS created,
-           COUNT(*) FILTER (WHERE status = 'running') AS running,
-           COUNT(*) FILTER (WHERE status = 'retrying') AS retrying,
-           COUNT(*) FILTER (WHERE status = 'failed') AS failed,
-           COUNT(*) FILTER (WHERE status = 'dead-lettered') AS dead_lettered,
-           COUNT(*) FILTER (WHERE status = 'closed') AS closed,
-           COUNT(*) FILTER (
-             WHERE status = 'retrying' AND next_retry_at <= $1
-           ) AS stale_retrying,
-           MIN(created_at) FILTER (
-             WHERE status = 'dead-lettered'
-           ) AS oldest_dead_letter_at
-         FROM workflow_executions`,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'created') AS created,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'running') AS running,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'retrying') AS retrying,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'failed') AS failed,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'dead-lettered') AS dead_lettered,
+           (SELECT COUNT(*) FROM workflow_executions WHERE status = 'closed') AS closed,
+           (SELECT COUNT(*) FROM workflow_executions
+             WHERE status = 'retrying' AND next_retry_at <= $1) AS stale_retrying,
+           (SELECT MIN(created_at) FROM workflow_executions
+             WHERE status = 'dead-lettered') AS oldest_dead_letter_at`,
         [staleRetryBefore.toISOString()],
       ),
       this.pool.query<{ sending: string; unknown: string }>(
@@ -1613,7 +1661,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
            COUNT(*) FILTER (WHERE d.status = 'sending') AS sending,
            COUNT(*) FILTER (WHERE d.status = 'unknown' AND d.closed_at IS NULL AND d.kind IN ('text','generated_image') AND (e.status IS DISTINCT FROM 'closed' OR e.startup_closure IS NOT NULL)) AS unknown
          FROM outbound_deliveries d
-         LEFT JOIN workflow_executions e ON e.id = d.execution_id`,
+         LEFT JOIN workflow_executions e ON e.id = d.execution_id
+         -- Both counters only see these statuses (outbound_deliveries_attention_idx).
+         WHERE d.status IN ('sending', 'unknown')`,
       ),
     ]);
     const execution = executions.rows[0];

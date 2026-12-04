@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/format";
 import { KeyRound, ShieldCheck } from "@lucide/vue";
 import { onBeforeUnmount, ref } from "vue";
 
@@ -42,15 +43,14 @@ async function verify() {
       <strong>敏感操作已解锁</strong
       ><span>授权仅绑定当前会话，并会自动过期。</span>
       <span v-if="session.session?.sensitiveUntil"
-        >有效期至
-        {{ new Date(session.session.sensitiveUntil).toLocaleString() }}</span
+        >有效期至 {{ formatDateTime(session.session.sensitiveUntil) }}</span
       >
     </div>
   </div>
   <form v-else class="sensitive-unlock" @submit.prevent="verify">
     <KeyRound :size="20" />
     <div>
-      <strong>需要二次验证</strong
+      <strong>需要敏感操作授权</strong
       ><span>查看受保护内容或执行敏感操作前，请输入独立的敏感操作密码。</span>
     </div>
     <input

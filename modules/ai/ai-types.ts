@@ -367,7 +367,8 @@ export interface ImageInputDiagnostic {
   contentHash: string;
   width: number | null;
   height: number | null;
-  processingVersion: "bluebubbles-compatible-original-false";
+  processingVersion:
+    "bluebubbles-compatible-original-false" | "bluebubbles-compatible-exif-v2";
 }
 export interface ImageRequestManifest {
   version: 1;
@@ -389,6 +390,9 @@ export interface AiChatMessage {
   content: string | readonly AiContentPart[];
   /** Internal-only stable identity used for cache diagnostics; never serialized. */
   traceMessageId?: string;
+  /** Trusted assembly metadata, never included in Provider payloads. */
+  promptRegion?: AiRequestTraceItem["region"];
+  promptLinkPreviewHash?: string;
   toolCallId?: string;
   toolCalls?: readonly AiToolCall[];
 }
@@ -654,6 +658,8 @@ export interface AiRouteFailure {
 export type AiRouteResult = AiRouteSuccess | AiRouteFailure;
 
 export interface AiRouteRequest {
+  /** Internal ownership guard, checked before every provider call, including fallback/retry. */
+  beforeProviderCall?: () => Promise<boolean>;
   allowEmptyOutput?: boolean;
   attachmentContext?: AttachmentContext;
   attachmentInput?: AttachmentRunInput;

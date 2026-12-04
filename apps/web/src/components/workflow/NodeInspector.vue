@@ -2,6 +2,7 @@
 import ToggleSwitch from "../ToggleSwitch.vue";
 import { normalizeWebSearchPolicy } from "../../../../../modules/ai/web-search-policy";
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, vue/no-mutating-props */
+import ImageGenerationSettings from "./ImageGenerationSettings.vue";
 import AttachmentHandlingSettings from "./AttachmentHandlingSettings.vue";
 import ImageReplySettings from "./ImageReplySettings.vue";
 import ScheduledTriggerSettings from "./ScheduledTriggerSettings.vue";
@@ -188,7 +189,14 @@ function configVisible(item: any): boolean {
         <small>动作块</small>
         <h3>{{ node.data.label }}</h3>
       </div>
-      <button type="button" @click="emit('close')">×</button>
+      <button
+        type="button"
+        aria-label="关闭节点设置"
+        title="关闭节点设置"
+        @click="emit('close')"
+      >
+        ×
+      </button>
     </div>
     <section
       v-if="node.data.block.type === 'message-trigger'"
@@ -288,6 +296,19 @@ function configVisible(item: any): boolean {
       :plugin-ids="props.config.pluginIds ?? []"
       :output-format="props.config.outputFormat ?? 'text'"
       @update:model-value="(value) => (props.config.attachmentHandling = value)"
+    />
+    <ImageGenerationSettings
+      v-if="node.data.block.type === 'ai-chat'"
+      :model-value="props.config.imageGeneration"
+      :plugin-ids="props.config.pluginIds ?? []"
+      :output-format="props.config.outputFormat ?? 'text'"
+      :sandbox-targets="[
+        props.config.imageReply?.enabled ? props.config.imageReply : undefined,
+        props.config.attachmentHandling?.enabled
+          ? props.config.attachmentHandling
+          : undefined,
+      ]"
+      @update:model-value="(value) => (props.config.imageGeneration = value)"
     />
     <RouterLink v-if="node.data.block.type === 'ai-chat'" to="/memes"
       >管理表情包库</RouterLink
@@ -458,7 +479,7 @@ function configVisible(item: any): boolean {
       v-if="node.data.block.type === 'message-trigger'"
       :config="props.config"
     />
-    <button class="button danger" type="button" @click="emit('remove')">
+    <button class="button danger-ghost" type="button" @click="emit('remove')">
       删除动作块
     </button>
   </aside>
@@ -483,12 +504,12 @@ function configVisible(item: any): boolean {
   gap: 10px;
   max-height: 260px;
   overflow: auto;
-  border: 1px solid var(--border-color, #ddd);
+  border: 1px solid var(--bubblepilot-line, #ddd);
   border-radius: 12px;
   padding: 12px;
 }
 .chat-scope-settings p {
   font-size: 13px;
-  color: var(--text-secondary, #666);
+  color: var(--bubblepilot-muted, #666);
 }
 </style>

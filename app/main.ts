@@ -56,6 +56,13 @@ import {
 } from "../modules/archive/message-retention-service.js";
 import { ManagedBlueBubblesReplyGateway } from "../modules/integrations/bluebubbles/managed-reply-gateway.js";
 import { PostgresBlueBubblesSettingsRepository } from "../modules/integrations/bluebubbles/postgres-settings-repository.js";
+import { PendingAutomationStore } from "../modules/workflow/inbound-automation.js";
+import {
+  BlueBubblesRestMessageSource,
+  PostgresReconcileStore,
+} from "../modules/integrations/bluebubbles/message-reconciler.js";
+import { DataHousekeeping } from "../modules/maintenance/data-housekeeping.js";
+import { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
 import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import { ManagedLinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
@@ -290,6 +297,9 @@ const messageRetention =
         ),
       )
     : undefined;
+memoryService.onEmbeddingFailure = (event) => {
+  application.log.warn(event, "Memory embedding failure");
+};
 const replyGateway = new ManagedBlueBubblesReplyGateway(
   blueBubblesSettings,
   (diagnostic) => {
@@ -388,6 +398,20 @@ const application = buildApplication(config, repository, {
   memeDelivery,
   imageDelivery,
   memory: memoryService,
+  // Answer webhooks after archiving; automation runs in the background.
+  inboundAutomation: {
+    store: new PendingAutomationStore(memoryService.repository.pool),
+  },
+  messageReconcile: {
+    mode: config.blueBubblesReconcileMode,
+    source: new BlueBubblesRestMessageSource(() =>
+      blueBubblesSettings.resolve(),
+    ),
+    store: new PostgresReconcileStore(memoryService.repository.pool),
+  },
+  dataRetention: new DataRetentionSettingsRepository(
+    memoryService.repository.pool,
+  ),
   botIdentity,
   ai: {
     repository: aiRepository,
@@ -430,8 +454,26 @@ const application = buildApplication(config, repository, {
   },
 });
 
+// Bounded cleanup of derived and diagnostic data (every 10 minutes).
+const housekeeping = new DataHousekeeping(
+  memoryService.repository.pool,
+  (results) => application.log.info({ results }, "Data housekeeping"),
+  undefined,
+  [
+    {
+      // Replaced embedding generations expire after their retention days.
+      step: "retired-memory-generations",
+      run: async () =>
+        (await memoryService.repository.ready())
+          ? (await memoryService.repository.purgeRetired(false)).chunks
+          : 0,
+    },
+  ],
+);
+
 const shutdown = async (signal: string) => {
   application.log.info({ signal }, "Shutting down BubblePilot");
+  await housekeeping.stop();
   await taskScheduler.close();
   await idleScheduler.close();
   await application.close();
@@ -451,6 +493,7 @@ try {
   await application.listen({ host: config.host, port: config.port });
   idleScheduler.start();
   taskScheduler.start();
+  housekeeping.start();
 } catch (error) {
   application.log.fatal({ err: error }, "BubblePilot failed to start");
   await application.close();

@@ -52,7 +52,13 @@ export interface ApprovedTool {
   imageExportVersion?: 1;
   fileExportVersion?: 1;
   attachmentTransferVersion?: 1;
+  /** Generator anchors only: dedicated workspace namespace, e.g. /workspace/image-gen/. */
+  transportWorkspacePrefix?: string;
+  /** Generator anchors only: attachment MIME types the target accepts. */
+  attachmentMimeTypes?: string[];
   outputSchema?: Record<string, unknown>;
+  /** Declared by the server via `_meta["bubblepilot/ordering"]`. */
+  ordering?: "chat";
   server: string;
   definition: AiToolDefinition;
   hash: string;
@@ -80,6 +86,16 @@ export interface PluginConfiguration {
   tools: ApprovedTool[];
   disabledSkills: string[];
   disabledTools: string[];
+  /** Administrator choice per `server/tool`; overrides the declaration. */
+  toolOrdering?: Record<string, "chat" | "none">;
+}
+/** Plugin metadata key servers use to declare call ordering. */
+export const orderingMetaKey = "bubblepilot/ordering";
+/** Whether calls of this tool wait for earlier requests of the chat lane. */
+export function toolOrdered(config: PluginConfiguration, tool: ApprovedTool) {
+  const override =
+    config.toolOrdering?.[`${tool.server}/${tool.definition.name}`];
+  return override ? override === "chat" : tool.ordering === "chat";
 }
 export interface InstalledPlugin {
   id: string;

@@ -1,5 +1,6 @@
 // Development-only preview. All API calls use fictional in-memory data.
 import { createApp, h } from "vue";
+import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import { createPinia } from "pinia";
 import PluginsView from "../views/PluginsView.vue";
 import { useSessionStore } from "../stores/session";
@@ -180,6 +181,13 @@ window.fetch = (input, init) => {
       sensitiveUntil: new Date(Date.now() + 3600000).toISOString(),
     };
   else if (path === "/api/v1/plugins") data = listed;
+  else if (path === "/api/v1/settings/plugins")
+    data = {
+      catalogueCharacters: 64000,
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      usage: { characters: 0, sharedCharacters: 0, toolCount: 0, plugins: [] },
+    };
   else if (listed.some((p) => path === `/api/v1/plugins/${p.id}`)) {
     const selected = listed.find((p) => path === `/api/v1/plugins/${p.id}`)!;
     data = {
@@ -222,7 +230,17 @@ window.fetch = (input, init) => {
   );
 };
 const pinia = createPinia();
-createApp({ render: () => h("main", { class: "app-shell" }, [h(PluginsView)]) })
+// Memory router so sidebar links render as in the app.
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [
+    { path: "/plugins", component: PluginsView },
+    { path: "/memes", component: PluginsView },
+  ],
+});
+await router.push("/plugins");
+createApp({ render: () => h("main", { class: "app-shell" }, [h(RouterView)]) })
   .use(pinia)
+  .use(router)
   .mount("#app");
 await useSessionStore(pinia).restore();

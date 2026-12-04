@@ -1,4 +1,11 @@
 <script setup lang="ts">
+import AiUsagePanel from "../components/AiUsagePanel.vue";
+import CopyableId from "../components/CopyableId.vue";
+import StatusBadge from "../components/StatusBadge.vue";
+import { auditActionLabel, enumLabel } from "../utils/status-labels";
+import LockedHint from "../components/LockedHint.vue";
+import { confirmAction } from "../services/confirm";
+import { formatDateTime } from "../utils/format";
 import {
   pluginToolPresentation,
   pluginDeliveryLabel,
@@ -6,6 +13,7 @@ import {
   pluginToolErrorLabel,
   pluginCommandErrorLabel,
 } from "../utils/plugin-tool-diagnostics";
+import ExecutionTriggerMessage from "../components/ExecutionTriggerMessage.vue";
 import ExecutionTimingSummary from "../components/ExecutionTimingSummary.vue";
 import type { ExecutionTiming } from "../utils/execution-timing";
 import ExecutionImageResult from "../components/ExecutionImageResult.vue";
@@ -16,15 +24,12 @@ import GeneratedImageDeliveries from "../components/GeneratedImageDeliveries.vue
 import SectionNavigation from "../components/SectionNavigation.vue";
 import AgentBudgetDetails from "../components/AgentBudgetDetails.vue";
 import MemorySources from "../components/MemorySources.vue";
-import MemoryPanel from "../components/MemoryPanel.vue";
-import ScheduledTasksPanel from "../components/workflow/ScheduledTasksPanel.vue";
-import IdleAuditPanel from "../components/workflow/IdleAuditPanel.vue";
 import {
   ChartColumn,
-  FileClock,
-  Image,
   ClipboardCopy,
+  FileClock,
   FileJson,
+  Image,
   LoaderCircle,
   RefreshCw,
   RotateCcw,
@@ -46,7 +51,6 @@ import { useRoute, useRouter } from "vue-router";
 
 import CursorPagination from "../components/CursorPagination.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
-import AiUsageChart from "../components/AiUsageChart.vue";
 import { useCursorPager } from "../composables/useCursorPager";
 import { apiPageRequest, apiRequest, errorMessage } from "../services/api";
 import { useSessionStore } from "../stores/session";
@@ -67,6 +71,17 @@ function scrollToImage(id: string) {
   document
     .getElementById(`image-input-${id}`)
     ?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+/** Waiting imposed by chat-lane ordering, in seconds with one decimal. */
+function replyOrderWait(summary: unknown): number | null {
+  const value =
+    summary && typeof summary === "object"
+      ? (summary as Record<string, unknown>).replyOrderWaitMs
+      : undefined;
+  return typeof value === "number" ? value : null;
+}
+function waitSeconds(milliseconds: number): string {
+  return (milliseconds / 1000).toFixed(1);
 }
 function idleReasonText(value: unknown): string {
   const reason =
@@ -112,9 +127,13 @@ function imageToolLabel(details: Record<string, unknown> | null) {
   return `图片未加载：${reasons[reason] ?? reason}`;
 }
 interface Execution {
+  workflowId?: string;
+  sourceMessageId?: string | null;
   timing?: ExecutionTiming;
   startedAt?: string | null;
   messageMatchSource?: "ordinary" | "reply" | null;
+  /** Triggered by a message that message reconciliation added. */
+  reconciled?: boolean;
   triggerEvent?: {
     schemaVersion: string;
     scheduled?: {
@@ -147,10 +166,13 @@ interface Execution {
   nextRetryAt: string | null;
   createdAt: string;
   completedAt: string | null;
+  calledModels?: string[];
   cachedPromptTokens: number | null;
   cacheEligiblePromptTokens: number;
   cacheHitRate: number | null;
   contextSnapshot: Record<string, unknown> | null;
+  /** Node / tool / route / image-input details removed by retention. */
+  detailsPurgedAt?: string | null;
   botIdentity?: {
     workflowId: string;
     nickname: string | null;
@@ -203,6 +225,7 @@ interface ExecutionDetail extends Execution {
     errorCode: string | null;
     inputSummary: unknown;
     outputSummary: unknown;
+    errorSummary: string | null;
   }>;
   deliveries: Array<{
     kind?: "text" | "meme" | "generated_image";
@@ -348,41 +371,6 @@ interface AuditEvent {
   occurredAt: string;
 }
 
-interface AiUsageMetrics {
-  requestCount: number;
-  succeededRequestCount: number;
-  failedRequestCount: number;
-  promptTokens: number;
-  completionTokens: number;
-  reasoningTokens: number;
-  totalTokens: number;
-  cachedPromptTokens: number | null;
-  cacheEligiblePromptTokens: number;
-  cacheHitRate: number | null;
-  cacheDataCoverage: number | null;
-}
-
-interface AiUsagePeriodRow {
-  providerId: string;
-  providerName: string;
-  today: AiUsageMetrics;
-  week: AiUsageMetrics;
-  month: AiUsageMetrics;
-}
-
-interface AiUsageReport {
-  generatedAt: string;
-  timeZone: string;
-  hours: 1 | 6 | 12 | 24 | 48;
-  bucketMinutes: 1 | 5 | 15 | 30;
-  providers: Array<{ id: string; name: string }>;
-  periods: AiUsagePeriodRow[];
-  series: Array<{
-    bucketStart: string;
-    providers: Array<{ providerId: string } & AiUsageMetrics>;
-  }>;
-}
-
 const detail = ref<ExecutionDetail | null>(null);
 interface RawResponse {
   body: string;
@@ -405,13 +393,7 @@ const unknownOnly = computed(
 );
 const detailLoadingId = ref<string | null>(null);
 const detailDialog = ref<HTMLElement | null>(null);
-const usage = ref<AiUsageReport | null>(null);
-const usageHours = ref<AiUsageReport["hours"]>(24);
-const usageBusy = ref(false);
-const usageError = ref("");
 let inspectRequestId = 0;
-let usageRequestId = 0;
-let usageRefreshTimer: number | null = null;
 let pageOverflowBeforeDetail = "";
 let detailReturnFocus: HTMLElement | null = null;
 let applicationRoot: HTMLElement | null = null;
@@ -435,81 +417,7 @@ const auditPager = useCursorPager<AuditEvent>((cursor) => {
 });
 const executions = executionPager.items;
 const audits = auditPager.items;
-const busy = computed(
-  () => executionPager.busy.value || auditPager.busy.value || usageBusy.value,
-);
-const usageColors = ["#6c8cff", "#20b486", "#f59e0b", "#e66a9c", "#8b5cf6"];
-const usageProviders = computed(() =>
-  (usage.value?.providers ?? []).map((provider, index) => ({
-    ...provider,
-    color: usageColors[index % usageColors.length] ?? "#6c8cff",
-  })),
-);
-const usageHourOptions = [1, 6, 12, 24, 48] as const;
-
-function combineUsageMetrics(items: AiUsageMetrics[]): AiUsageMetrics {
-  const totals = items.reduce(
-    (result, item) => ({
-      requestCount: result.requestCount + item.requestCount,
-      succeededRequestCount:
-        result.succeededRequestCount + item.succeededRequestCount,
-      failedRequestCount: result.failedRequestCount + item.failedRequestCount,
-      promptTokens: result.promptTokens + item.promptTokens,
-      completionTokens: result.completionTokens + item.completionTokens,
-      reasoningTokens: result.reasoningTokens + item.reasoningTokens,
-      totalTokens: result.totalTokens + item.totalTokens,
-      cachedPromptTokens:
-        result.cachedPromptTokens + (item.cachedPromptTokens ?? 0),
-      cacheEligiblePromptTokens:
-        result.cacheEligiblePromptTokens + item.cacheEligiblePromptTokens,
-    }),
-    {
-      requestCount: 0,
-      succeededRequestCount: 0,
-      failedRequestCount: 0,
-      promptTokens: 0,
-      completionTokens: 0,
-      reasoningTokens: 0,
-      totalTokens: 0,
-      cachedPromptTokens: 0,
-      cacheEligiblePromptTokens: 0,
-    },
-  );
-  return {
-    ...totals,
-    cachedPromptTokens:
-      totals.cacheEligiblePromptTokens === 0 ? null : totals.cachedPromptTokens,
-    cacheHitRate:
-      totals.cacheEligiblePromptTokens === 0
-        ? null
-        : totals.cachedPromptTokens / totals.cacheEligiblePromptTokens,
-    cacheDataCoverage:
-      totals.promptTokens === 0
-        ? null
-        : Math.min(1, totals.cacheEligiblePromptTokens / totals.promptTokens),
-  };
-}
-
-const usagePeriodRows = computed<AiUsagePeriodRow[]>(() => {
-  const rows = usage.value?.periods ?? [];
-  if (rows.length === 0) return [];
-  return [
-    ...rows,
-    {
-      providerId: "all",
-      providerName: "全部 Provider",
-      today: combineUsageMetrics(rows.map((row) => row.today)),
-      week: combineUsageMetrics(rows.map((row) => row.week)),
-      month: combineUsageMetrics(rows.map((row) => row.month)),
-    },
-  ];
-});
-const hasRealtimeUsage = computed(
-  () =>
-    usage.value?.series.some((point) =>
-      point.providers.some((provider) => provider.requestCount > 0),
-    ) ?? false,
-);
+const busy = computed(() => executionPager.busy.value || auditPager.busy.value);
 
 function formatTokenCount(value: number): string {
   return new Intl.NumberFormat("zh-CN", {
@@ -522,33 +430,6 @@ function formatCacheRate(value: number | null): string {
   return value === null ? "暂无数据" : `${(value * 100).toFixed(1)}%`;
 }
 
-function usageTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-}
-
-async function loadUsage(): Promise<boolean> {
-  if (!session.authenticated) {
-    usage.value = null;
-    return false;
-  }
-  const requestId = ++usageRequestId;
-  usageBusy.value = true;
-  usageError.value = "";
-  try {
-    const query = new URLSearchParams({
-      hours: String(usageHours.value),
-      timeZone: usageTimeZone(),
-    });
-    const loaded = await apiRequest<AiUsageReport>(`/api/v1/ai/usage?${query}`);
-    if (requestId === usageRequestId) usage.value = loaded;
-    return true;
-  } catch (cause) {
-    if (requestId === usageRequestId) usageError.value = errorMessage(cause);
-    return false;
-  } finally {
-    if (requestId === usageRequestId) usageBusy.value = false;
-  }
-}
 const providerHealthLabels: Record<string, string> = {
   healthy: "健康",
   degraded: "已降级",
@@ -649,7 +530,6 @@ async function load(reset = false): Promise<boolean> {
   try {
     const requests = [
       reset ? executionPager.first() : executionPager.refresh(),
-      loadUsage(),
     ];
     if (session.sensitiveActive) {
       requests.push(reset ? auditPager.first() : auditPager.refresh());
@@ -807,22 +687,31 @@ async function copyRawResponse(attemptId: string) {
     messageIsError.value = true;
   }
 }
+async function anchorExecutionEntry() {
+  // Explicit section links win; query-only links should return to the list when
+  // the detail closes. SectionNavigation owns scrolling and async re-anchoring.
+  if (!route.hash)
+    await router.replace({ query: route.query, hash: "#executions" });
+}
 async function loadSelected() {
   await load(true);
-  if (recoveryOnly.value || unknownOnly.value) {
-    await nextTick();
-    document.getElementById("executions")?.scrollIntoView({ block: "start" });
-  }
   const executionId = route.query.executionId;
+  if (
+    recoveryOnly.value ||
+    unknownOnly.value ||
+    typeof executionId === "string"
+  ) {
+    await anchorExecutionEntry();
+  }
   if (typeof executionId === "string") await inspect(executionId);
 }
 async function closeRecoveryQueue() {
   if (!session.sensitiveActive || recoveryBusy.value || !recoveryOnly.value)
     return;
   if (
-    !window.confirm(
+    !(await confirmAction(
       "确认批量关闭整个恢复队列中的待恢复任务？范围包含所有分页中的等待重试、失败和死信记录；正在执行的任务不受影响。关闭后停止重试、不重发消息，保留执行历史。发送结果未知的记录也会关闭并退出待处理告警，但不代表发送成功，请先核对聊天。",
-    )
+    ))
   )
     return;
   recoveryBusy.value = true;
@@ -848,7 +737,7 @@ async function recover(action: "retry" | "close") {
   if (detail.value === null || !session.sensitiveActive || recoveryBusy.value)
     return;
   if (
-    !window.confirm(
+    !(await confirmAction(
       action === "retry"
         ? "确认创建一条新的恢复执行？原执行历史会保留。"
         : detail.value.deliveries.some(
@@ -856,7 +745,7 @@ async function recover(action: "retry" | "close") {
             )
           ? "此消息可能已经发送，请先核对对应聊天。关闭后将不再显示待处理告警，但发送结果仍保留为未知，不会重新发送。确认关闭？"
           : "确认人工关闭这条失败执行？",
-    )
+    ))
   )
     return;
   recoveryBusy.value = true;
@@ -885,14 +774,16 @@ watch(
     clearDetail();
     executionPager.clear();
     await changePage(executionPager.first);
-    await nextTick();
-    document.getElementById("executions")?.scrollIntoView({ block: "start" });
+    await anchorExecutionEntry();
   },
 );
 watch(
   () => route.query.executionId,
-  (executionId) => {
-    if (typeof executionId === "string") void inspect(executionId);
+  async (executionId) => {
+    if (typeof executionId === "string") {
+      await anchorExecutionEntry();
+      await inspect(executionId);
+    }
   },
 );
 watch(
@@ -960,17 +851,29 @@ function onKeydown(event: KeyboardEvent) {
 window.addEventListener("keydown", onKeydown);
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
-  document.removeEventListener("visibilitychange", refreshUsageWhenVisible);
-  if (usageRefreshTimer !== null) window.clearInterval(usageRefreshTimer);
   document.body.style.overflow = pageOverflowBeforeDetail;
   if (!applicationRootWasInert) applicationRoot?.removeAttribute("inert");
 });
+// Keep in-flight executions current: refresh the visible page while any row
+// is still active, the tab is visible and no detail dialog is open.
+let activeRefreshTimer: number | null = null;
 onMounted(() => {
   if (session.authenticated) void loadSelected();
-  usageRefreshTimer = window.setInterval(() => {
-    if (document.visibilityState === "visible") void loadUsage();
-  }, 60_000);
-  document.addEventListener("visibilitychange", refreshUsageWhenVisible);
+  activeRefreshTimer = window.setInterval(() => {
+    if (
+      document.visibilityState !== "visible" ||
+      detail.value !== null ||
+      executionPager.busy.value ||
+      !executions.value.some((item) =>
+        ["created", "running", "retrying"].includes(item.status),
+      )
+    )
+      return;
+    void executionPager.refresh();
+  }, 15_000);
+});
+onBeforeUnmount(() => {
+  if (activeRefreshTimer !== null) window.clearInterval(activeRefreshTimer);
 });
 watch(
   () => session.authenticated,
@@ -979,7 +882,6 @@ watch(
     else {
       executionPager.clear();
       auditPager.clear();
-      usage.value = null;
       clearDetail();
     }
   },
@@ -997,16 +899,6 @@ watch(
     }
   },
 );
-watch(usageHours, () => {
-  if (session.authenticated) void loadUsage();
-});
-
-function refreshUsageWhenVisible() {
-  if (document.visibilityState === "visible" && session.authenticated) {
-    void loadUsage();
-  }
-}
-
 function resetAuditPage(): Promise<boolean> {
   return auditPager.first();
 }
@@ -1085,16 +977,13 @@ function contextSnapshotValue(
   <main class="page-container split-admin-page reveal">
     <aside class="admin-sidebar">
       <div>
-        <p class="eyebrow">TRACEABILITY</p>
-        <h2>执行与审计</h2>
+        <p class="eyebrow">可追溯</p>
+        <h1>执行与审计</h1>
       </div>
       <SectionNavigation
         :items="[
-          { id: 'ai-usage', label: 'AI 用量与缓存', icon: ChartColumn },
-          { id: 'memory-jobs', label: '历史索引', icon: FileClock },
-          { id: 'idle-conversations', label: '空闲主动交流', icon: FileClock },
-          { id: 'scheduled-tasks', label: '定时任务', icon: FileClock },
           { id: 'executions', label: '执行记录', icon: FileClock },
+          { id: 'ai-usage', label: '用量与缓存', icon: ChartColumn },
           { id: 'audit', label: '审计事件', icon: ShieldCheck },
         ]"
       />
@@ -1109,178 +998,11 @@ function contextSnapshotValue(
         @close="message = ''"
         >{{ message }}</DismissibleMessage
       >
-      <section id="ai-usage" class="admin-panel ai-usage-panel">
-        <div class="panel-head">
-          <div>
-            <p class="card-kicker">AI USAGE</p>
-            <h1>AI 用量与缓存</h1>
-            <p>长期查看 Provider 用量，短期观察请求和缓存命中变化。</p>
-          </div>
-          <span v-if="usage" class="state-badge">
-            {{ usage.timeZone }} · {{ usage.bucketMinutes }} 分钟粒度
-          </span>
-        </div>
-
-        <div v-if="usageError" class="inline-alert error">
-          {{ usageError }}
-        </div>
-
-        <div class="usage-section-head">
-          <div>
-            <h2>长周期统计</h2>
-            <p>自然日、ISO 周和自然月，按实际 Provider 请求汇总。</p>
-          </div>
-          <span v-if="usage" class="keyline">
-            更新于 {{ new Date(usage.generatedAt).toLocaleString() }}
-          </span>
-        </div>
-        <div v-if="usagePeriodRows.length" class="table-shell usage-table">
-          <table>
-            <thead>
-              <tr>
-                <th>Provider</th>
-                <th>今日</th>
-                <th>本周</th>
-                <th>本月</th>
-                <th>本月缓存命中</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="item in usagePeriodRows"
-                :key="item.providerId"
-                :class="{ 'usage-total-row': item.providerId === 'all' }"
-              >
-                <td>
-                  <strong>{{ item.providerName }}</strong>
-                </td>
-                <td>
-                  <strong>{{
-                    formatTokenCount(item.today.totalTokens)
-                  }}</strong>
-                  <span class="keyline"
-                    >{{ item.today.requestCount }} 次请求</span
-                  >
-                </td>
-                <td>
-                  <strong>{{ formatTokenCount(item.week.totalTokens) }}</strong>
-                  <span class="keyline"
-                    >{{ item.week.requestCount }} 次请求</span
-                  >
-                </td>
-                <td>
-                  <strong>{{
-                    formatTokenCount(item.month.totalTokens)
-                  }}</strong>
-                  <span class="keyline"
-                    >{{ item.month.requestCount }} 次请求</span
-                  >
-                </td>
-                <td>
-                  <strong>{{
-                    formatCacheRate(item.month.cacheHitRate)
-                  }}</strong>
-                  <span
-                    v-if="item.month.cacheDataCoverage !== null"
-                    class="keyline"
-                    :title="`缓存统计覆盖 ${formatCacheRate(item.month.cacheDataCoverage)}`"
-                  >
-                    {{ formatTokenCount(item.month.cachedPromptTokens ?? 0) }} /
-                    {{ formatTokenCount(item.month.cacheEligiblePromptTokens) }}
-                    Token
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-else-if="!usageBusy" class="empty-panel compact">
-          暂无 AI Provider 用量数据。
-        </div>
-
-        <div class="usage-section-head realtime-head">
-          <div>
-            <h2>实时趋势</h2>
-            <p>按 Provider 对比最近一段时间的 Token、请求和缓存命中。</p>
-          </div>
-          <div class="usage-realtime-actions">
-            <label class="usage-hours-control">
-              最近
-              <select v-model.number="usageHours" :disabled="usageBusy">
-                <option
-                  v-for="hours in usageHourOptions"
-                  :key="hours"
-                  :value="hours"
-                >
-                  {{ hours }} 小时
-                </option>
-              </select>
-            </label>
-            <button
-              type="button"
-              class="button tiny secondary usage-refresh-button"
-              :disabled="usageBusy"
-              :aria-label="usageBusy ? '正在刷新实时趋势' : '刷新实时趋势'"
-              :title="usageBusy ? '正在刷新' : '刷新实时趋势'"
-              @click="loadUsage"
-            >
-              <RefreshCw
-                :size="16"
-                :class="{ 'button-spinner': usageBusy }"
-                aria-hidden="true"
-              />
-              {{ usageBusy ? "刷新中" : "刷新" }}
-            </button>
-          </div>
-        </div>
-        <div v-if="hasRealtimeUsage && usage" class="usage-chart-grid">
-          <article class="usage-chart-card">
-            <h3>Token 使用量</h3>
-            <p>各时间桶内 Provider 返回的总 Token。</p>
-            <AiUsageChart
-              metric="totalTokens"
-              :providers="usageProviders"
-              :points="usage.series"
-            />
-          </article>
-          <article class="usage-chart-card">
-            <h3>请求次数</h3>
-            <p>实际发往 Provider 的请求，包括 Retry 和 Fallback。</p>
-            <AiUsageChart
-              metric="requestCount"
-              :providers="usageProviders"
-              :points="usage.series"
-            />
-          </article>
-          <article class="usage-chart-card wide">
-            <h3>缓存命中率</h3>
-            <p>
-              缓存命中输入 Token ÷ 可统计的输入
-              Token；圆点表示有缓存统计的时间桶，空档表示无请求或 Provider
-              未返回缓存数据。
-            </p>
-            <AiUsageChart
-              metric="cacheHitRate"
-              :providers="usageProviders"
-              :points="usage.series"
-            />
-          </article>
-        </div>
-        <div v-else-if="!usageBusy" class="empty-panel compact">
-          最近 {{ usageHours }} 小时暂无实时 AI 请求。
-        </div>
-        <div v-if="usageBusy && usage === null" class="empty-panel compact">
-          正在加载 AI 用量统计…
-        </div>
-      </section>
-      <MemoryPanel id="memory-jobs" mode="jobs" embedded />
-      <IdleAuditPanel id="idle-conversations" />
-      <ScheduledTasksPanel id="scheduled-tasks" />
       <section id="executions" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">EXECUTION TRACE</p>
-            <h1>工作流执行</h1>
+            <p class="card-kicker">执行轨迹</p>
+            <h2>工作流执行</h2>
             <p v-if="unknownOnly" class="keyline">
               待处理未知发送：仅显示存在未知发送且尚未关闭的执行。请核对聊天后在详情中人工关闭；关闭不代表发送成功。
             </p>
@@ -1305,7 +1027,7 @@ function contextSnapshotValue(
               :title="
                 session.sensitiveActive
                   ? '关闭整个恢复队列，包含所有分页'
-                  : '请先在顶栏解锁敏感操作'
+                  : '需要敏感操作授权（点击顶栏钥匙图标解锁）'
               "
               @click="closeRecoveryQueue"
             >
@@ -1339,6 +1061,7 @@ function contextSnapshotValue(
               <tr>
                 <th>工作流</th>
                 <th>聊天</th>
+                <th>调用模型</th>
                 <th>回复缓存命中</th>
                 <th>状态 / 耗时</th>
                 <th>时间</th>
@@ -1347,7 +1070,7 @@ function contextSnapshotValue(
             </thead>
             <tbody>
               <tr v-if="!executions.length">
-                <td colspan="6" class="empty-cell">
+                <td colspan="7" class="empty-cell">
                   {{
                     unknownOnly
                       ? "暂无待处理未知发送"
@@ -1361,14 +1084,27 @@ function contextSnapshotValue(
                 <td>
                   <span v-if="item.triggerEvent" class="keyline"
                     >空闲主动交流</span
+                  ><RouterLink
+                    v-if="item.workflowId"
+                    class="execution-list-name"
+                    :to="`/automation/${item.workflowId}`"
+                    :title="`打开工作流「${item.workflowName}」`"
+                    ><strong>{{ item.workflowName }}</strong></RouterLink
                   ><strong
+                    v-else
                     class="execution-list-name"
                     :title="item.workflowName"
                     >{{ item.workflowName }}</strong
                   ><span class="keyline"
-                    >v{{ item.workflowVersion }} · {{ item.id }}</span
+                    >v{{ item.workflowVersion }} ·
+                    <CopyableId :value="item.id" /></span
                   ><span v-if="item.recoveryAttempt" class="keyline"
                     >恢复 #{{ item.recoveryAttempt }}</span
+                  ><span
+                    v-if="item.reconciled"
+                    class="keyline"
+                    title="BlueBubbles 漏推，由消息补录对账补入后触发"
+                    >补录触发</span
                   >
                 </td>
                 <td>
@@ -1380,6 +1116,22 @@ function contextSnapshotValue(
                     class="keyline"
                     >{{ item.providerChatId }}</span
                   >
+                </td>
+                <td>
+                  <ul
+                    v-if="item.calledModels?.length"
+                    class="execution-model-list"
+                    aria-label="按首次调用排序的模型"
+                  >
+                    <li
+                      v-for="model in item.calledModels"
+                      :key="model"
+                      :title="model"
+                    >
+                      {{ model }}
+                    </li>
+                  </ul>
+                  <span v-else class="muted">—</span>
                 </td>
                 <td>
                   <span class="cache-rate-line">
@@ -1397,7 +1149,7 @@ function contextSnapshotValue(
                     compact
                   />
                 </td>
-                <td>{{ new Date(item.createdAt).toLocaleString() }}</td>
+                <td>{{ formatDateTime(item.createdAt) }}</td>
                 <td>
                   <button
                     class="button tiny secondary"
@@ -1424,10 +1176,11 @@ function contextSnapshotValue(
           @next="changePage(executionPager.next)"
         />
       </section>
+      <AiUsagePanel id="ai-usage" />
       <section id="audit" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">AUDIT & SEARCH</p>
+            <p class="card-kicker">审计</p>
             <h2>审计事件</h2>
           </div>
           <span class="state-badge">不含正文与 Secret</span>
@@ -1435,7 +1188,7 @@ function contextSnapshotValue(
         <div v-if="!session.sensitiveActive" class="empty-panel sensitive-mask">
           <ShieldCheck :size="24" />
           <strong>审计事件已遮蔽</strong>
-          <span>完成二次验证后才能查看审计事件。</span>
+          <LockedHint reason="完成敏感操作授权后才能查看审计事件。" />
         </div>
         <div v-else class="table-shell">
           <table>
@@ -1454,19 +1207,19 @@ function contextSnapshotValue(
                 <td colspan="6" class="empty-cell">暂无审计事件</td>
               </tr>
               <tr v-for="item in audits" :key="item.id">
-                <td>{{ new Date(item.occurredAt).toLocaleString() }}</td>
-                <td>{{ item.actorType }}</td>
-                <td>{{ item.action }}</td>
+                <td>{{ formatDateTime(item.occurredAt) }}</td>
+                <td>{{ enumLabel("actorType", item.actorType) }}</td>
+                <td :title="item.action">
+                  {{ auditActionLabel(item.action) }}
+                </td>
                 <td>
-                  {{ item.targetType
+                  {{ enumLabel("auditTarget", item.targetType)
                   }}<span class="keyline">{{ item.targetId || "—" }}</span>
                 </td>
                 <td>
-                  <span class="table-status" :class="item.outcome">{{
-                    item.outcome
-                  }}</span>
+                  <StatusBadge domain="auditOutcome" :status="item.outcome" />
                 </td>
-                <td class="mono">{{ item.correlationId.slice(0, 8) }}</td>
+                <td><CopyableId :value="item.correlationId" /></td>
               </tr>
             </tbody>
           </table>
@@ -1546,6 +1299,15 @@ function contextSnapshotValue(
           </div>
         </header>
         <div class="execution-detail-body">
+          <ExecutionTriggerMessage
+            :key="detail.id"
+            :execution-id="detail.id"
+            :source-message-id="detail.sourceMessageId"
+            :scheduled="Boolean(detail.triggerEvent)"
+            :chat-name="
+              detail.chatDisplayName ?? detail.providerChatId ?? '未知聊天'
+            "
+          />
           <ExecutionTimingSummary :timing="detail.timing" />
           <section class="context-snapshot-card">
             <h3>本次 Bot 角色</h3>
@@ -1563,6 +1325,10 @@ function contextSnapshotValue(
                     ? "原条件匹配"
                     : "未记录"
               }}
+            </p>
+            <p v-if="detail.reconciled">
+              消息来源：BlueBubbles
+              漏推，由消息补录对账补入后触发（补录时距发送不超过 10 分钟）
             </p>
           </section>
           <section v-if="detail.contextSnapshot" class="context-snapshot-card">
@@ -1686,7 +1452,7 @@ function contextSnapshotValue(
             <p>{{ detail.startupClosure.reason }}</p>
             <p>
               原状态：{{ detail.startupClosure.previousStatus }} ·
-              {{ new Date(detail.startupClosure.closedAt).toLocaleString() }}
+              {{ formatDateTime(detail.startupClosure.closedAt) }}
             </p>
           </section>
           <section
@@ -1715,6 +1481,15 @@ function contextSnapshotValue(
               }}。本轮到期重新生成提醒，没有新的用户消息。
             </p>
           </section>
+          <p
+            v-if="detail.detailsPurgedAt"
+            class="empty-panel compact"
+            role="status"
+          >
+            节点与工具明细已按保留期清理（{{
+              formatDateTime(detail.detailsPurgedAt)
+            }}）；执行记录、出站发送和用量统计仍保留。
+          </p>
           <div class="trace-columns">
             <section>
               <h3>节点轨迹</h3>
@@ -1725,7 +1500,10 @@ function contextSnapshotValue(
               >
                 <span class="trace-dot" :class="node.status"></span>
                 <div>
-                  <strong>{{ node.nodeId }} · {{ node.nodeType }}</strong>
+                  <strong :title="node.nodeType"
+                    >{{ node.nodeId }} ·
+                    {{ enumLabel("nodeType", node.nodeType) }}</strong
+                  >
                   <p v-if="idleReasonText(node.outputSummary)">
                     {{ idleReasonText(node.outputSummary) }}
                   </p>
@@ -1733,6 +1511,17 @@ function contextSnapshotValue(
                     attempt {{ node.attempt }} · {{ node.durationMs ?? "—" }} ms
                     ·
                     {{ node.errorCode || node.status }}
+                  </p>
+                  <p v-if="replyOrderWait(node.outputSummary) !== null">
+                    等待前序回复
+                    {{ waitSeconds(replyOrderWait(node.outputSummary) ?? 0) }}
+                    秒
+                  </p>
+                  <p
+                    v-if="node.nodeType === 'load-context' && node.errorSummary"
+                    role="status"
+                  >
+                    {{ node.errorSummary }}
                   </p>
                   <AgentBudgetDetails
                     v-if="node.nodeType === 'ai-chat'"
@@ -1753,6 +1542,12 @@ function contextSnapshotValue(
                   </details>
                 </div>
               </article>
+              <div
+                v-if="!detail.nodes.length && detail.detailsPurgedAt"
+                class="empty-panel compact"
+              >
+                节点明细已按保留期清理。
+              </div>
             </section>
             <section>
               <h3>AI 路由决策</h3>
@@ -1832,7 +1627,11 @@ function contextSnapshotValue(
                 </div>
               </article>
               <p v-if="!detail.aiRouteTraces.length" class="keyline">
-                历史执行未记录路由决策，不使用当前配置反推。
+                {{
+                  detail.detailsPurgedAt
+                    ? "路由决策明细已按保留期清理。"
+                    : "历史执行未记录路由决策，不使用当前配置反推。"
+                }}
               </p>
             </section>
             <section class="provider-attempt-section">
@@ -2006,6 +1805,10 @@ function contextSnapshotValue(
                           rawResponses[item.id]!.body || "（空响应正文）"
                         }}</pre>
                       </template>
+                      <LockedHint
+                        v-else-if="!session.sensitiveActive"
+                        reason="原始响应需要敏感操作授权。"
+                      />
                     </details>
                     <p v-else class="keyline raw-request-unavailable">
                       当前实例无可用原始响应：可能尚未收到完整响应、未曾保存或缓存已过期。
@@ -2041,6 +1844,10 @@ function contextSnapshotValue(
                       <pre v-else-if="rawRequests[item.id] !== undefined">{{
                         rawRequests[item.id]
                       }}</pre>
+                      <LockedHint
+                        v-else-if="!session.sensitiveActive"
+                        reason="原始请求报文需要敏感操作授权。"
+                      />
                     </details>
                     <p v-else class="keyline raw-request-unavailable">
                       当前实例未保留此原始请求报文。可能未曾保存、应用已重启、超出最近
@@ -2231,7 +2038,11 @@ function contextSnapshotValue(
                 v-if="!detail.aiImageInputs.length"
                 class="empty-panel compact"
               >
-                本次执行没有图片输入。
+                {{
+                  detail.detailsPurgedAt
+                    ? "图片输入明细已按保留期清理。"
+                    : "本次执行没有图片输入。"
+                }}
               </div>
             </section>
             <section>
@@ -2329,7 +2140,9 @@ function contextSnapshotValue(
                   <p v-if="item.toolName === 'import_chat_attachment'">
                     {{
                       item.responseDetails?.outcome === "success"
-                        ? "已导入；分析结果请查看后续命令。文件随任务清理。"
+                        ? item.responseDetails?.target === "image_generator"
+                          ? "已导入生图插件，可用于改图。文件随任务清理。"
+                          : "已导入；分析结果请查看后续命令。文件随任务清理。"
                         : "附件未完成导入。"
                     }}
                     <template v-if="item.responseDetails?.filename"
@@ -2373,13 +2186,22 @@ function contextSnapshotValue(
                     {{ item.durationMs }} ms · 结果
                     {{ item.resultCount ?? "—" }} 条
                   </p>
+                  <p
+                    v-if="
+                      typeof item.requestDetails?.orderingWaitMs === 'number'
+                    "
+                  >
+                    调用前等待操作顺序
+                    {{ waitSeconds(item.requestDetails.orderingWaitMs) }} 秒
+                  </p>
                   <span v-if="item.errorCode" class="table-status danger">{{
                     item.errorCode
                   }}</span>
                   <span
                     v-else-if="item.responseDetails?.outcome === 'no_results'"
                     class="table-status warning"
-                    >AI_WEB_SEARCH_NO_RESULTS</span
+                    title="AI_WEB_SEARCH_NO_RESULTS"
+                    >搜索无结果</span
                   >
                   <MemorySources
                     v-if="
@@ -2439,7 +2261,11 @@ function contextSnapshotValue(
                 v-if="!detail.aiToolExecutions.length"
                 class="empty-panel compact"
               >
-                本次执行没有工具调用。
+                {{
+                  detail.detailsPurgedAt
+                    ? "工具调用明细已按保留期清理。"
+                    : "本次执行没有工具调用。"
+                }}
               </div>
             </section>
             <section id="execution-outbound">

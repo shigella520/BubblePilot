@@ -8,7 +8,6 @@ import type {
   AttachmentContextMessage,
   InitialAttachmentCatalogue,
 } from "../modules/attachments/attachment-catalogue.js";
-import { emptyLinkPreview } from "../modules/ingestion/link-preview.js";
 const file = (fileName: string) => ({
   providerAttachmentId: "private-gateway-id",
   fileName,
@@ -103,9 +102,6 @@ it.each(["retracted", "partial", "unresolved"] as const)(
       ...message("withdrawn", ["secret.pdf"]),
       senderId: null,
       sentAt: "2026-01-01T00:00:00Z",
-      body: "",
-      isFromMe: false,
-      linkPreview: emptyLinkPreview(),
       revisionState: state,
     });
     expect(m.attachments).toEqual([]);
@@ -141,4 +137,61 @@ it("bounds the whole initial directory to 100 entries, leaving older files disco
   });
   expect(c.omittedMessages).toBe(1);
   expect(c.omittedAttachments).toBe(30);
+});
+it("shows chat-local sentAt to the model while ordering by stored instants", async () => {
+  const contextMessage = (id: string, sentAt: string) =>
+    attachmentContextMessage(
+      {
+        providerMessageId: id,
+        senderId: "fictional-user",
+        sentAt,
+        attachments: [file(`${id}.pdf`)],
+      },
+      "Asia/Shanghai",
+    );
+  const current = contextMessage("current", "2026-11-16T16:00:00.000Z");
+  const older = contextMessage("older", "2026-11-16T03:00:00.000Z");
+  const newer = contextMessage("newer", "2026-11-16T15:30:00.000Z");
+  expect(current.sentAt).toBe("2026-11-16T16:00:00.000Z");
+  const c = parse(
+    (
+      await initialAttachmentCatalogue(
+        { current, history: [older, newer] },
+        10000,
+      )
+    ).text,
+  );
+  expect(c.sentAt).toBe("2026-11-17T00:00:00+08:00");
+  expect(c.history.map((h) => h.sentAt)).toEqual([
+    "2026-11-16T23:30:00+08:00",
+    "2026-11-16T11:00:00+08:00",
+  ]);
+  // The charge uses a fixed widest timestamp, independent of precision/offset.
+  expect(attachmentMetadataCharacters(current)).toBe(
+    attachmentMetadataCharacters({
+      ...current,
+      sentAt: "2026-11-16T16:00:00.123Z",
+    }),
+  );
+});
+it("lists the quoted message right after the current one, before newer history", async () => {
+  const quoted = message("quoted", ["IMG_0001.jpeg"], "2025-11-18T11:34:10Z");
+  const newer = Array.from({ length: 6 }, (_, i) =>
+    message(`newer-${i}`, [`file-${i}.pdf`], `2026-11-27T0${i}:00:00Z`),
+  );
+  const c = parse(
+    (
+      await initialAttachmentCatalogue(
+        {
+          current: message("current", []),
+          history: [...newer, quoted],
+          quoted,
+        },
+        10000,
+      )
+    ).text,
+  );
+  expect(c.history[0]).toMatchObject({ messageId: "quoted", quoted: true });
+  expect(c.history.filter((h) => h.messageId === "quoted")).toHaveLength(1);
+  expect(c.history.slice(1).every((h) => !("quoted" in h))).toBe(true);
 });

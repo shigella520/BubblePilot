@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import LockedHint from "./LockedHint.vue";
+import { confirmAction } from "../services/confirm";
 import { ref, watch, nextTick, onUnmounted } from "vue";
 import { apiRequest } from "../services/api";
+import DismissibleMessage from "./DismissibleMessage.vue";
 import { useRoute } from "vue-router";
 const props = defineProps<{
   executionId?: string;
@@ -28,7 +31,10 @@ interface Delivery {
 }
 const items = ref<Delivery[]>([]),
   busy = ref(false),
-  error = ref("");
+  /** The list failed to load: shown in place with a retry button. */
+  error = ref(""),
+  /** A retry/close click failed: corner toast. */
+  actionError = ref("");
 let requestSequence = 0;
 onUnmounted(() => {
   requestSequence++;
@@ -55,21 +61,22 @@ async function load() {
 async function act(item: Delivery, action: "retry" | "close") {
   if (
     busy.value ||
-    !window.confirm(
+    !(await confirmAction(
       action === "retry"
         ? "仅重试这张图片，文字不会重发。确认继续？"
         : "关闭该图片的跟进，保留原始投递结果。确认继续？",
-    )
+    ))
   )
     return;
   busy.value = true;
+  actionError.value = "";
   try {
     await apiRequest(`/api/v1/meme-deliveries/${item.id}/${action}`, {
       method: "POST",
     });
     await load();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "处置失败。";
+    actionError.value = e instanceof Error ? e.message : "处置失败。";
   } finally {
     busy.value = false;
   }
@@ -86,6 +93,9 @@ watch(
     <p v-if="error" role="alert">
       {{ error }} <button class="button secondary" @click="load">重试</button>
     </p>
+    <DismissibleMessage v-if="actionError" error @close="actionError = ''">{{
+      actionError
+    }}</DismissibleMessage>
     <p v-if="!items.length && !error">
       暂无表情{{ executionId ? "投递" : "待处理项" }}。
     </p>
@@ -135,8 +145,8 @@ watch(
             @click="act(item, 'close')"
           >
             关闭跟进</button
-          ><span v-if="!sensitiveActive">请先在顶栏解锁敏感操作</span></template
-        >
+          ><LockedHint compact
+        /></template>
       </div>
     </article>
   </section>

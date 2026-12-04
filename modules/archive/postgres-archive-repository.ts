@@ -1,3 +1,5 @@
+import { keywordCondition, trigramUsable } from "./keyword-match.js";
+import { chatDisplayNameSql } from "./chat-display-name-sql.js";
 import { messageRevisionNotice } from "./message-revision.js";
 import type { ReplyPreview, RevisionState } from "./message-revision.js";
 import type { MessageAuthor } from "../identity/bot-identity.js";
@@ -64,6 +66,7 @@ interface InboundEventRow {
   event_type: string;
   status: "accepted" | "ignored" | "completed" | "failed";
   automation_outcome: AutomationOutcome;
+  source: "webhook" | "reconcile";
   reply_wake_status: ReplyWakeStatus | null;
   reply_wake_decision: ReplyWakeDecision | null;
   received_at: Date;
@@ -239,6 +242,7 @@ function inboundEventSummary(row: InboundEventRow): InboundEventSummary {
     eventType: row.event_type,
     ingestionStatus: row.status,
     automationOutcome: row.automation_outcome,
+    source: row.source,
     receivedAt: row.received_at.toISOString(),
   };
 }
@@ -529,7 +533,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       automation_outcome: AutomationOutcome;
     }>(
       `UPDATE inbound_events
-       SET automation_outcome = $3,
+       SET automation_outcome = $3, automation_payload = NULL,
            reply_wake_status = CASE WHEN reply_wake_policy='v1' THEN COALESCE(reply_wake_status,$4) ELSE reply_wake_status END,
            reply_wake_result = CASE WHEN reply_wake_policy='v1' THEN $5 ELSE reply_wake_result END
        WHERE provider = $1
@@ -551,12 +555,12 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   }
 
   async listInboundEvents(
-    options: PageOptions,
+    options: PageOptions & { source?: InboundEventSummary["source"] },
   ): Promise<readonly InboundEventSummary[]> {
     const result = await this.pool.query<InboundEventRow>(
       `SELECT
          id, provider, external_event_id, correlation_id, event_type, status,
-         automation_outcome, reply_wake_status, reply_wake_result AS reply_wake_decision, received_at,
+         automation_outcome, source, reply_wake_status, reply_wake_result AS reply_wake_decision, received_at,
          (SELECT jsonb_build_object('status',j.status,'reason',j.reason,'attempts',j.attempts)
           FROM message_revision_jobs j WHERE j.event_key=inbound_events.external_event_id) archive_update
        FROM inbound_events
@@ -564,33 +568,51 @@ export class PostgresArchiveRepository implements ArchiveRepository {
          $1::timestamptz IS NULL
          OR (received_at, id) < ($1::timestamptz, $2::uuid)
        )
+         AND ($4::text IS NULL OR source = $4)
        ORDER BY received_at DESC, id DESC
        LIMIT $3`,
       [
         options.cursor?.timestamp.toISOString() ?? null,
         options.cursor?.id ?? null,
         options.limit,
+        options.source ?? null,
       ],
     );
     return result.rows.map(inboundEventSummary);
   }
 
+  async countReconciledEvents(
+    since: Date,
+  ): Promise<{ reconciled: number; late: number }> {
+    const result = await this.pool.query<{ reconciled: string; late: string }>(
+      `SELECT
+         count(*) FILTER (WHERE automation_outcome <> 'reconciled-late') AS reconciled,
+         count(*) FILTER (WHERE automation_outcome = 'reconciled-late') AS late
+       FROM inbound_events
+       WHERE source = 'reconcile' AND received_at >= $1`,
+      [since.toISOString()],
+    );
+    const row = result.rows[0];
+    return {
+      reconciled: Number(row?.reconciled ?? 0),
+      late: Number(row?.late ?? 0),
+    };
+  }
+
   async listChats(options: PageOptions): Promise<readonly ChatSummary[]> {
     const result = await this.pool.query<ChatRow>(
       `SELECT
-         c.id, c.provider_chat_id, c.type, c.display_name, c.enabled, c.version,
+         c.id, c.provider_chat_id, c.type, ${chatDisplayNameSql("c")} AS display_name, c.enabled, c.version,
          EXISTS (SELECT 1 FROM memory_chats mc WHERE mc.chat_id = c.id AND mc.enabled) AS memory_authorized,
          c.updated_at,
-         COUNT(m.id)::text AS message_count
+         (c.next_message_index - 1)::text AS message_count
        FROM chats c
-       LEFT JOIN messages m ON m.chat_id = c.id
        WHERE c.enabled = TRUE
          AND c.deleted_at IS NULL
          AND (
            $1::timestamptz IS NULL
            OR (c.updated_at, c.id) < ($1::timestamptz, $2::uuid)
          )
-       GROUP BY c.id
        ORDER BY c.updated_at DESC, c.id DESC
        LIMIT $3`,
       [
@@ -608,17 +630,15 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   ): Promise<readonly ChatSummary[]> {
     const result = await this.pool.query<ChatRow>(
       `SELECT
-         c.id, c.provider_chat_id, c.type, c.display_name, c.enabled, c.version,
+         c.id, c.provider_chat_id, c.type, ${chatDisplayNameSql("c")} AS display_name, c.enabled, c.version,
          EXISTS (SELECT 1 FROM memory_chats mc WHERE mc.chat_id = c.id AND mc.enabled) AS memory_authorized,
-         c.updated_at, COUNT(m.id)::text AS message_count
+         c.updated_at, (c.next_message_index - 1)::text AS message_count
        FROM chats c
-       LEFT JOIN messages m ON m.chat_id = c.id
        WHERE c.deleted_at IS NULL
          AND (
            $1::timestamptz IS NULL
            OR (c.updated_at, c.id) < ($1::timestamptz, $2::uuid)
          )
-       GROUP BY c.id
        ORDER BY c.updated_at DESC, c.id DESC
        LIMIT $3`,
       [
@@ -859,6 +879,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   async searchMessages(
     options: MessageSearchOptions,
   ): Promise<readonly MessageSearchResult[]> {
+    const trigram = trigramUsable(options.keyword ? [options.keyword] : []);
     const result = await this.pool.query<MessageSearchRow>(
       `SELECT
          m.id, m.provider_message_id, m.sender_id, m.sent_at, m.body,
@@ -868,15 +889,14 @@ export class PostgresArchiveRepository implements ArchiveRepository {
          m.link_preview_error_code, m.link_preview_diagnostics,
          m.link_preview_fetched_at,
          c.id AS chat_id, c.provider_chat_id,
-         c.display_name AS chat_display_name
+         ${chatDisplayNameSql("c")} AS chat_display_name
        FROM messages m
        INNER JOIN chats c ON c.id = m.chat_id
        WHERE c.enabled = TRUE
          AND ($1::uuid IS NULL OR c.id = $1)
-         AND (
-           $2::text IS NULL
-           OR POSITION(LOWER($2) IN LOWER(COALESCE(m.body, ''))) > 0
-         )
+         -- Trigram index for 3+ character keywords, recent-first scan
+         -- otherwise (see keyword-match.ts).
+         AND ($2::text IS NULL OR ${keywordCondition("$2", trigram)})
          AND ($3::text IS NULL OR m.sender_id = $3)
          AND ($4::timestamptz IS NULL OR m.sent_at >= $4)
          AND ($5::timestamptz IS NULL OR m.sent_at <= $5)
@@ -888,7 +908,9 @@ export class PostgresArchiveRepository implements ArchiveRepository {
        LIMIT $8`,
       [
         options.chatId,
-        options.keyword,
+        // An empty substring matches every row (including NULL bodies), which is
+        // the same as no keyword filter.
+        options.keyword === "" ? null : options.keyword,
         options.senderId,
         options.sentFrom?.toISOString() ?? null,
         options.sentTo?.toISOString() ?? null,
@@ -1063,7 +1085,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
                  AND m.sent_at <= j.sent_to
                  AND m.created_at <= j.snapshot_at
              )
-           ORDER BY m.created_at, m.id
+           ORDER BY m.id
            LIMIT $3
            FOR UPDATE OF m SKIP LOCKED
          )
@@ -1087,10 +1109,17 @@ export class PostgresArchiveRepository implements ArchiveRepository {
           `UPDATE message_image_summaries
            SET status = 'redacted', source_key = 'redacted:' || id::text,
                summary = NULL, image_content_hash = NULL,
+               strategy_fingerprint = NULL, result_origin = NULL, reused_from_id = NULL, reused_at = NULL, content_lease_token = NULL,
                provider_id = NULL, provider_name = NULL, model = NULL,
                error_code = 'IMAGE_SUMMARY_REDACTED_BY_RETENTION',
                lease_owner = NULL, lease_expires_at = NULL, updated_at = NOW()
            WHERE message_id = ANY($1::uuid[])`,
+          [messageIds],
+        );
+        await client.query(
+          `DELETE FROM image_summary_content_leases WHERE job_id IN (
+            SELECT id FROM message_image_summaries WHERE message_id=ANY($1::uuid[])
+          )`,
           [messageIds],
         );
         await client.query(
@@ -1202,13 +1231,11 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   private async readChatSummary(chatId: string): Promise<ChatSummary | null> {
     const result = await this.pool.query<ChatRow>(
       `SELECT
-         c.id, c.provider_chat_id, c.type, c.display_name, c.enabled, c.version,
+         c.id, c.provider_chat_id, c.type, ${chatDisplayNameSql("c")} AS display_name, c.enabled, c.version,
          EXISTS (SELECT 1 FROM memory_chats mc WHERE mc.chat_id = c.id AND mc.enabled) AS memory_authorized,
-         c.updated_at, COUNT(m.id)::text AS message_count
+         c.updated_at, (c.next_message_index - 1)::text AS message_count
        FROM chats c
-       LEFT JOIN messages m ON m.chat_id = c.id
-       WHERE c.id = $1
-       GROUP BY c.id`,
+       WHERE c.id = $1`,
       [chatId],
     );
     const row = result.rows[0];

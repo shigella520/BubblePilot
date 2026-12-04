@@ -3,6 +3,24 @@ name: bubblepilot
 services:
   postgres:
     image: pgvector/pgvector:0.8.0-pg16
+    # Tuned for a small dedicated host (SSD, several GB of RAM). Override with
+    # POSTGRES_* variables; defaults follow doc/迭代需求-性能优化.md (P0-1).
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-8GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
+      - -c
+      - jit=off
+    # Docker's default 64 MB /dev/shm is too small for parallel queries.
+    shm_size: 256mb
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-bubblepilot}
       POSTGRES_USER: ${POSTGRES_USER:-bubblepilot}
@@ -55,6 +73,7 @@ services:
       BLUEBUBBLES_ACCESS_TOKEN: ${BLUEBUBBLES_ACCESS_TOKEN:?set BLUEBUBBLES_ACCESS_TOKEN in .env}
       BLUEBUBBLES_SEND_METHOD: ${BLUEBUBBLES_SEND_METHOD:-private-api}
       BLUEBUBBLES_REQUEST_TIMEOUT_MS: ${BLUEBUBBLES_REQUEST_TIMEOUT_MS:-30000}
+      BLUEBUBBLES_RECONCILE_MODE: ${BLUEBUBBLES_RECONCILE_MODE:-observe}
       ENABLE_WEB_SEARCH: ${ENABLE_WEB_SEARCH:-false}
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080}
       SEARXNG_ENGINES: ${SEARXNG_ENGINES:-}
@@ -65,7 +84,7 @@ services:
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
       ADMIN_RATE_LIMIT_MAX: ${ADMIN_RATE_LIMIT_MAX:-600}
       WEBHOOK_RATE_LIMIT_MAX: ${WEBHOOK_RATE_LIMIT_MAX:-300}
-      WORKFLOW_MAX_CONCURRENCY: ${WORKFLOW_MAX_CONCURRENCY:-4}
+      WORKFLOW_MAX_CONCURRENCY: ${WORKFLOW_MAX_CONCURRENCY:-6}
       WORKFLOW_QUEUE_CAPACITY: ${WORKFLOW_QUEUE_CAPACITY:-64}
       WORKFLOW_QUEUE_WAIT_MS: ${WORKFLOW_QUEUE_WAIT_MS:-30000}
       STALE_RETRY_SECONDS: ${STALE_RETRY_SECONDS:-300}

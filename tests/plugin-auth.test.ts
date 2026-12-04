@@ -31,6 +31,7 @@ it("plugin management enforces admin, sensitive grant, and audit", async () => {
     blueBubblesAccessToken: "fictional-bluebubbles-token",
     blueBubblesSendMethod: "private-api",
     blueBubblesRequestTimeoutMs: 30_000,
+    blueBubblesReconcileMode: "off",
     monitoredChatIds: new Set(),
     messageRetentionDays: 90,
     webhookBodyLimitBytes: 1_048_576,
@@ -194,6 +195,7 @@ it("plugin management enforces admin, sensitive grant, and audit", async () => {
       [],
       [],
       true,
+      undefined,
     );
     expect(
       (

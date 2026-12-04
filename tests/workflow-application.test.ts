@@ -1,7 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { buildApplication } from "../app/application.js";
+import {
+  buildApplication,
+  inboundAutomationOf,
+  messageReconcilerOf,
+} from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
 import {
   MessageRetentionService,
@@ -49,6 +53,7 @@ const config: AppConfig = {
   blueBubblesAccessToken: "fictional-bluebubbles-token",
   blueBubblesSendMethod: "private-api",
   blueBubblesRequestTimeoutMs: 30_000,
+  blueBubblesReconcileMode: "off",
   monitoredChatIds: new Set([monitoredChatId]),
   messageRetentionDays: 90,
   webhookBodyLimitBytes: 1_048_576,
@@ -212,6 +217,193 @@ describe("workflow application", () => {
       else expect(gateway.commands).toHaveLength(0);
     },
   );
+  it("answers the webhook after archiving and runs the workflow in the background", async () => {
+    await configureWorkflow();
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => (releaseSend = resolve));
+    const slowGateway = new FakeReplyGateway();
+    const sendReply = slowGateway.sendReply.bind(slowGateway);
+    slowGateway.sendReply = async (command) => {
+      await sendGate;
+      return sendReply(command);
+    };
+    const store = {
+      save: () => Promise.resolve(),
+      due: () => Promise.resolve([]),
+      expire: () => Promise.resolve(0),
+    };
+    const background = buildApplication(config, archive, {
+      logger: false,
+      workflow: {
+        repository: workflows,
+        engine: new WorkflowEngine(
+          workflows,
+          createDefaultNodeRegistry(workflows, slowGateway),
+        ),
+      },
+      inboundAutomation: { store },
+    });
+    try {
+      const response = await background.inject({
+        method: "POST",
+        url: "/api/v1/webhooks/bluebubbles",
+        headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+        payload: newMessageWebhook({ text: "/ping background" }),
+      });
+      expect(response.statusCode).toBe(202);
+      expect(response.json()).toMatchObject({
+        data: {
+          automationOutcome: "evaluation-pending",
+          executionIds: [],
+          matchedTriggerIds: [],
+        },
+      });
+      expect(slowGateway.commands).toHaveLength(0);
+      releaseSend();
+      await inboundAutomationOf(background)!.idle();
+      expect(slowGateway.commands[0]?.text).toBe("Pong: /ping background");
+      const events = await archive.listInboundEvents({
+        limit: 10,
+        cursor: null,
+      });
+      expect(events[0]?.automationOutcome).toBe("matched");
+    } finally {
+      releaseSend();
+      await background.close();
+    }
+  });
+  it("reconciles messages the webhook missed: recent ones reply, older ones are archived only", async () => {
+    await configureWorkflow();
+    const now = Date.now();
+    const remote = (rowid: number, text: string, ageMinutes: number) => {
+      const payload = newMessageWebhook({
+        messageGuid: `fictional-reconcile-${rowid}`,
+        text,
+        dateCreated: now - ageMinutes * 60_000,
+      });
+      return {
+        rowid,
+        guid: payload.data.guid,
+        dateCreated: payload.data.dateCreated,
+        data: { ...payload.data, originalROWID: rowid },
+      };
+    };
+    const messages = [
+      remote(101, "/ping delivered", 2),
+      remote(102, "/ping missed", 9),
+      remote(103, "/ping long ago", 11),
+    ];
+    let cursor: number | null = 100;
+    const marked: string[] = [];
+    const background = buildApplication(config, archive, {
+      logger: false,
+      workflow: { repository: workflows, engine },
+      inboundAutomation: {
+        store: {
+          save: () => Promise.resolve(),
+          due: () => Promise.resolve([]),
+          expire: () => Promise.resolve(0),
+        },
+      },
+      messageReconcile: {
+        mode: "ingest",
+        source: {
+          maxRowid: () => Promise.resolve(103),
+          range: (after, upTo) =>
+            Promise.resolve(
+              messages.filter((m) => m.rowid > after && m.rowid <= upTo),
+            ),
+        },
+        store: {
+          cursor: () => Promise.resolve(cursor),
+          save: (_provider, rowid) => {
+            cursor = rowid;
+            return Promise.resolve();
+          },
+          known: () => Promise.resolve(new Set()),
+          markReconciled: (_provider, eventId) => {
+            marked.push(eventId);
+            archive.markReconciled(eventId);
+            return Promise.resolve();
+          },
+        },
+      },
+    });
+    try {
+      // The webhook delivered the first message itself.
+      const delivered = await background.inject({
+        method: "POST",
+        url: "/api/v1/webhooks/bluebubbles",
+        headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+        payload: { type: "new-message", data: messages[0]!.data },
+      });
+      expect(delivered.statusCode).toBe(202);
+      await inboundAutomationOf(background)!.idle();
+
+      expect(await messageReconcilerOf(background)!.runOnce()).toMatchObject({
+        fetched: 3,
+        known: 1,
+        reconciled: 1,
+        late: 1,
+      });
+      await inboundAutomationOf(background)!.idle();
+      expect(gateway.commands.map((c) => c.text)).toEqual([
+        "Pong: /ping delivered",
+        "Pong: /ping missed",
+      ]);
+      expect(marked).toEqual([
+        "new-message:fictional-reconcile-102",
+        "new-message:fictional-reconcile-103",
+      ]);
+      expect(cursor).toBe(103);
+      const outcomes = Object.fromEntries(
+        (await archive.listInboundEvents({ limit: 10, cursor: null })).map(
+          (e) => [e.eventId, e.automationOutcome],
+        ),
+      );
+      expect(outcomes).toEqual({
+        "new-message:fictional-reconcile-101": "matched",
+        "new-message:fictional-reconcile-102": "matched",
+        "new-message:fictional-reconcile-103": "reconciled-late",
+      });
+      const reconciledOnly = await background.inject({
+        method: "GET",
+        url: "/api/v1/inbound-events?source=reconcile",
+        headers: { authorization: `Bearer ${apiAccessToken}` },
+      });
+      expect(
+        reconciledOnly
+          .json<{ data: { eventId: string; source: string }[] }>()
+          .data.map((e) => [e.eventId, e.source])
+          .sort(),
+      ).toEqual([
+        ["new-message:fictional-reconcile-102", "reconcile"],
+        ["new-message:fictional-reconcile-103", "reconcile"],
+      ]);
+      const status = await background.inject({
+        method: "GET",
+        url: "/api/v1/operations/status",
+        headers: { authorization: `Bearer ${apiAccessToken}` },
+      });
+      expect(status.json()).toMatchObject({
+        data: {
+          messageReconcile: {
+            mode: "ingest",
+            last24h: { reconciled: 1, late: 1 },
+            lastErrorAt: null,
+            sinceStart: { reconciled: 1, late: 1 },
+          },
+        },
+      });
+      // A second pass finds nothing new.
+      expect(await messageReconcilerOf(background)!.runOnce()).toMatchObject({
+        fetched: 0,
+      });
+    } finally {
+      await background.close();
+    }
+  });
+
   it("only exposes implemented data actions in the action catalog", async () => {
     const response = await application.inject({
       method: "GET",
@@ -592,6 +784,7 @@ describe("workflow application", () => {
       cachedPromptTokens: null,
       cacheEligiblePromptTokens: 0,
       cacheHitRate: null,
+      calledModels: [],
     });
     expect(firstPage.page.nextCursor).toEqual(expect.any(String));
 

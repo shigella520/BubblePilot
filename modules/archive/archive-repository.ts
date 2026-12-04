@@ -21,6 +21,10 @@ export type AutomationOutcome =
   | "unsupported-event"
   | "chat-not-monitored"
   | "evaluation-pending"
+  /** Still pending after the re-dispatch window; not answered any more. */
+  | "evaluation-expired"
+  /** Reconciled more than 10 minutes after it was sent; archived only. */
+  | "reconciled-late"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"
@@ -47,6 +51,8 @@ export interface InboundEventSummary {
   eventType: string;
   ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
   automationOutcome: AutomationOutcome;
+  /** Pushed by the webhook or added by message reconciliation. */
+  source: "webhook" | "reconcile";
   receivedAt: string;
 }
 
@@ -189,8 +195,12 @@ export interface ArchiveRepository {
     replyWake?: { status: ReplyWakeStatus; decision: ReplyWakeDecision | null },
   ): Promise<AutomationOutcome>;
   listInboundEvents(
-    options: PageOptions,
+    options: PageOptions & { source?: InboundEventSummary["source"] },
   ): Promise<readonly InboundEventSummary[]>;
+  /** Reconciled events received since `since`, by whether they ran. */
+  countReconciledEvents(
+    since: Date,
+  ): Promise<{ reconciled: number; late: number }>;
   listChats(options: PageOptions): Promise<readonly ChatSummary[]>;
   listChatMonitoring(options: PageOptions): Promise<readonly ChatSummary[]>;
   getChatMonitoringState(providerChatId: string): Promise<boolean | null>;

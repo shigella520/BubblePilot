@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import CopyableId from "../components/CopyableId.vue";
+import { enumLabel } from "../utils/status-labels";
+import { partialFailureMessage, settleAll } from "../utils/settle";
+import { formatDateTime } from "../utils/format";
+import StatusBadge from "../components/StatusBadge.vue";
 import MemeDeliveries from "../components/MemeDeliveries.vue";
 import {
   AlertTriangle,
@@ -14,7 +19,13 @@ import { onMounted, reactive, ref } from "vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
 import { apiAllPages, apiRequest, errorMessage } from "../services/api";
 
-const counts = reactive({
+const counts = reactive<{
+  chats: number;
+  workflows: number;
+  providers: number;
+  /** "100+" when the last 24h exceed one page of executions. */
+  executions: number | string;
+}>({
   chats: 0,
   workflows: 0,
   providers: 0,
@@ -27,6 +38,8 @@ type AutomationOutcome =
   | "unsupported-event"
   | "chat-not-monitored"
   | "evaluation-pending"
+  | "evaluation-expired"
+  | "reconciled-late"
   | "not-evaluated"
   | "no-active-triggers"
   | "no-trigger-match"
@@ -38,6 +51,7 @@ interface InboundEvent {
   eventType: string;
   ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
   automationOutcome: AutomationOutcome;
+  source?: "webhook" | "reconcile";
   archiveUpdate?: { status: string; reason: string | null; attempts: number };
   replyWake?: { status: string; decision: string | null } | null;
   receivedAt: string;
@@ -73,17 +87,62 @@ const operations = ref<{
         lastRedactedCount: number;
         batchLimitReached: boolean;
       };
+  messageReconcile?: {
+    mode: "off" | "observe" | "ingest";
+    last24h: { reconciled: number; late: number };
+    lastRunAt: string | null;
+    lastSuccessAt: string | null;
+    lastErrorAt: string | null;
+    sinceStart: {
+      reconciled: number;
+      late: number;
+      wouldReconcile: number;
+      failed: number;
+    };
+  };
   alerts: Array<{ code: string; severity: string; count: number }>;
 } | null>(null);
 const busy = ref(false);
+const loaded = ref(false);
 const message = ref("");
+/** Only events added by message reconciliation. */
+const reconciledOnly = ref(false);
+const inboundEventsUrl = () =>
+  reconciledOnly.value
+    ? "/api/v1/inbound-events?limit=20&source=reconcile"
+    : "/api/v1/inbound-events?limit=8";
+
+async function toggleReconciledOnly(value = !reconciledOnly.value) {
+  reconciledOnly.value = value;
+  try {
+    inboundEvents.value = await apiRequest<InboundEvent[]>(inboundEventsUrl());
+  } catch (cause) {
+    message.value = errorMessage(cause);
+  }
+}
+
+function reconcileUnavailable(
+  status: NonNullable<NonNullable<typeof operations.value>["messageReconcile"]>,
+): boolean {
+  return (
+    status.lastErrorAt !== null &&
+    (status.lastSuccessAt === null || status.lastErrorAt > status.lastSuccessAt)
+  );
+}
 
 async function loadRecentExecutions() {
   try {
-    recent.value = await apiRequest<typeof recent.value>(
-      "/api/v1/executions?limit=8",
+    // The list API has no time filter: count the last 24h from one page.
+    const page = await apiRequest<typeof recent.value>(
+      "/api/v1/executions?limit=100",
     );
-    counts.executions = recent.value.length;
+    recent.value = page.slice(0, 8);
+    const since = Date.now() - 24 * 60 * 60 * 1000;
+    const day = page.filter(
+      (item) => Date.parse(item.createdAt) >= since,
+    ).length;
+    counts.executions =
+      day >= page.length && page.length === 100 ? "100+" : day;
   } catch (cause) {
     message.value = errorMessage(cause);
   }
@@ -93,27 +152,38 @@ async function load() {
   busy.value = true;
   message.value = "";
   try {
-    const [chats, workflows, providers, runtime, events] = await Promise.all([
-      apiAllPages<unknown>("/api/v1/chats?limit=100"),
-      apiRequest<unknown[]>("/api/v1/workflows"),
-      apiRequest<unknown[]>("/api/v1/ai/providers"),
-      apiRequest<NonNullable<typeof operations.value>>(
-        "/api/v1/operations/status",
-      ),
-      apiRequest<InboundEvent[]>("/api/v1/inbound-events?limit=8"),
-    ]);
-    Object.assign(counts, {
-      chats: chats.length,
-      workflows: workflows.length,
-      providers: providers.length,
-      executions: counts.executions,
+    const { values, failed } = await settleAll({
+      chats: () => apiAllPages<{ enabled: boolean }>("/api/v1/chats?limit=100"),
+      workflows: () => apiRequest<unknown[]>("/api/v1/workflows"),
+      providers: () => apiRequest<unknown[]>("/api/v1/ai/providers"),
+      runtime: () =>
+        apiRequest<NonNullable<typeof operations.value>>(
+          "/api/v1/operations/status",
+        ),
+      events: () => apiRequest<InboundEvent[]>(inboundEventsUrl()),
     });
-    operations.value = runtime;
-    inboundEvents.value = events;
+    if (values.chats)
+      counts.chats = values.chats.filter((chat) => chat.enabled).length;
+    if (values.workflows) counts.workflows = values.workflows.length;
+    if (values.providers) counts.providers = values.providers.length;
+    if (values.runtime) operations.value = values.runtime;
+    if (values.events) inboundEvents.value = values.events;
+    message.value = partialFailureMessage(
+      failed,
+      {
+        chats: "聊天统计",
+        workflows: "工作流统计",
+        providers: "AI Provider 统计",
+        runtime: "运行可靠性",
+        events: "入站事件",
+      },
+      errorMessage,
+    );
   } catch (cause) {
     message.value = errorMessage(cause);
   } finally {
     busy.value = false;
+    loaded.value = true;
   }
   await loadRecentExecutions();
 }
@@ -122,6 +192,8 @@ const outcomeLabels: Record<AutomationOutcome, string> = {
   "unsupported-event": "不支持的事件",
   "chat-not-monitored": "聊天未监听",
   "evaluation-pending": "等待自动化判定",
+  "evaluation-expired": "判定超时未处理",
+  "reconciled-late": "补录超时，只归档",
   "not-evaluated": "未执行判定",
   "no-active-triggers": "无启用触发器",
   "no-trigger-match": "触发器未命中",
@@ -149,7 +221,11 @@ function replyWakeLabel(value: NonNullable<InboundEvent["replyWake"]>): string {
 
 function outcomeClass(outcome: AutomationOutcome): string {
   if (outcome === "matched") return "succeeded";
-  if (["evaluation-pending", "not-evaluated"].includes(outcome))
+  if (
+    ["evaluation-pending", "evaluation-expired", "not-evaluated"].includes(
+      outcome,
+    )
+  )
     return "warning";
   return "neutral";
 }
@@ -161,7 +237,7 @@ onMounted(load);
   <main class="page-container admin-workspace reveal">
     <section class="hero-panel compact-hero">
       <div>
-        <p class="eyebrow">CONTROL CENTER</p>
+        <p class="eyebrow">控制台</p>
         <h1>让每条消息按计划流动。</h1>
         <p>在一个界面中管理监听范围、工作流、AI 路由和可解释执行轨迹。</p>
       </div>
@@ -194,7 +270,7 @@ onMounted(load);
         ><em>Retry、Fallback 与降级</em></RouterLink
       >
       <RouterLink to="/executions#executions" class="metric-card tone-mint"
-        ><PlayCircle :size="23" /><span>最近执行</span
+        ><PlayCircle :size="23" /><span>24 小时执行</span
         ><strong>{{ counts.executions }}</strong
         ><em>节点与发送轨迹</em></RouterLink
       >
@@ -202,10 +278,21 @@ onMounted(load);
     <section class="admin-panel">
       <div class="panel-head">
         <div>
-          <p class="card-kicker">MESSAGE DECISIONS</p>
+          <p class="card-kicker">消息处理</p>
           <h2>消息处理判定</h2>
         </div>
-        <span class="state-badge">仅安全元数据</span>
+        <div class="row-actions">
+          <button
+            class="button tiny"
+            :class="reconciledOnly ? 'primary' : 'secondary'"
+            type="button"
+            :aria-pressed="reconciledOnly"
+            @click="toggleReconciledOnly()"
+          >
+            只看补录
+          </button>
+          <span class="state-badge">仅安全元数据</span>
+        </div>
       </div>
       <p class="panel-description">
         区分聊天未监听、无启用触发器、条件未命中和已创建执行，不展示消息正文或原始
@@ -224,7 +311,15 @@ onMounted(load);
           </thead>
           <tbody>
             <tr v-if="!inboundEvents.length">
-              <td colspan="5" class="empty-cell">暂无入站事件</td>
+              <td colspan="5" class="empty-cell">
+                {{
+                  !loaded
+                    ? "正在加载…"
+                    : reconciledOnly
+                      ? "暂无补录事件"
+                      : "暂无入站事件"
+                }}
+              </td>
             </tr>
             <tr v-for="event in inboundEvents" :key="event.id">
               <td>
@@ -232,6 +327,12 @@ onMounted(load);
                   class="table-status"
                   :class="outcomeClass(event.automationOutcome)"
                   >{{ outcomeLabels[event.automationOutcome] }}</span
+                >
+                <span
+                  v-if="event.source === 'reconcile'"
+                  class="table-status tone-info reconcile-tag"
+                  title="BlueBubbles 漏推，由消息补录对账补入"
+                  >补录</span
                 >
                 <small class="muted"
                   ><br />{{
@@ -242,15 +343,17 @@ onMounted(load);
                 >
               </td>
               <td>
-                {{ event.ingestionStatus
+                {{ enumLabel("ingestion", event.ingestionStatus)
                 }}<small v-if="event.archiveUpdate" class="muted"
                   ><br />归档修订：{{ event.archiveUpdate.status }}<br />{{
                     event.archiveUpdate.reason
                   }}</small
                 >
               </td>
-              <td>{{ event.eventType }}</td>
-              <td>{{ new Date(event.receivedAt).toLocaleString() }}</td>
+              <td :title="event.eventType">
+                {{ enumLabel("eventType", event.eventType) }}
+              </td>
+              <td>{{ formatDateTime(event.receivedAt) }}</td>
               <td class="mono decision-identifiers">
                 <span>{{ event.eventId }}</span>
                 <small>{{ event.correlationId }}</small>
@@ -263,19 +366,19 @@ onMounted(load);
     <section class="admin-panel">
       <div class="panel-head">
         <div>
-          <p class="card-kicker">RUNTIME HEALTH</p>
+          <p class="card-kicker">运行状态</p>
           <h2>运行可靠性</h2>
         </div>
-        <span
-          class="table-status"
-          :class="operations?.status === 'healthy' ? 'succeeded' : 'danger'"
+        <StatusBadge
+          domain="operations"
+          :status="operations?.status ?? (loaded ? 'unknown' : '')"
+          :label="!operations && !loaded ? '检查中…' : undefined"
         >
           <CheckCircle2
             v-if="operations?.status === 'healthy'"
             :size="14"
-          /><AlertTriangle v-else :size="14" />
-          {{ operations?.status || "unknown" }}
-        </span>
+          /><AlertTriangle v-else-if="operations" :size="14" />
+        </StatusBadge>
       </div>
       <div v-if="operations" class="runtime-summary-grid">
         <RouterLink
@@ -313,6 +416,36 @@ onMounted(load);
           <strong>{{ operations.aiProviders.degraded }}</strong>
           <em>共 {{ operations.aiProviders.configured }} 个 Provider</em>
         </RouterLink>
+        <button
+          v-if="operations.messageReconcile"
+          type="button"
+          class="runtime-summary-item"
+          title="只看补录事件"
+          @click="toggleReconciledOnly(true)"
+        >
+          <span>消息补录</span>
+          <strong>{{
+            operations.messageReconcile.mode === "off"
+              ? "已关闭"
+              : operations.messageReconcile.mode === "observe"
+                ? operations.messageReconcile.sinceStart.wouldReconcile
+                : operations.messageReconcile.last24h.reconciled +
+                  " / " +
+                  operations.messageReconcile.last24h.late
+          }}</strong>
+          <em v-if="operations.messageReconcile.mode === 'observe'"
+            >只观察 · 启动以来本应补录的条数（未入库）</em
+          >
+          <em v-else-if="operations.messageReconcile.mode === 'ingest'"
+            >补录中 · 24 小时补录并回复 / 超时只归档</em
+          >
+          <em v-else>不检查 BlueBubbles 漏推</em>
+          <em
+            v-if="reconcileUnavailable(operations.messageReconcile)"
+            class="runtime-summary-warning"
+            >最近一次对账查询 BlueBubbles 失败</em
+          >
+        </button>
         <div class="runtime-summary-item">
           <span>消息内容保留</span>
           <strong>{{
@@ -327,16 +460,20 @@ onMounted(load);
         </div>
       </div>
       <div v-if="operations?.alerts.length" class="runtime-alert-list">
-        <span v-for="alert in operations.alerts" :key="alert.code">
-          {{ alert.code }} · {{ alert.count }}
-        </span>
+        <span
+          v-for="alert in operations.alerts"
+          :key="alert.code"
+          :title="alert.code"
+          >{{ enumLabel("operationsAlert", alert.code) }} ·
+          {{ alert.count }}</span
+        >
       </div>
     </section>
-    <section class="panel"><MemeDeliveries /></section>
+    <section class="admin-panel"><MemeDeliveries /></section>
     <section class="admin-panel">
       <div class="panel-head">
         <div>
-          <p class="card-kicker">RECENT RUNS</p>
+          <p class="card-kicker">最近执行</p>
           <h2>最近执行</h2>
         </div>
         <RouterLink class="state-badge" to="/executions#executions"
@@ -355,17 +492,23 @@ onMounted(load);
           </thead>
           <tbody>
             <tr v-if="!recent.length">
-              <td colspan="4" class="empty-cell">暂无执行记录</td>
+              <td colspan="4" class="empty-cell">
+                {{ loaded ? "暂无执行记录" : "正在加载…" }}
+              </td>
             </tr>
             <tr v-for="item in recent" :key="item.id">
-              <td>{{ item.workflowName }}</td>
               <td>
-                <span class="table-status" :class="item.status">{{
-                  item.status
-                }}</span>
+                <RouterLink
+                  :to="{ path: '/executions', query: { executionId: item.id } }"
+                  :title="`查看执行详情 ${item.id}`"
+                  >{{ item.workflowName }}</RouterLink
+                >
               </td>
-              <td>{{ new Date(item.createdAt).toLocaleString() }}</td>
-              <td class="mono">{{ item.id.slice(0, 8) }}</td>
+              <td>
+                <StatusBadge domain="execution" :status="item.status" />
+              </td>
+              <td>{{ formatDateTime(item.createdAt) }}</td>
+              <td><CopyableId :value="item.id" /></td>
             </tr>
           </tbody>
         </table>

@@ -89,7 +89,7 @@ onBeforeUnmount(() => generation++);
   >
     <div class="panel-head">
       <div>
-        <p class="card-kicker">SCHEDULED TASKS</p>
+        <p class="card-kicker">定时任务</p>
         <h2>定时任务</h2>
       </div>
       <div class="settings-actions">
@@ -110,15 +110,8 @@ onBeforeUnmount(() => generation++);
       </div>
     </div>
     <p class="panel-description">
-      统一管理提醒调度、实例容量和历史任务保留期限。任务列表和执行详情仍在“执行与审计”中查看。
+      统一管理提醒调度、实例容量和历史任务保留期限。任务列表见上方「定时任务」，执行详情在「执行与审计」。
     </p>
-    <DismissibleMessage
-      v-if="message && !draft"
-      :error="failed"
-      inline
-      @close="message = ''"
-      >{{ message }}</DismissibleMessage
-    >
     <dl v-if="current" class="settings-summary">
       <div>
         <dt>调度状态</dt>
@@ -152,7 +145,6 @@ onBeforeUnmount(() => generation++);
       <DismissibleMessage
         v-if="message"
         :error="failed"
-        inline
         @close="message = ''"
         >{{ message }}</DismissibleMessage
       >
@@ -231,6 +223,14 @@ onBeforeUnmount(() => generation++);
         </div>
       </form>
     </AdminFormDialog>
+    <!-- After the dialog: closing it hands the message back to this toast,
+      which must not be placed into the dialog that is closing. -->
+    <DismissibleMessage
+      v-if="message && !draft"
+      :error="failed"
+      @close="message = ''"
+      >{{ message }}</DismissibleMessage
+    >
   </section>
 </template>
 <style scoped>

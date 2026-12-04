@@ -81,3 +81,12 @@ PR #58 的完整 CI 扫描发现 14 个新的 HIGH CVE、56 条包记录，来�
 新增 resvg 0.45.1、Noto Sans CJK SC 和受限 SVG helper，固定下载哈希并保留许可证；helper 拒绝外部资源/HTML/实体，执行仍受沙箱资源和超时约束。Trivy 当前报告包含 Debian 与 Python 扫描，不将其表述为已完整审计预编译 Rust 二进制的所有内部依赖；下载来源、版本/哈希与功能/安全边界回归作为补充证据。
 
 仅更新 Dockerfile、capabilities.json 源哈希，并将 render-svg.py 纳入源哈希保护。原 CVE/包/版本例外、批准时间、2026-11-22到期时间及阻断规则全部不变；实际待发布候选仍须重新通过扫描门禁。
+
+## 2026-12-04 zstd 修复、OpenSSL QUIC 复核及基线续期
+
+PR #64 的完整 CI 扫描发现既有基线已于 2026-11-22 到期，且 Debian 基础镜像新增 3 个 HIGH CVE（Python 包与 CRITICAL 项均为 0）：
+
+- **已修复**：zstd `CVE-2026-124851`（`libzstd1` `1.5.7+dfsg-1`）。在构建阶段经 HTTPS、`Acquire::Retries=0` 通过 `--only-upgrade` 升级至 Debian 官方安全更新 `1.5.7+dfsg-1+deb13u1` 并在镜像内断言版本；Run `47242351312` 复扫已消除该项。
+- **暂未有 Debian 修复包（纳入 30 天有条件例外）**：OpenSSL `CVE-2026-107494` 与 `CVE-2026-124709`（`libssl3t64`、`openssl`、`openssl-provider-legacy` 均已升级至 Debian trixie 最新版 `3.5.9-1~deb13u1`，Trivy 报告无 `FixedVersion`，共 6 条 HIGH 记录）。两项均为 OpenSSL QUIC 协议栈的内存耗尽型 DoS（其中 `CVE-2026-124709` 仅影响 QUIC 服务端）；单任务沙箱不运行 QUIC 服务端、不暴露公网监听、Python 标准库 `ssl` 不使用 OpenSSL QUIC，且容器受 `512 MiB` 内存与 `600s` TTL 硬约束。
+
+经用户授权后同步 `Dockerfile` 源哈希，将上述 6 条无官方修复包的 OpenSSL QUIC DoS 记录加入 `risk-baseline.json`，并将基线有效期续期 30 天至 `2027-01-03T00:00:00Z`（到期重新扫描评估，不自动续期；一旦 Debian 提供修复包，`check-scan.mjs` 会因出现 `FixedVersion` 自动阻断并要求升级）。已部署的 NAS 沙箱运行镜像不会随代码合并自动更新。

@@ -20,12 +20,23 @@ function contract(tool: ApprovedTool) {
       description: tool.definition.description.trim(),
     },
     ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+    // Declared only when present, so tools without it keep their approval;
+    // adding, changing or removing it is reviewed like any contract change.
+    ...(tool.ordering ? { ordering: tool.ordering } : {}),
     // Image export is an independently bound transport capability, not a change
     // to prepare_sandbox's ordinary tool contract. Its addition must not revoke
     // previously approved command/attachment access. Runtime export checks both
     // saved binding and the live server capability separately.
     ...(tool.attachmentTransferVersion
       ? { attachmentTransferVersion: tool.attachmentTransferVersion }
+      : {}),
+    // Generator namespaces and accepted inputs change what BP routes and
+    // imports, so they require review. Sandboxes never declare them.
+    ...(tool.transportWorkspacePrefix
+      ? { transportWorkspacePrefix: tool.transportWorkspacePrefix }
+      : {}),
+    ...(tool.attachmentMimeTypes
+      ? { attachmentMimeTypes: tool.attachmentMimeTypes }
       : {}),
   });
 }

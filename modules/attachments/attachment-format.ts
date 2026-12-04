@@ -35,6 +35,124 @@ const binaryTypes: Record<string, string[]> = {
   gif: ["image/gif"],
   webp: ["image/webp"],
 };
+const generatorConvertible: Record<string, string[]> = {
+  heic: ["image/heic", "image/heic-sequence"],
+  heif: ["image/heif", "image/heif-sequence"],
+};
+const generatorExtensions: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/webp": "webp",
+};
+function safeBaseName(raw: string) {
+  return (
+    [
+      ...[...raw.normalize("NFKC")]
+        .map((c) =>
+          c === "/" ||
+          c === "\\" ||
+          c.charCodeAt(0) < 32 ||
+          c.charCodeAt(0) === 127
+            ? "_"
+            : c,
+        )
+        .join("")
+        .replace(/^\.+/u, "_"),
+    ]
+      .slice(0, 60)
+      .join("")
+      .replace(/\.[^.]*$/u, "") || "image"
+  );
+}
+/** Gateway JPEG rendition of a HEIC/HEIF photo. */
+function jpegRendition(raw: string) {
+  return {
+    filename: `${safeBaseName(raw)}.jpeg`,
+    extension: "jpeg",
+    original: false,
+  };
+}
+/** Raster types whose gateway original may really be a HEIF container. */
+export const heifProneExtensions = new Set(["jpg", "jpeg", "png", "webp"]);
+const heifBrands = new Set([
+  "heic",
+  "heix",
+  "heim",
+  "heis",
+  "hevc",
+  "hevx",
+  "hevm",
+  "hevs",
+  "mif1",
+  "msf1",
+]);
+/**
+ * iPhone photos can be labelled JPEG while the gateway original is HEIC.
+ * Detects the HEIF container by its ftyp box, regardless of the name.
+ */
+export async function isHeifFile(file: string): Promise<boolean> {
+  const fd = await open(file, "r");
+  const bytes = Buffer.alloc(12);
+  try {
+    await fd.read(bytes, 0, bytes.length, 0);
+  } finally {
+    await fd.close();
+  }
+  return (
+    bytes.subarray(4, 8).toString("latin1") === "ftyp" &&
+    heifBrands.has(bytes.subarray(8, 12).toString("latin1"))
+  );
+}
+/** Re-plans a HEIF original as the gateway JPEG rendition. */
+export function heifFallbackPlan(attachment: MessageAttachment) {
+  return jpegRendition(attachment.fileName ?? "image");
+}
+/** Sandbox imports: originals, except HEIC/HEIF photos as gateway JPEG. */
+export function sandboxImportPlan(attachment: MessageAttachment) {
+  const raw = attachment.fileName ?? "";
+  const extension = raw.split(".").at(-1)?.toLowerCase() ?? "";
+  const mime = attachment.mimeType?.split(";")[0]?.trim().toLowerCase();
+  if (
+    generatorConvertible[extension] &&
+    (!mime ||
+      mime === "application/octet-stream" ||
+      generatorConvertible[extension].includes(mime))
+  )
+    return jpegRendition(raw);
+  return { ...attachmentFilename(attachment), original: true };
+}
+/**
+ * Image generators accept only the declared image types. Accepted originals
+ * are imported as-is; HEIC/HEIF photos use the gateway's JPEG rendition.
+ */
+export function generatorImportPlan(
+  attachment: MessageAttachment,
+  mimeTypes: readonly string[],
+): { filename: string; extension: string; original: boolean } {
+  const raw = attachment.fileName ?? "image";
+  const extension = raw.split(".").at(-1)?.toLowerCase() ?? "";
+  const mime = attachment.mimeType?.split(";")[0]?.trim().toLowerCase();
+  const direct = Object.entries(generatorExtensions).find(
+    ([type]) =>
+      mimeTypes.includes(type) &&
+      (binaryTypes[extension]?.includes(type) ?? false) &&
+      (!mime || mime === "application/octet-stream" || mime === type),
+  );
+  if (direct)
+    return {
+      filename: `${safeBaseName(raw)}.${extension}`,
+      extension,
+      original: true,
+    };
+  const convertible =
+    !!generatorConvertible[extension] &&
+    (!mime ||
+      mime === "application/octet-stream" ||
+      generatorConvertible[extension].includes(mime));
+  if (convertible && mimeTypes.includes("image/jpeg"))
+    return jpegRendition(raw);
+  throw new AttachmentError("ATTACHMENT_TYPE_UNSUPPORTED_FOR_TARGET");
+}
 export function attachmentFilename(attachment: MessageAttachment) {
   const raw = attachment.fileName ?? "attachment.txt";
   const extension = raw.split(".").at(-1)?.toLowerCase() ?? "";

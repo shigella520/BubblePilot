@@ -1,14 +1,70 @@
 // Fictional preview only: every API request is intercepted, no messages are sent.
 import { createApp, h } from "vue";
 import { createPinia } from "pinia";
-import { createMemoryHistory, createRouter } from "vue-router";
+import { createWebHashHistory, createRouter } from "vue-router";
+import { pageScrollPosition } from "../utils/scroll-policy";
 import ExecutionsView from "../views/ExecutionsView.vue";
 import { useSessionStore } from "../stores/session";
 import { executionTiming } from "../../../../modules/workflow/execution-timing.js";
 import "../styles/tokens.css";
 import "../styles/base.css";
 const now = new Date();
+// Query controls exercise authorization expiry and late responses using fictional data only.
+const previewOptions = new URLSearchParams(location.search);
+let previewUnlocked = !previewOptions.has("locked");
+const previewSession = () => ({
+  expiresAt: stamp(-3600000),
+  sensitiveUntil: previewUnlocked
+    ? new Date(
+        Date.now() + Number(previewOptions.get("grantMs") ?? 3600000),
+      ).toISOString()
+    : null,
+});
 const stamp = (ms: number) => new Date(now.getTime() - ms).toISOString();
+const fixtureFetch = window.fetch.bind(window);
+const gifFixture = new URL(
+  "./fixtures/fictional-animation.gif",
+  import.meta.url,
+).href;
+const attachmentItems = [
+  {
+    id: "fictional-gif",
+    filename: "虚构动画预览.gif",
+    fileType: "gif",
+    mimeType: "image/gif",
+    width: 160,
+    height: 96,
+    size: 3346,
+    state: "bound",
+    deliveryStatus: "confirmed",
+    errorCode: null,
+  },
+  {
+    id: "fictional-long",
+    filename: "示例数据汇总与分析_".repeat(12) + ".xlsx",
+    fileType: "xlsx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    width: null,
+    height: null,
+    size: 25000,
+    state: "bound",
+    deliveryStatus: "unknown",
+    errorCode: null,
+  },
+  {
+    id: "fictional-deleted",
+    filename: "已清理的虚构统计图.png",
+    fileType: "png",
+    mimeType: "image/png",
+    width: 1800,
+    height: 1286,
+    size: 303104,
+    state: "deleted",
+    deliveryStatus: null,
+    errorCode: null,
+  },
+];
 const records = [
   "succeeded",
   "running",
@@ -19,6 +75,7 @@ const records = [
 ].map((status, index) => {
   const record = {
     id: `fictional-execution-${index}`,
+    sourceMessageId: `fictional-message-${index}`,
     correlationId: `fictional-correlation-${index}`,
     providerChatId: "fictional-chat",
     chatDisplayName: "示例讨论组",
@@ -40,6 +97,17 @@ const records = [
     cachedPromptTokens: null,
     cacheEligiblePromptTokens: 0,
     cacheHitRate: null,
+    calledModels:
+      index === 5
+        ? []
+        : index === 2
+          ? [
+              "fictional-very-long-model-name-for-wrapping-2026-11-preview",
+              "fictional-fallback",
+            ]
+          : index === 0
+            ? ["fictional-primary", "fictional-fallback"]
+            : ["fictional-primary"],
     contextSnapshot: null,
     startupClosure:
       status === "closed"
@@ -49,17 +117,34 @@ const records = [
             previousStatus: "running",
           }
         : null,
+    // The closed record shows details removed by the retention period.
+    detailsPurgedAt: status === "closed" ? stamp(0) : null,
     nodes:
-      index === 5
+      index === 5 || status === "closed"
         ? []
         : Array.from({ length: 20 }, (_, i) => ({
             id: `node-${i}`,
             nodeId: `示例步骤-${i}`,
-            nodeType: i === 0 ? "ai-chat" : "log",
+            nodeType:
+              previewOptions.has("contextFailure") && i === 0
+                ? "load-context"
+                : i === 0
+                  ? "ai-chat"
+                  : "log",
             attempt: 1,
-            status: "succeeded",
+            status:
+              previewOptions.has("contextFailure") && i === 0
+                ? "failed"
+                : "succeeded",
             durationMs: 20,
-            errorCode: null,
+            errorCode:
+              previewOptions.has("contextFailure") && i === 0
+                ? "CONTEXT_LOAD_FAILED"
+                : null,
+            errorSummary:
+              previewOptions.has("contextFailure") && i === 0
+                ? "读取聊天上下文时发生数据库死锁。"
+                : null,
             inputSummary: {},
             outputSummary: {},
           })),
@@ -91,9 +176,40 @@ window.fetch = (input) => {
     location.origin,
   ).pathname;
   let data: unknown = [];
-  if (path === "/api/v1/auth/session")
-    data = { expiresAt: stamp(-3600000), sensitiveUntil: stamp(-3600000) };
-  else if (path === "/api/v1/executions") data = records;
+  if (path === "/api/v1/auth/session") data = previewSession();
+  else if (path === "/api/v1/auth/sensitive") {
+    previewUnlocked = true;
+    data = previewSession();
+  } else if (path === "/api/v1/executions") data = records;
+  else if (path.endsWith("/source-message"))
+    data = {
+      messageId: "fictional-message-1",
+      sentAt: stamp(60000),
+      senderId: "fictional-sender",
+      body:
+        "请分析这个示例文件，并列出关键结论。\n" +
+        "用于验证长消息换行与滚动的虚构文本。".repeat(150),
+      retractedBody: null,
+      revisionState: "active",
+      editedAt: stamp(50000),
+      attachments: [
+        {
+          fileName: "示例分析文档.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 1024,
+        },
+      ],
+    };
+  else if (path.endsWith("/generated-images/fictional-gif/content"))
+    return fixtureFetch(gifFixture);
+  else if (path.endsWith("/generated-images/fictional-long/content"))
+    return Promise.resolve(
+      new Response("fictional download fixture", {
+        headers: { "content-type": "application/octet-stream" },
+      }),
+    );
+  else if (path.endsWith("/generated-images"))
+    data = previewOptions.has("attachments") ? attachmentItems : [];
   else if (path.startsWith("/api/v1/executions/"))
     data = records.find((r) => path.endsWith(r.id));
   else if (path === "/api/v1/ai/usage")
@@ -110,6 +226,13 @@ window.fetch = (input) => {
     data = { items: [], hasMore: false };
   else if (path === "/api/v1/ai/memory/settings")
     data = { enabled: false, generations: [] };
+  if (path.endsWith("/source-message") && previewOptions.has("delayMs"))
+    return new Promise((resolve) =>
+      setTimeout(
+        () => resolve(new Response(JSON.stringify({ data }))),
+        Number(previewOptions.get("delayMs")),
+      ),
+    );
   return Promise.resolve(
     new Response(JSON.stringify({ data, page: { nextCursor: null } }), {
       headers: { "content-type": "application/json" },
@@ -118,10 +241,15 @@ window.fetch = (input) => {
 };
 const pinia = createPinia();
 const router = createRouter({
-  history: createMemoryHistory(),
-  routes: [{ path: "/", component: ExecutionsView }],
+  history: createWebHashHistory(),
+  scrollBehavior: pageScrollPosition,
+  routes: [
+    { path: "/executions", component: ExecutionsView },
+    { path: "/", redirect: "/executions" },
+  ],
 });
-await router.push("/");
+await router.push(location.hash.slice(1) || "/executions");
+await router.isReady();
 await useSessionStore(pinia).restore();
 createApp({
   render: () => h("main", { class: "app-shell" }, [h(ExecutionsView)]),

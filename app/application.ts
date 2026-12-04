@@ -32,6 +32,11 @@ import {
 import type { AgentSettingsService } from "../modules/ai/agent-settings-service.js";
 import { agentSettingsUpdateSchema } from "../modules/ai/agent-settings-types.js";
 import type { MemoryService } from "../modules/memory/memory-service.js";
+import {
+  InboundAutomation,
+  type PendingAutomationStore,
+} from "../modules/workflow/inbound-automation.js";
+import type { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
 import { memorySearchSchema } from "../modules/memory/memory-types.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -108,6 +113,10 @@ import type { BlueBubblesSettingsService } from "../modules/integrations/bluebub
 import type { LinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
 import { blueBubblesSettingsUpdateSchema } from "../modules/integrations/bluebubbles/settings-types.js";
 import { IngestionService } from "../modules/ingestion/ingestion-service.js";
+import {
+  MessageReconciler,
+  type MessageReconcilerDependencies,
+} from "../modules/integrations/bluebubbles/message-reconciler.js";
 import { FixedWindowRateLimiter } from "../modules/reliability/rate-limiter.js";
 import { WorkflowCapacityError } from "../modules/workflow/execution-gate.js";
 import { listActionBlockDefinitions } from "../modules/workflow/action-blocks.js";
@@ -157,6 +166,10 @@ const workflowExecutionStatusSchema = z.enum([
   "dead-lettered",
   "closed",
 ]);
+
+const inboundEventQuerySchema = pageQuerySchema.extend({
+  source: z.enum(["webhook", "reconcile"]).optional(),
+});
 
 const executionListQuerySchema = pageQuerySchema.extend({
   attention: z.enum(["unknown-outbound"]).optional(),
@@ -379,6 +392,24 @@ export interface ApplicationOptions {
   imageDelivery?: GeneratedImageDelivery;
   botIdentity?: BotIdentityService;
   memory?: MemoryService;
+  dataRetention?: DataRetentionSettingsRepository;
+  /**
+   * Background webhook automation (answer after archiving, re-dispatch
+   * pending events). Without it the webhook waits for automation inline.
+   */
+  inboundAutomation?: {
+    store: Pick<PendingAutomationStore, "save" | "due" | "expire">;
+    windowMs?: number;
+    intervalMs?: number;
+  };
+  /**
+   * Reconciliation of messages BlueBubbles did not push
+   * (doc/迭代需求-消息补录对账.md). Ingest mode needs `inboundAutomation`.
+   */
+  messageReconcile?: Omit<
+    MessageReconcilerDependencies,
+    "ingest" | "automate" | "recordOutcome" | "prepare" | "log"
+  >;
   logger?: boolean;
   webRoot?: string | false;
   auth?: AuthService;
@@ -687,6 +718,67 @@ export function buildApplication(
     options.ai?.contextSettings,
     options.blueBubbles?.revisions,
   );
+  const inboundAutomation =
+    options.inboundAutomation !== undefined && options.workflow !== undefined
+      ? new InboundAutomation({
+          store: options.inboundAutomation.store,
+          prepare: (envelope, messageId) =>
+            ingestion.prepareAutomation(envelope, messageId),
+          dispatch: (envelope, dispatchOptions) =>
+            options.workflow!.dispatcher === undefined
+              ? options.workflow!.engine.handleMessage(
+                  envelope,
+                  dispatchOptions,
+                )
+              : options.workflow!.dispatcher.dispatch(
+                  envelope,
+                  dispatchOptions,
+                ),
+          record: (provider, eventId, outcome, replyWake) =>
+            repository.recordAutomationOutcome(
+              provider,
+              eventId,
+              outcome,
+              replyWake,
+            ),
+          log: (level, details, message) =>
+            application.log[level](details, message),
+          ...(options.inboundAutomation.windowMs === undefined
+            ? {}
+            : { windowMs: options.inboundAutomation.windowMs }),
+          ...(options.inboundAutomation.intervalMs === undefined
+            ? {}
+            : { intervalMs: options.inboundAutomation.intervalMs }),
+        })
+      : undefined;
+  if (inboundAutomation) inboundAutomations.set(application, inboundAutomation);
+  const reconcile = options.messageReconcile;
+  const messageReconciler =
+    reconcile === undefined || reconcile.mode === "off"
+      ? undefined
+      : new MessageReconciler({
+          ...reconcile,
+          ingest: (payload, correlationId) =>
+            ingestion.ingest(payload, correlationId, {
+              deferPreparation: true,
+            }),
+          automate: async (pending) => {
+            if (inboundAutomation) await inboundAutomation.accept(pending);
+            else
+              await repository.recordAutomationOutcome(
+                pending.provider,
+                pending.eventId,
+                "not-evaluated",
+              );
+          },
+          recordOutcome: (provider, eventId, outcome) =>
+            repository.recordAutomationOutcome(provider, eventId, outcome),
+          prepare: (envelope, messageId) =>
+            ingestion.prepareAutomation(envelope, messageId),
+          log: (level, details, message) =>
+            application.log[level](details, message),
+        });
+  if (messageReconciler) messageReconcilers.set(application, messageReconciler);
   const adminRateLimiter = new FixedWindowRateLimiter(
     config.adminRateLimitMax,
     config.rateLimitWindowSeconds * 1_000,
@@ -696,6 +788,8 @@ export function buildApplication(
     config.rateLimitWindowSeconds * 1_000,
   );
   application.addHook("onReady", () => {
+    inboundAutomation?.start();
+    messageReconciler?.start();
     options.blueBubbles?.revisions?.start();
     options.memory?.start();
     options.memes?.start();
@@ -845,14 +939,30 @@ export function buildApplication(
       );
     }
 
-    const outcome = await ingestion.ingest(request.body, request.id);
+    const background = inboundAutomation !== undefined;
+    const outcome = await ingestion.ingest(request.body, request.id, {
+      deferPreparation: background,
+    });
     let automation = {
       executionIds: [] as readonly string[],
       matchedTriggerIds: [] as readonly string[],
       activeTriggerCount: 0,
     } as AutomationResult;
     let automationOutcome = outcome.result.automationOutcome;
-    if (outcome.automationEnvelope !== null) {
+    if (outcome.automationEnvelope !== null && background) {
+      // Answer BlueBubbles now; matching and execution continue in the
+      // background and are re-dispatched if this process cannot finish them.
+      await inboundAutomation.accept({
+        provider: outcome.automationEnvelope.provider,
+        eventId: outcome.result.eventId,
+        messageId: outcome.result.messageId,
+        envelope: outcome.automationEnvelope,
+        ...(outcome.contextTrigger === undefined
+          ? {}
+          : { contextTrigger: outcome.contextTrigger }),
+        retryPending: outcome.result.status === "duplicate",
+      });
+    } else if (outcome.automationEnvelope !== null) {
       let decision: AutomationOutcome;
       if (options.workflow === undefined) {
         decision = "not-evaluated";
@@ -1519,13 +1629,92 @@ export function buildApplication(
           expectedVersion: z.number().int().min(0),
         })
         .parse(request.body);
-      await memory().repository.authorize(
+      // Enabling queues a gap-only backfill of the whole history.
+      const backfillJobIds = await memory().repository.authorize(
         chatId,
         body.enabled,
         body.expectedVersion,
       );
-      return { data: await memory().repository.chatView(chatId) };
+      memory().invalidateHealth();
+      return {
+        data: {
+          ...(await memory().repository.chatView(chatId)),
+          backfillJobIds,
+        },
+      };
     },
+  );
+  const repairChatMemory = async (chatId: string, serviceTested = false) => {
+    const result = await memory().repair(chatId, serviceTested);
+    if (result.action === "rebuild") {
+      if (!options.botIdentity)
+        throw new ApplicationError(
+          "BOT_IDENTITY_UNAVAILABLE",
+          "Bot identity service unavailable.",
+          503,
+        );
+      await options.botIdentity.rebuild(chatId);
+      memory().invalidateHealth();
+    }
+    return result;
+  };
+  const dataRetention = (): DataRetentionSettingsRepository => {
+    if (!options.dataRetention)
+      throw new ApplicationError(
+        "DATA_RETENTION_UNAVAILABLE",
+        "Data retention settings unavailable.",
+        503,
+      );
+    return options.dataRetention;
+  };
+  application.get(
+    "/api/v1/system/data-retention",
+    { preHandler: requireAdmin },
+    async () => ({ data: await dataRetention().view() }),
+  );
+  application.put(
+    "/api/v1/system/data-retention",
+    { preHandler: requireSensitive("data-retention.update", "settings") },
+    async (request) => ({ data: await dataRetention().update(request.body) }),
+  );
+  application.get(
+    "/api/v1/memory/health",
+    { preHandler: requireAdmin },
+    async () => ({ data: await memory().health() }),
+  );
+  application.post(
+    "/api/v1/chats/:chatId/memory/repair",
+    { preHandler: requireSensitive("memory.repair", "chat") },
+    async (request) => {
+      const { chatId } = chatParametersSchema.parse(request.params);
+      return { data: await repairChatMemory(chatId) };
+    },
+  );
+  application.post(
+    "/api/v1/memory/repair",
+    { preHandler: requireSensitive("memory.repair.all", "memory") },
+    async () => {
+      const health = await memory().health(true);
+      const repairable = health.chats.filter((c) =>
+        ["missing", "service-error", "rebuild-required"].includes(c.state),
+      );
+      // A still-failing service is reported once instead of per chat.
+      const tested = repairable.some((c) => c.state === "service-error");
+      if (tested) await memory().testActive();
+      const repaired: { chatId: string; action: string; jobIds: string[] }[] =
+        [];
+      for (const chat of repairable)
+        repaired.push({
+          chatId: chat.chatId,
+          ...(await repairChatMemory(chat.chatId, tested)),
+        });
+      return { data: { repaired } };
+    },
+  );
+  application.post(
+    "/api/v1/ai/memory/purge",
+    { preHandler: requireSensitive("memory.purge", "memory") },
+    async () => ({ data: await memory().purgeHistory() }),
   );
   application.post(
     "/api/v1/chats/:chatId/memory/search",
@@ -1938,10 +2127,11 @@ export function buildApplication(
     "/api/v1/inbound-events",
     { preHandler: requireAdmin },
     async (request) => {
-      const query = pageQuerySchema.parse(request.query);
+      const query = inboundEventQuerySchema.parse(request.query);
       const events = await repository.listInboundEvents({
         limit: query.limit + 1,
         cursor: decodeCursor(query.cursor),
+        ...(query.source === undefined ? {} : { source: query.source }),
       });
       return cursorPage(events, query.limit, (event) => ({
         timestamp: event.receivedAt,
@@ -3484,6 +3674,11 @@ export function buildApplication(
                 node.config.pluginIds,
                 node.config.attachmentHandling,
               );
+            if (node.config.imageGeneration?.enabled)
+              await options.plugins.assertImageGenerationAvailable(
+                node.config.pluginIds,
+                node.config.imageGeneration,
+              );
           }
         }
         const routePolicies = new Map<string, "disabled" | "auto">();
@@ -3836,7 +4031,10 @@ export function buildApplication(
           cursor: decodeCursor(query.cursor),
         });
         return cursorPage(
-          executions.map(executionMetadata),
+          executions.map((execution) => ({
+            ...executionMetadata(execution),
+            calledModels: execution.calledModels ?? [],
+          })),
           query.limit,
           (execution) => ({
             timestamp: execution.createdAt,
@@ -3850,12 +4048,33 @@ export function buildApplication(
       "/api/v1/operations/status",
       { preHandler: requireAdmin },
       async () => {
-        const [workflow, providers] = await Promise.all([
+        const [workflow, providers, reconciledDay] = await Promise.all([
           workflowRepository.getRuntimeSummary(
             new Date(Date.now() - config.staleRetrySeconds * 1_000),
           ),
           options.ai?.management.listProviders() ?? Promise.resolve([]),
+          repository.countReconciledEvents(
+            new Date(Date.now() - 24 * 60 * 60 * 1_000),
+          ),
         ]);
+        const reconcileRuntime = messageReconciler?.status();
+        const messageReconcile = {
+          mode: reconcileRuntime?.mode ?? ("off" as const),
+          last24h: reconciledDay,
+          lastRunAt: reconcileRuntime?.lastRunAt ?? null,
+          lastSuccessAt: reconcileRuntime?.lastSuccessAt ?? null,
+          lastErrorAt: reconcileRuntime?.lastErrorAt ?? null,
+          sinceStart: reconcileRuntime?.sinceStart ?? {
+            reconciled: 0,
+            late: 0,
+            wouldReconcile: 0,
+            failed: 0,
+          },
+        };
+        const reconcileUnavailable =
+          messageReconcile.lastErrorAt !== null &&
+          (messageReconcile.lastSuccessAt === null ||
+            messageReconcile.lastErrorAt > messageReconcile.lastSuccessAt);
         const executionGate = options.workflow?.engine.runtimeStatus() ?? {
           active: 0,
           queued: 0,
@@ -3921,6 +4140,15 @@ export function buildApplication(
                 },
               ]
             : []),
+          ...(reconcileUnavailable
+            ? [
+                {
+                  code: "MESSAGE_RECONCILE_UNAVAILABLE",
+                  severity: "warning" as const,
+                  count: 1,
+                },
+              ]
+            : []),
           ...(messageRetentionFailed
             ? [
                 {
@@ -3955,6 +4183,7 @@ export function buildApplication(
               degraded: degradedProviders,
             },
             messageRetention,
+            messageReconcile,
             alerts,
           },
         };
@@ -3975,6 +4204,62 @@ export function buildApplication(
           );
         }
         return { data: execution };
+      },
+    );
+
+    application.get(
+      "/api/v1/executions/:executionId/source-message",
+      {
+        preHandler: requireSensitive(
+          "message.content.view",
+          "workflow-execution",
+        ),
+      },
+      async (request, reply) => {
+        reply.header("Cache-Control", "private, no-store");
+        const { executionId } = executionParametersSchema.parse(request.params);
+        const execution = await workflowRepository.getExecution(executionId);
+        if (!execution) {
+          throw new ApplicationError(
+            "EXECUTION_NOT_FOUND",
+            "执行记录不存在。",
+            404,
+          );
+        }
+        const archived =
+          !execution.triggerEvent && execution.sourceMessageId
+            ? await repository.findMessage(execution.sourceMessageId)
+            : null;
+        if (!archived || archived.contentRedactedAt !== null) {
+          throw new ApplicationError(
+            "EXECUTION_SOURCE_UNAVAILABLE",
+            "触发消息不可用：可能未关联、已清理或所属聊天已停用；调度执行没有入站触发消息。",
+            404,
+          );
+        }
+        // A slow archive read must not outlive the sensitive authorization.
+        await requireSensitive(
+          "message.content.view",
+          "workflow-execution",
+        )(request);
+        return {
+          data: {
+            messageId: archived.id,
+            sentAt: archived.sentAt,
+            senderId: archived.senderId,
+            body: archived.body,
+            retractedBody: archived.retractedBody ?? null,
+            revisionState: archived.revisionState ?? "active",
+            editedAt: archived.editedAt ?? null,
+            attachments: archived.attachments.map(
+              ({ fileName, mimeType, sizeBytes }) => ({
+                fileName,
+                mimeType,
+                sizeBytes,
+              }),
+            ),
+          },
+        };
       },
     );
 
@@ -4327,7 +4612,12 @@ export function buildApplication(
   );
 
   application.addHook("onClose", async () => {
+    await messageReconciler?.stop();
+    await inboundAutomation?.stop();
     await options.workflow?.engine.close?.();
+    // Queued events were rejected by the engine and stay pending for the
+    // next process; wait for outcomes being recorded before closing pools.
+    await inboundAutomation?.idle();
     await options.blueBubbles?.revisions?.stop();
     await options.memory?.stop();
     await options.imageSummary?.worker.stop();
@@ -4354,4 +4644,20 @@ export function buildApplication(
   });
 
   return application;
+}
+
+const messageReconcilers = new WeakMap<object, MessageReconciler>();
+/** Message reconciler of an application, for tests. */
+export function messageReconcilerOf(
+  application: object,
+): MessageReconciler | undefined {
+  return messageReconcilers.get(application);
+}
+
+const inboundAutomations = new WeakMap<object, InboundAutomation>();
+/** Background automation of an application, for shutdown and tests. */
+export function inboundAutomationOf(
+  application: object,
+): InboundAutomation | undefined {
+  return inboundAutomations.get(application);
 }

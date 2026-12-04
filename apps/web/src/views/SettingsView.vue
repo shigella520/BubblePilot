@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import ScheduledTaskSettingsPanel from "../components/ScheduledTaskSettingsPanel.vue";
-import PluginSettingsPanel from "../components/PluginSettingsPanel.vue";
 import NetworkSettingsPanel from "../components/NetworkSettingsPanel.vue";
+import DataRetentionPanel from "../components/DataRetentionPanel.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
 import {
-  CalendarClock,
+  Archive,
   Cable,
   CheckCircle2,
   RefreshCw,
@@ -143,19 +142,14 @@ onMounted(load);
   <main class="page-container split-admin-page reveal">
     <aside class="admin-sidebar">
       <div>
-        <p class="eyebrow">SETTINGS</p>
-        <h2>系统设置</h2>
+        <p class="eyebrow">设置</p>
+        <h1>系统设置</h1>
       </div>
       <SectionNavigation
         :items="[
           { id: 'bluebubbles', label: 'BlueBubbles', icon: Cable },
           { id: 'network', label: '外部网络', icon: ShieldCheck },
-          { id: 'plugin-budget', label: '插件工具预算', icon: Settings2 },
-          {
-            id: 'scheduled-task-settings',
-            label: '定时任务',
-            icon: CalendarClock,
-          },
+          { id: 'data-retention', label: '数据保留', icon: Archive },
         ]"
       />
       <div class="sidebar-note">
@@ -174,8 +168,8 @@ onMounted(load);
       <section id="bluebubbles" class="admin-panel">
         <div class="panel-head">
           <div>
-            <p class="card-kicker">MESSAGE GATEWAY</p>
-            <h1>BlueBubbles 服务</h1>
+            <p class="card-kicker">消息网关</p>
+            <h2>BlueBubbles 服务</h2>
           </div>
           <button class="button secondary" :disabled="busy" @click="load">
             <RefreshCw :size="16" />{{ busy ? "刷新中…" : "刷新" }}
@@ -193,15 +187,26 @@ onMounted(load);
             :disabled="!session.sensitiveActive || testBusy"
             @click="testConnection"
           >
-            <Cable :size="16" />{{ testBusy ? "验证中…" : "验证服务连接" }}
+            <Cable :size="16" />{{ testBusy ? "验证中…" : "测试已保存的配置" }}
           </button>
-          <span v-if="testResult" class="panel-description">
+          <span v-if="!testResult" class="panel-description"
+            >测试使用已保存的配置；修改后请先保存再测试。</span
+          >
+          <span
+            v-if="testResult"
+            class="panel-description"
+            role="status"
+            :class="
+              testResult.status === 'connected' ? 'test-ok' : 'test-failed'
+            "
+          >
             <CheckCircle2 v-if="testResult.status === 'connected'" :size="15" />
             <XCircle v-else :size="15" />
-            {{ testResult.message }}（{{ testResult.durationMs }} ms<span
+            {{ testResult.message }}（{{ testResult.durationMs }} ms）<small
               v-if="testResult.code"
-              >，{{ testResult.code }}</span
-            >）
+              class="diagnostic-code"
+              >诊断：{{ testResult.code }}</small
+            >
           </span>
         </div>
 
@@ -322,8 +327,7 @@ onMounted(load);
         </form>
       </section>
       <NetworkSettingsPanel />
-      <PluginSettingsPanel />
-      <ScheduledTaskSettingsPanel />
+      <DataRetentionPanel />
     </div>
   </main>
 </template>

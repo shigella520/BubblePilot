@@ -1,10 +1,17 @@
 <script setup lang="ts">
+import CopyableId from "../components/CopyableId.vue";
+import PluginSettingsPanel from "../components/PluginSettingsPanel.vue";
+import ExtensionSidebar from "../components/ExtensionSidebar.vue";
+import AdminDetailDialog from "../components/AdminDetailDialog.vue";
+import { confirmAction } from "../services/confirm";
+import { formatDateTime } from "../utils/format";
+import { retainedApprovals } from "../utils/plugin-tool-approval";
 import PluginOverviewCard from "../components/PluginOverviewCard.vue";
 import type { PluginListItem } from "../utils/plugin-overview";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
-import { Boxes, Plus, RefreshCw, UploadCloud } from "@lucide/vue";
+import { Plus, RefreshCw, SlidersHorizontal, UploadCloud } from "@lucide/vue";
 import PluginToolPicker from "../components/PluginToolPicker.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
 import { pluginErrorMessage, canInspectPlugin } from "../utils/plugin-feedback";
@@ -32,6 +39,7 @@ interface Tool {
   server: string;
   hash: string;
   definition: { name: string; description: string };
+  ordering?: "chat";
 }
 interface Package {
   name: string;
@@ -74,6 +82,7 @@ interface Detail {
     tools: Tool[];
     disabledSkills: string[];
     disabledTools: string[];
+    toolOrdering?: Record<string, "chat" | "none">;
   };
   references: Array<{ workflow_id: string; version: number }>;
   versions: Array<{ hash: string; package_version: string }>;
@@ -88,6 +97,8 @@ interface ImportTask {
 const items = ref<PluginListItem[]>([]),
   busy = ref(false),
   error = ref(""),
+  notice = ref(""),
+  budgetOpen = ref(false),
   showImport = ref(false),
   url = ref(""),
   gitRef = ref(""),
@@ -106,6 +117,9 @@ const items = ref<PluginListItem[]>([]),
   tested = ref(false);
 const previous = ref<Detail | null>(null);
 const autoSyncTools = ref(false);
+const toolOrdering = ref<Record<string, "chat" | "none">>({});
+/** Workflow id → name, so references show names instead of UUIDs. */
+const workflowNames = ref<Record<string, string>>({});
 const workflowReferences = computed(() => {
   const groups = new Map<string, number[]>();
   for (const reference of selected.value?.references ?? []) {
@@ -160,11 +174,20 @@ onBeforeUnmount(() => {
 });
 async function load() {
   items.value = await apiRequest("/api/v1/plugins");
+  // Names are a convenience; references still render with ids if this fails.
+  await apiRequest<Array<{ id: string; name: string }>>("/api/v1/workflows")
+    .then((workflows) => {
+      workflowNames.value = Object.fromEntries(
+        workflows.map((workflow) => [workflow.id, workflow.name]),
+      );
+    })
+    .catch(() => undefined);
 }
 async function action(fn: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
+  notice.value = "";
   try {
     await fn();
   } catch (e) {
@@ -188,6 +211,7 @@ function reset() {
   content.value = "";
   tested.value = false;
   autoSyncTools.value = false;
+  toolOrdering.value = {};
   previous.value = null;
 }
 async function stage(file?: File) {
@@ -270,6 +294,20 @@ async function inspect() {
       ? await apiRequest<Detail>(`/api/v1/plugins/${old.id}`)
       : null;
     setup(preview.value!);
+    // An upgrade starts from the current connection settings; an unchanged
+    // address and auth method keep the saved secret on the server.
+    for (const [name, c] of Object.entries(
+      previous.value?.config.connections ?? {},
+    ))
+      if (connections.value[name])
+        connections.value[name] = {
+          url: c.url,
+          allowPrivate: c.allowPrivate,
+          auth: c.auth,
+          header: c.header,
+          callTimeoutSeconds: c.callTimeoutSeconds ?? 45,
+          ...(c.secretConfigured ? { secretConfigured: true } : {}),
+        };
   });
 }
 async function open(id: string) {
@@ -289,6 +327,7 @@ async function open(id: string) {
     );
     disabledSkills.value = [...selected.value!.config.disabledSkills];
     disabledTools.value = [...selected.value!.config.disabledTools];
+    toolOrdering.value = { ...(selected.value!.config.toolOrdering ?? {}) };
     tested.value = true;
     content.value = "";
   });
@@ -310,14 +349,17 @@ function connectionPayload() {
 }
 async function test() {
   await action(async () => {
+    const approvedBefore = [...approved.value];
     tools.value = await apiRequest("/api/v1/plugins/connections/test", {
       method: "POST",
       body: JSON.stringify({
         connections: connectionPayload(),
-        pluginId: selected.value?.id,
+        pluginId: selected.value?.id ?? previous.value?.id,
       }),
     });
-    approved.value = [];
+    // Keys include the definition hash: unchanged tools stay approved, changed
+    // or new tools need an explicit review. Never silently revoke everything.
+    approved.value = retainedApprovals(approvedBefore, tools.value);
     tested.value = true;
   });
 }
@@ -326,9 +368,9 @@ async function install() {
     const existing = items.value.find((p) => p.name === preview.value!.name);
     if (
       existing &&
-      !confirm(
+      !(await confirmAction(
         "将安装新版本并切换后续执行。请确认已检查 Skill、工具和服务地址变化。",
-      )
+      ))
     )
       return;
     const data = await apiRequest<Detail>(
@@ -347,7 +389,18 @@ async function install() {
     preview.value = null;
     selected.value = data;
     await load();
+    notice.value = `插件「${data.name}」已安装，后续执行将使用此版本。`;
   });
+}
+async function rollback(revision: string) {
+  if (
+    !(await confirmAction(
+      "后续执行将改用该版本的 Skill 与工具定义；工具授权需与该版本一致，必要时请重新测试连接。",
+      { title: "回退到此版本？", confirmText: "回退版本", danger: false },
+    ))
+  )
+    return;
+  await update({ revision });
 }
 async function update(body: Record<string, unknown>) {
   await action(async () => {
@@ -359,9 +412,25 @@ async function update(body: Record<string, unknown>) {
       }),
     });
     await load();
+    notice.value =
+      "revision" in body
+        ? "已回退到所选版本。"
+        : "enabled" in body
+          ? body.enabled
+            ? "插件已启用。"
+            : "插件已停用，引用它的工作流将无法调用其工具。"
+          : "插件已更新。";
   });
 }
 async function save() {
+  if (
+    !approved.value.length &&
+    (selected.value?.config.tools.length ?? 0) > 0 &&
+    !(await confirmAction(
+      "当前没有勾选任何工具，保存后将撤销此插件全部工具授权，使用它的工作流会失败。确认继续？",
+    ))
+  )
+    return;
   await action(async () => {
     selected.value = await apiRequest(
       `/api/v1/plugins/${selected.value!.id}/config`,
@@ -374,6 +443,7 @@ async function save() {
           disabledSkills: disabledSkills.value,
           disabledTools: disabledTools.value,
           autoSyncTools: autoSyncTools.value,
+          toolOrdering: toolOrdering.value,
         }),
       },
     );
@@ -383,6 +453,7 @@ async function save() {
     for (const c of Object.values(connections.value))
       c.callTimeoutSeconds ??= 45;
     await load();
+    notice.value = "配置与工具授权已保存。";
   });
 }
 async function view(file: string) {
@@ -394,7 +465,12 @@ async function view(file: string) {
   });
 }
 async function remove() {
-  if (!confirm("卸载插件？有工作流引用时将阻止卸载，历史文件仍保留。")) return;
+  if (
+    !(await confirmAction(
+      "卸载插件？有工作流引用时将阻止卸载，历史文件仍保留。",
+    ))
+  )
+    return;
   await action(async () => {
     await apiRequest(`/api/v1/plugins/${selected.value!.id}`, {
       method: "DELETE",
@@ -402,45 +478,67 @@ async function remove() {
     });
     selected.value = null;
     await load();
+    notice.value = "插件已卸载，历史文件仍保留。";
   });
 }
 </script>
 <template>
-  <main class="plugins-page">
-    <header class="plugin-heading">
-      <div>
-        <h1><Boxes :size="28" /> 插件</h1>
-        <p>
+  <main class="page-container split-admin-page reveal">
+    <ExtensionSidebar
+      note="执行类工具须由管理员明确授权；插件工具预算限制每次执行加载的工具目录大小。"
+    />
+    <div class="admin-workspace">
+      <section id="plugins" class="admin-panel">
+        <div class="panel-head">
+          <div>
+            <p class="card-kicker">插件</p>
+            <h2>已安装插件</h2>
+          </div>
+          <div class="plugin-actions">
+            <button
+              class="button secondary"
+              :disabled="busy"
+              @click="action(load)"
+            >
+              <RefreshCw :size="16" />刷新</button
+            ><button
+              class="button secondary"
+              type="button"
+              @click="budgetOpen = true"
+            >
+              <SlidersHorizontal :size="16" />插件工具预算</button
+            ><button class="button primary" :disabled="busy" @click="reset">
+              <Plus :size="16" />安装插件
+            </button>
+          </div>
+        </div>
+        <p class="panel-description">
           按需扩展外部能力，支持声明式 Skill 与 HTTP
           MCP；执行类工具须由管理员明确授权。
         </p>
-      </div>
-      <div class="plugin-actions">
-        <button :disabled="busy" @click="action(load)">
-          <RefreshCw :size="16" />刷新</button
-        ><button :disabled="busy" @click="reset">
-          <Plus :size="16" />安装插件
-        </button>
-      </div>
-    </header>
-    <DismissibleMessage v-if="error" error @close="error = ''">{{
-      error
-    }}</DismissibleMessage>
-    <div class="plugin-status" role="status">
-      <span v-if="busy">正在处理，请稍候…</span>
+        <DismissibleMessage v-if="notice" @close="notice = ''">{{
+          notice
+        }}</DismissibleMessage>
+        <DismissibleMessage v-if="error" error @close="error = ''">{{
+          error
+        }}</DismissibleMessage>
+        <div class="plugin-status" role="status">
+          <span v-if="busy">正在处理，请稍候…</span>
+        </div>
+        <div class="plugin-grid">
+          <PluginOverviewCard
+            v-for="item in items"
+            :key="item.id"
+            :item="item"
+            :disabled="busy"
+            @open="open"
+          />
+        </div>
+        <p v-if="!items.length && !busy" class="empty-cell">
+          还没有安装插件。导入后检查能力、配置服务，再授权给 AI 节点。
+        </p>
+      </section>
     </div>
-    <div class="plugin-grid">
-      <PluginOverviewCard
-        v-for="item in items"
-        :key="item.id"
-        :item="item"
-        :disabled="busy"
-        @open="open"
-      />
-    </div>
-    <p v-if="!items.length && !busy">
-      还没有安装插件。导入后检查能力、配置服务，再授权给 AI 节点。
-    </p>
     <AdminFormDialog
       v-if="showImport || preview || selected"
       :sensitive-required="true"
@@ -453,6 +551,7 @@ async function remove() {
         disabledSkills,
         disabledTools,
         autoSyncTools,
+        toolOrdering,
         url,
         gitRef,
         directory,
@@ -465,7 +564,6 @@ async function remove() {
         content = '';
       "
     >
-      <p v-if="error" role="alert">{{ error }}</p>
       <section v-if="showImport" class="plugin-panel">
         <h2>安装向导</h2>
         <p>支持公开 HTTPS Git 仓库或 ZIP。不会运行包内代码。</p>
@@ -492,7 +590,12 @@ async function remove() {
                 placeholder="普通仓库链接可填，例如 plugins/firecrawl"
             /></label>
           </details>
-          <button :disabled="!url.trim()" @click="stage()">读取插件</button
+          <button
+            class="button secondary"
+            :disabled="!url.trim()"
+            @click="stage()"
+          >
+            读取插件</button
           ><label class="plugin-upload">
             <UploadCloud :size="28" /><strong>选择 ZIP 插件包</strong>
             <span>仅打包插件目录 · 最大 10 MiB</span>
@@ -514,6 +617,7 @@ async function remove() {
                 <option v-for="d in task.directories" :key="d">{{ d }}</option>
               </select></label
             ><button
+              class="button secondary"
               :disabled="!canInspectPlugin(task, directory)"
               @click="inspect"
             >
@@ -569,7 +673,11 @@ async function remove() {
                 "
                 @input="tested = false" /></label
           ></template>
-          <button v-if="Object.keys(connections).length" @click="test">
+          <button
+            v-if="Object.keys(connections).length"
+            class="button secondary"
+            @click="test"
+          >
             测试连接并发现工具
           </button>
           <section v-if="selected && !preview" class="tool-sync-panel">
@@ -585,9 +693,7 @@ async function remove() {
               保存后生效。每小时检查，仅自动接收格式变化和明确兼容的可选参数新增；不新增工具、不改变服务地址或授权范围。
             </p>
             <p v-if="selected.toolSyncLastCheck">
-              最近检查：{{
-                new Date(selected.toolSyncLastCheck).toLocaleString()
-              }}
+              最近检查：{{ formatDateTime(selected.toolSyncLastCheck) }}
             </p>
             <p v-if="selected.pendingReview?.length" class="tool-sync-warning">
               待审核：{{
@@ -603,12 +709,14 @@ async function remove() {
               >
                 <strong>{{ syncStatus[record.status] }}</strong>
                 <small
-                  >{{ new Date(record.checkedAt).toLocaleString() }} ·
+                  >{{ formatDateTime(record.checkedAt) }} ·
                   {{
                     record.source === "scheduled" ? "定时检查" : "调用前检查"
                   }}</small
                 >
-                <p v-if="record.errorCode">{{ record.errorCode }}</p>
+                <p v-if="record.errorCode" class="diagnostic-code">
+                  诊断：{{ record.errorCode }}
+                </p>
                 <ul v-if="record.changes.length">
                   <li v-for="change in record.changes" :key="change.tool">
                     {{ change.tool }} ·
@@ -623,6 +731,7 @@ async function remove() {
             v-if="tools.length"
             :key="preview?.hash ?? selected?.id"
             v-model="approved"
+            v-model:ordering="toolOrdering"
             :tools="tools"
             :disabled="busy"
           />
@@ -646,7 +755,15 @@ async function remove() {
               :key="group.id"
               class="reference-group"
             >
-              <code>{{ group.id }}</code>
+              <RouterLink
+                v-if="workflowNames[group.id]"
+                class="reference-name"
+                :to="`/automation/${group.id}`"
+                >{{ workflowNames[group.id] }}</RouterLink
+              >
+              <span v-else class="reference-name"
+                >已删除的工作流 <CopyableId :value="group.id"
+              /></span>
               <div class="version-list">
                 <span v-for="version in group.versions" :key="version"
                   >v{{ version }}</span
@@ -673,10 +790,12 @@ async function remove() {
                   type="checkbox"
                   :value="skill.id"
                 />停用</label
-              ><button @click="view(skill.file)">查看指令</button
+              ><button class="button secondary tiny" @click="view(skill.file)">
+                查看指令</button
               ><button
                 v-for="file in skill.references"
                 :key="file"
+                class="button secondary tiny"
                 @click="view(file)"
               >
                 {{ file }}
@@ -684,13 +803,38 @@ async function remove() {
             >
           </article>
           <div class="plugin-actions">
-            <button v-if="preview" :disabled="!tested" @click="install">
+            <button
+              v-if="preview"
+              class="button primary"
+              :disabled="!tested"
+              :aria-describedby="tested ? undefined : 'plugin-test-required'"
+              @click="install"
+            >
               确认安装</button
             ><template v-if="selected"
-              ><button :disabled="!tested" @click="save">保存配置与授权</button
-              ><button @click="update({ enabled: !selected.enabled })">
+              ><button
+                class="button primary"
+                :disabled="!tested"
+                :aria-describedby="tested ? undefined : 'plugin-test-required'"
+                @click="save"
+              >
+                保存配置与授权</button
+              ><button
+                class="button secondary"
+                @click="update({ enabled: !selected.enabled })"
+              >
                 {{ selected.enabled ? "停用插件" : "启用插件" }}</button
-              ><button @click="remove">卸载</button></template
+              ><button class="button danger-ghost" @click="remove">
+                卸载
+              </button></template
+            >
+            <small
+              v-if="(preview || selected) && !tested"
+              id="plugin-test-required"
+              class="plugin-test-required"
+              >需先点击上方「测试连接并发现工具」，通过后才能{{
+                preview ? "安装" : "保存"
+              }}；修改连接设置后需重新测试。</small
             >
           </div>
           <details v-if="selected">
@@ -698,8 +842,9 @@ async function remove() {
             <p v-for="v in selected.versions" :key="v.hash">
               {{ v.package_version }}
               <button
+                class="button secondary tiny"
                 :disabled="v.hash === selected.revision"
-                @click="update({ revision: v.hash })"
+                @click="rollback(v.hash)"
               >
                 回退到此版本
               </button>
@@ -709,15 +854,17 @@ async function remove() {
         <pre v-if="content" class="plugin-content">{{ content }}</pre>
       </section></AdminFormDialog
     >
+    <AdminDetailDialog
+      v-if="budgetOpen"
+      title="插件工具预算"
+      size="md"
+      @close="budgetOpen = false"
+    >
+      <PluginSettingsPanel embedded />
+    </AdminDetailDialog>
   </main>
 </template>
 <style scoped>
-.plugins-page {
-  max-width: 1160px;
-  margin: auto;
-  padding: 24px;
-}
-.plugin-heading,
 .plugin-actions {
   display: flex;
   flex-wrap: wrap;
@@ -725,18 +872,20 @@ async function remove() {
   justify-content: space-between;
   gap: 12px;
 }
-.plugin-heading h1 {
-  display: flex;
-  gap: 10px;
-  align-items: center;
+.plugin-test-required {
+  flex-basis: 100%;
+  color: var(--bubblepilot-warning);
+  font-size: var(--bubblepilot-text-sm);
 }
-.plugin-heading p,
 .plugin-panel p {
-  color: var(--text-muted, #64748b);
+  color: var(--bubblepilot-muted, #64748b);
 }
 .plugin-status {
-  min-height: 44px;
-  padding: 10px 0;
+  min-height: 0;
+  color: var(--bubblepilot-muted);
+}
+.plugin-status:not(:empty) {
+  padding: 8px 0;
 }
 .plugin-grid {
   display: grid;
@@ -744,9 +893,9 @@ async function remove() {
   gap: 16px;
 }
 .plugin-panel {
-  border: 1px solid var(--border-color, #dce2ea);
+  border: 1px solid var(--bubblepilot-line, #dce2ea);
   border-radius: 16px;
-  background: var(--surface, #fff);
+  background: var(--bubblepilot-surface, #fff);
   padding: 22px;
 }
 .plugin-panel {
@@ -774,13 +923,6 @@ async function remove() {
   max-width: 100%;
   flex: 1;
 }
-.plugin-panel button:not(.toggle-switch),
-.plugin-heading button {
-  padding: 9px 14px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  cursor: pointer;
-}
 .plugin-upload {
   padding: 24px;
   border: 2px dashed #b9c8dd;
@@ -793,7 +935,7 @@ async function remove() {
   color: var(--bubblepilot-muted);
 }
 .plugin-upload strong {
-  color: var(--bubblepilot-ink);
+  color: var(--bubblepilot-text);
 }
 .plugin-upload span {
   font-size: 12px;
@@ -825,7 +967,7 @@ async function remove() {
 }
 .reference-panel,
 .skill-card {
-  border: 1px solid var(--border-color, #dce2ea);
+  border: 1px solid var(--bubblepilot-line, #dce2ea);
   border-radius: 12px;
   padding: 16px;
   min-width: 0;
@@ -839,10 +981,9 @@ async function remove() {
   gap: 10px;
   margin-top: 16px;
 }
-.reference-group code {
-  font-size: 12px;
+.reference-name {
+  font-weight: 700;
   overflow-wrap: anywhere;
-  color: var(--bubblepilot-muted);
 }
 .version-list {
   display: flex;
@@ -864,21 +1005,7 @@ async function remove() {
   overflow-wrap: anywhere;
   text-align: left;
 }
-.plugin-panel .danger-button {
-  color: #b42318;
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 @media (max-width: 640px) {
-  .plugins-page {
-    padding: 14px;
-  }
-  .plugin-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
   .plugin-actions {
     flex-wrap: wrap;
   }
@@ -892,7 +1019,7 @@ button:disabled {
 .tool-sync-panel {
   min-width: 0;
   padding: 1rem;
-  border: 1px solid var(--border-color, #ddd);
+  border: 1px solid var(--bubblepilot-line, #ddd);
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
@@ -912,7 +1039,7 @@ button:disabled {
   color: #9a5700;
 }
 .tool-sync-record {
-  border-top: 1px solid var(--border-color, #ddd);
+  border-top: 1px solid var(--bubblepilot-line, #ddd);
   padding-block: 0.75rem;
 }
 .tool-sync-record small,

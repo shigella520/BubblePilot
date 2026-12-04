@@ -7,7 +7,10 @@ import type { AttachmentHandling } from "../attachments/attachment-policy.js";
 import {
   attachmentTargets,
   assertAttachmentBinding,
+  findAttachmentTarget,
 } from "./plugin-attachments.js";
+import { requiredTransportTools } from "./plugin-transport.js";
+import { toolContractHash } from "./plugin-tool-sync.js";
 import { ApplicationError } from "../../app/errors.js";
 import { pluginCatalogueUsage } from "./plugin-catalogue.js";
 import type { TrustedHostsProvider } from "../shared/network-settings.js";
@@ -26,6 +29,7 @@ import {
   type PluginConfiguration,
   type InstalledPlugin,
   type Connection,
+  type ApprovedTool,
 } from "./plugin-types.js";
 interface PluginListRow {
   id: string;
@@ -237,6 +241,15 @@ export class PluginService {
       };
     });
   }
+  private async installedByName(name: string): Promise<InstalledPlugin | null> {
+    const row = (
+      await this.pool.query<{ id: string }>(
+        "SELECT id FROM plugins WHERE name=$1",
+        [name],
+      )
+    ).rows[0];
+    return row ? this.get(row.id) : null;
+  }
   async get(id: string, revision?: string): Promise<InstalledPlugin> {
     const r = await this.pool.query(
       "SELECT p.*,v.encrypted_config,v.hash,v.metadata FROM plugins p JOIN plugin_versions v ON v.plugin_id=p.id AND v.hash=COALESCE($2,p.revision) WHERE p.id=$1",
@@ -339,6 +352,21 @@ export class PluginService {
     if (task?.installed_plugin_id)
       return this.detail(task.installed_plugin_id as string);
     const pkg = await this.inspect(taskId, directory);
+    // Upgrading an installed plugin keeps what the administrator already
+    // configured: a secret for an unchanged address and auth method, and the
+    // skill/tool switches, auto-sync and ordering choices that still apply.
+    const previous = await this.installedByName(pkg.name);
+    if (previous)
+      for (const [name, c] of Object.entries(connections)) {
+        const old = previous.config.connections[name];
+        if (
+          c.secret === undefined &&
+          old?.url === c.url &&
+          old.auth === c.auth &&
+          old.header === c.header
+        )
+          c.secret = old.secret;
+      }
     this.checkConnections(pkg, connections);
     const discovered = await this.discover(connections);
     const tools = discovered.filter((t) =>
@@ -353,11 +381,22 @@ export class PluginService {
       )
     )
       pluginError("TOOL_CHANGED", 409);
+    const toolKeys = new Set(
+      tools.map((t) => `${t.server}/${t.definition.name}`),
+    );
     const config: PluginConfiguration = {
       connections,
       tools,
-      disabledSkills: [],
-      disabledTools: [],
+      disabledSkills: (previous?.config.disabledSkills ?? []).filter((id) =>
+        pkg.skills.some((skill) => skill.id === id),
+      ),
+      disabledTools: (previous?.config.disabledTools ?? []).filter((key) =>
+        toolKeys.has(key),
+      ),
+      ...(previous?.config.autoSyncTools !== undefined
+        ? { autoSyncTools: previous.config.autoSyncTools }
+        : {}),
+      ...orderingFor(tools, previous?.config.toolOrdering),
     };
     await this.storage.save(pkg);
     const client = await this.pool.connect();
@@ -490,6 +529,7 @@ export class PluginService {
     disabledSkills: string[],
     disabledTools: string[],
     autoSyncTools?: boolean,
+    toolOrdering?: Record<string, "chat" | "none">,
   ) {
     const p = await this.get(id);
     for (const [name, c] of Object.entries(connections))
@@ -503,6 +543,14 @@ export class PluginService {
     this.checkConnections(p.package, connections);
     if (disabledSkills.some((s) => !p.package.skills.some((k) => k.id === s)))
       pluginError("UNKNOWN_SKILL");
+    // Revoking every tool of a plugin that published workflows still use
+    // would break them silently; require unbinding those workflows first.
+    if (!approved.length && p.config.tools.length && (await this.inUse(id)))
+      throw new ApplicationError(
+        "PLUGIN_TOOLS_IN_USE",
+        "已发布的工作流仍在使用此插件，不能撤销全部工具授权。请先在相关工作流中取消该插件并发布，或至少保留一个工具。",
+        409,
+      );
     const discovered = await this.discover(connections);
     const tools = discovered.filter((t) =>
       approved.includes(`${t.server}/${t.definition.name}#${t.hash}`),
@@ -515,8 +563,28 @@ export class PluginService {
         disabledSkills,
         disabledTools,
         autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
+        ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
       },
     });
+  }
+  /**
+   * True when a non-deleted workflow's published version binds the plugin on
+   * an AI node. Inactive workflows count: reactivating them must not fail.
+   */
+  private async inUse(id: string) {
+    const result = await this.pool.query<{ used: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM workflows w
+         JOIN workflow_versions wv ON wv.id = w.published_version_id
+         WHERE w.deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(wv.definition->'nodes') node
+           WHERE node->>'type' = 'ai-chat'
+             AND (node->'config'->'pluginIds') @> jsonb_build_array($1::text)
+         )
+       ) AS used`,
+      [id],
+    );
+    return result.rows[0]?.used ?? false;
   }
   async runtimeSettings() {
     const result = await this.pool.query<{
@@ -604,21 +672,76 @@ export class PluginService {
       await client.connect(plugin.config.connections[config.server]!);
       if (client.attachmentVersion() !== 1)
         pluginError("ATTACHMENT_TARGET_UPGRADE_REQUIRED", 409);
-      const tools = await client.discover(config.server);
-      for (const name of [
+      await this.assertTransportToolsUnchanged(
+        client,
+        plugin,
+        config.server,
         "prepare_sandbox",
-        "run_command",
-        "read_file",
-        "write_file",
-      ]) {
-        const approved = plugin.config.tools.find(
-          (t) => t.server === config.server && t.definition.name === name,
-        );
-        if (!approved || !tools.some((t) => t.hash === approved.hash))
-          pluginError("ATTACHMENT_TOOL_REVIEW_REQUIRED", 409);
-      }
+        "attachment",
+        "ATTACHMENT_TOOL_REVIEW_REQUIRED",
+      );
     } finally {
       await client.close();
+    }
+  }
+  /** A generator target must offer both chat-image import and PNG export. */
+  async assertImageGenerationAvailable(
+    ids: string[],
+    binding: { pluginId: string; server: string },
+  ) {
+    const plugins = await Promise.all(ids.map((id) => this.get(id)));
+    const attachment = findAttachmentTarget(plugins, binding, "generator");
+    const exported = findImageExportTarget(plugins, binding, "generator", [
+      "png",
+    ]);
+    if (
+      attachment.anchorTool !== exported.anchorTool ||
+      attachment.workspacePrefix !== exported.workspacePrefix
+    )
+      pluginError("TRANSPORT_CAPABILITY_INVALID", 409);
+    const plugin = plugins.find((p) => p.id === binding.pluginId)!;
+    const client = new PluginMcp(this.trustedHosts);
+    try {
+      await client.connect(plugin.config.connections[binding.server]!);
+      if (client.attachmentVersion() !== 1 || client.imageExportVersion() !== 1)
+        pluginError("IMAGE_GENERATION_TARGET_UPGRADE_REQUIRED", 409);
+      await this.assertTransportToolsUnchanged(
+        client,
+        plugin,
+        binding.server,
+        attachment.anchorTool,
+        "attachment",
+        "IMAGE_GENERATION_TOOL_REVIEW_REQUIRED",
+      );
+    } finally {
+      await client.close();
+    }
+  }
+  private async assertTransportToolsUnchanged(
+    client: PluginMcp,
+    plugin: InstalledPlugin,
+    server: string,
+    anchorTool: string,
+    purpose: "export" | "attachment",
+    code: string,
+  ) {
+    const anchor = plugin.config.tools.find(
+      (t) => t.server === server && t.definition.name === anchorTool,
+    );
+    if (!anchor) pluginError(code, 409);
+    const live = await client.discover(server);
+    for (const name of requiredTransportTools(anchor, purpose)) {
+      const approved = plugin.config.tools.find(
+        (t) => t.server === server && t.definition.name === name,
+      );
+      const current = live.find((t) => t.definition.name === name);
+      if (
+        !approved ||
+        !current ||
+        current.hash !== approved.hash ||
+        toolContractHash(current) !== toolContractHash(approved)
+      )
+        pluginError(code, 409);
     }
   }
   async assertAvailable(ids: string[]) {
@@ -684,8 +807,22 @@ export class PluginService {
 import {
   imageExportTargets,
   assertImageExportBinding,
+  findImageExportTarget,
 } from "./plugin-image-exports.js";
 import {
   type ImageReply,
   needsFileExport,
 } from "../generated-images/image-policy.js";
+
+/** Keeps administrator ordering choices of tools that are still approved. */
+function orderingFor(
+  tools: readonly ApprovedTool[],
+  choices: Record<string, "chat" | "none"> | undefined,
+): { toolOrdering?: Record<string, "chat" | "none"> } {
+  if (!choices) return {};
+  const known = new Set(tools.map((t) => `${t.server}/${t.definition.name}`));
+  const kept = Object.fromEntries(
+    Object.entries(choices).filter(([key]) => known.has(key)),
+  );
+  return Object.keys(kept).length ? { toolOrdering: kept } : {};
+}
