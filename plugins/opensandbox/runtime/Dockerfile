@@ -1,7 +1,7 @@
 FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS sqlite-builder
 RUN sed -i "s|http://deb.debian.org|https://deb.debian.org|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=0 update \
-    && apt-get -o Acquire::Retries=0 install -y --only-upgrade apt libapt-pkg7.0 \
+    && apt-get -o Acquire::Retries=0 install -y --only-upgrade apt libapt-pkg7.0 libzstd1 libssl3t64 openssl openssl-provider-legacy \
     && apt-get install -y --no-install-recommends gcc make libc6-dev ca-certificates
 # Official SQLite release; SHA-256 pinned after verifying the publisher's SHA3-256.
 ADD --checksum=sha256:926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz /tmp/sqlite.tar.gz
@@ -69,7 +69,7 @@ COPY --from=krb5-builder /opt/bubblepilot-krb5.deb /tmp/bubblepilot-krb5.deb
 COPY --from=sqlite-builder /opt/zlib/usr/lib/ /tmp/zlib-bootstrap/
 RUN sed -i "s|http://deb.debian.org|https://deb.debian.org|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=0 update \
-    && apt-get -o Acquire::Retries=0 install -y --only-upgrade apt libapt-pkg7.0 \
+    && apt-get -o Acquire::Retries=0 install -y --only-upgrade apt libapt-pkg7.0 libzstd1 libssl3t64 openssl openssl-provider-legacy \
     && export LD_LIBRARY_PATH="$(dirname "$(find /tmp/zlib-bootstrap -name libz.so.1 -print -quit)")" \
     && apt-get install -y --no-install-recommends \
     bash coreutils findutils grep sed ripgrep jq ca-certificates \
@@ -82,6 +82,8 @@ RUN sed -i "s|http://deb.debian.org|https://deb.debian.org|g" /etc/apt/sources.l
 # The package replaces the old library while satisfying liblastlog2 dependencies.
 RUN ldconfig && python -c "import zlib; assert zlib.ZLIB_RUNTIME_VERSION == '1.4'" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 3.0.4 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge 1.5.7+dfsg-1+deb13u1 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge 3.5.9-1~deb13u1 \
     && python -c "import sqlite3; assert sqlite3.sqlite_version == '3.54.1'" \
     && sqlite3 --version > /opt/bubblepilot/sqlite-version.txt
 COPY plugins/opensandbox/runtime/requirements.lock /opt/bubblepilot/requirements.lock

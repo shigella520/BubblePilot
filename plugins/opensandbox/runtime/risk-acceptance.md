@@ -81,3 +81,9 @@ PR #58 的完整 CI 扫描发现 14 个新的 HIGH CVE、56 条包记录，来�
 新增 resvg 0.45.1、Noto Sans CJK SC 和受限 SVG helper，固定下载哈希并保留许可证；helper 拒绝外部资源/HTML/实体，执行仍受沙箱资源和超时约束。Trivy 当前报告包含 Debian 与 Python 扫描，不将其表述为已完整审计预编译 Rust 二进制的所有内部依赖；下载来源、版本/哈希与功能/安全边界回归作为补充证据。
 
 仅更新 Dockerfile、capabilities.json 源哈希，并将 render-svg.py 纳入源哈希保护。原 CVE/包/版本例外、批准时间、2026-11-22到期时间及阻断规则全部不变；实际待发布候选仍须重新通过扫描门禁。
+
+## 2026-12-04 zstd 与 OpenSSL 修复及既有基线复核
+
+PR #64 的完整 CI 扫描发现既有基线已于 2026-11-22 到期，且 Debian 基础镜像新增 3 个 HIGH CVE：zstd `CVE-2026-124851`（`libzstd1` `1.5.7+dfsg-1`，Debian trixie-security 已提供 `1.5.7+dfsg-1+deb13u1`）与 OpenSSL QUIC `CVE-2026-107494`、`CVE-2026-124709`（`libssl3t64` / `openssl` / `openssl-provider-legacy` `3.5.7-1~deb13u3`，Debian trixie 已提供 `3.5.9-1~deb13u1`）。Python 包与 CRITICAL 项均为 0。
+
+在最终构建阶段经 HTTPS、`Acquire::Retries=0` 通过 `--only-upgrade` 将 `libzstd1`、`libssl3t64`、`openssl`、`openssl-provider-legacy` 升级至 Debian 官方修复版本，并在镜像内断言最低修复版本。**不新增任何 CVE 例外条目**，原有 8 个 Debian 未修复 CVE（44 条 HIGH 记录）范围不变；经用户确认发布前续期 30 天至 `2027-01-03T00:00:00Z`，并同步 `Dockerfile` 源哈希。已部署的 NAS 沙箱运行镜像不会随代码合并自动更新。
