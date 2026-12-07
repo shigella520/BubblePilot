@@ -208,15 +208,14 @@ describe.runIf(!!url)(
         "UPDATE message_image_summaries SET status='succeeded',summary='虚构旧摘要',image_content_hash=$1,generated_at=now()",
         [hash],
       );
-      await db.query<Record<string, unknown>>(
-        await readFile(
-          new URL(
-            "../migrations/0076_image_summary_reuse.sql",
-            import.meta.url,
+      for (const file of files.filter((f) => f >= "0076")) {
+        await db.query<Record<string, unknown>>(
+          await readFile(
+            new URL(`../migrations/${file}`, import.meta.url),
+            "utf8",
           ),
-          "utf8",
-        ),
-      );
+        );
+      }
       const provider = await ai.createProvider({
         name: "Fictional vision",
         apiKind: "responses",

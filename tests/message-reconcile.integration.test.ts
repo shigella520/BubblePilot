@@ -25,16 +25,18 @@ describe.runIf(url !== undefined)("message reconcile store", () => {
 
   async function archived() {
     const suffix = randomUUID();
+    const text = `fictional-reconcile-body-${suffix}`;
     const normalized = new BlueBubblesWebhookAdapter().normalize(
       newMessageWebhook({
         messageGuid: `fictional-reconcile-${suffix}`,
         chatGuid: `iMessage;-;fictional-reconcile-${suffix}`,
+        text,
       }),
       randomUUID(),
     );
     if (normalized.kind !== "message") throw new Error("fixture");
     await archive.ingestMessage(normalized.envelope, true);
-    return normalized.envelope.eventId;
+    return { eventId: normalized.envelope.eventId, keyword: text };
   }
 
   it("keeps a cursor per gateway", async () => {
@@ -46,7 +48,7 @@ describe.runIf(url !== undefined)("message reconcile store", () => {
   });
 
   it("knows webhook events and marks reconciled ones", async () => {
-    const eventId = await archived();
+    const { eventId, keyword } = await archived();
     const missing = `new-message:fictional-missing-${randomUUID()}`;
     expect(await store.known([eventId, missing])).toEqual(new Set([eventId]));
     expect(await store.known([])).toEqual(new Set());
@@ -79,11 +81,11 @@ describe.runIf(url !== undefined)("message reconcile store", () => {
     expect(reconciledOnly.every((e) => e.source === "reconcile")).toBe(true);
     const searched = await archive.searchMessages({
       chatId: null,
-      keyword: null,
+      keyword,
       senderId: null,
       sentFrom: null,
       sentTo: null,
-      limit: 100,
+      limit: 20,
       cursor: null,
     });
     const matchedMsg = searched.find(
