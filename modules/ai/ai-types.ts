@@ -53,6 +53,9 @@ const aiProviderConfigurationBaseSchema = z.object({
       "max",
     ])
     .default("default"),
+  reasoningPassthrough: z
+    .enum(["disabled", "same-provider"])
+    .default("disabled"),
   toolSchemaMode: z.enum(["strict", "compatible"]).default("strict"),
   sessionAffinity: z
     .enum(["disabled", "session-id-header"])
@@ -136,6 +139,7 @@ export type AiToolSchemaMode = "strict" | "compatible";
 export type AiSessionAffinity = "disabled" | "session-id-header";
 export type AiReasoningEffort =
   "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type AiReasoningPassthrough = "disabled" | "same-provider";
 export type AiCapabilityProbeState = "verified" | "failed" | "unknown";
 /** `required` is accepted only as a legacy alias of `auto`. */
 export type WebSearchPolicy = "disabled" | "auto" | "required";
@@ -175,6 +179,7 @@ export interface AiProviderConfiguration {
   parameters: AiProviderParameters;
   requestTimeoutMs: number;
   reasoningEffort?: AiReasoningEffort;
+  reasoningPassthrough?: AiReasoningPassthrough;
   sessionAffinity?: AiSessionAffinity;
   toolSchemaMode?: AiToolSchemaMode;
   enabled: boolean;
@@ -385,6 +390,19 @@ export interface AiImageContentPart {
 
 export type AiContentPart = AiTextContentPart | AiImageContentPart;
 
+/**
+ * Provider-bound reasoning artifacts captured during an Agent tool loop.
+ * Never persisted to long-term chat history and only replayed back to the
+ * exact same provider when `reasoningPassthrough === "same-provider"`.
+ */
+export interface AiAssistantReasoningState {
+  sourceProviderId: string;
+  apiKind: AiApiKind;
+  reasoningContent?: string;
+  reasoningDetails?: readonly unknown[];
+  responseItems?: readonly Readonly<Record<string, unknown>>[];
+}
+
 export interface AiChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string | readonly AiContentPart[];
@@ -395,6 +413,8 @@ export interface AiChatMessage {
   promptLinkPreviewHash?: string;
   toolCallId?: string;
   toolCalls?: readonly AiToolCall[];
+  /** Internal-only reasoning artifacts for same-provider multi-turn tool replay. */
+  reasoningState?: AiAssistantReasoningState;
 }
 
 export interface AiToolDefinition {
@@ -407,6 +427,8 @@ export interface AiToolCall {
   id: string;
   name: string;
   arguments: string;
+  /** Provider-specific opaque tool_call extensions (e.g. thought_signature); replayed only to the same provider. */
+  extraFields?: Readonly<Record<string, unknown>>;
 }
 
 export interface AiChatRequest {
@@ -538,6 +560,7 @@ export type AiCallResult =
       status: "succeeded";
       text: string;
       toolCalls?: readonly AiToolCall[];
+      reasoningState?: AiAssistantReasoningState;
       durationMs: number;
       diagnostics?: AiCallDiagnostics;
     }
@@ -629,6 +652,7 @@ export interface AiUsageReport {
 export interface AiRouteSuccess {
   /** Mode of the provider that produced this turn, including fallback. */
   toolSchemaMode?: AiToolSchemaMode;
+  reasoningState?: AiAssistantReasoningState;
   selectedMeme?: SelectedMeme | null;
   generatedImage?: GeneratedImageRef | null;
   agentBudget?: AgentBudgetSnapshot;

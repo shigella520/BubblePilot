@@ -60,4 +60,22 @@ describe("AI provider configuration", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("defaults reasoningPassthrough to disabled and accepts same-provider", () => {
+    expect(
+      aiProviderConfigurationSchema.parse(provider).reasoningPassthrough,
+    ).toBe("disabled");
+    expect(
+      aiProviderConfigurationSchema.parse({
+        ...provider,
+        reasoningPassthrough: "same-provider",
+      }).reasoningPassthrough,
+    ).toBe("same-provider");
+    expect(
+      aiProviderConfigurationSchema.safeParse({
+        ...provider,
+        reasoningPassthrough: "always",
+      }).success,
+    ).toBe(false);
+  });
 });

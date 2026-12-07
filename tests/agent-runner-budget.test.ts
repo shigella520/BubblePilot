@@ -532,6 +532,31 @@ describe("AgentRunner shared quota integration", () => {
     expect(statusBeforeDelivery.toolExecutionAvailable).toBe(true);
     expect(statusBeforeDelivery.readOnlyRetrieval?.exhausted).toBe(true);
   });
+  it("propagates provider reasoningState across tool-loop turns in AgentRunner", async () => {
+    const state = {
+      sourceProviderId: "fictional",
+      apiKind: "chat-completions" as const,
+      reasoningContent: "Need to check archived chat first.",
+    };
+    const f = fixture((_, turn) =>
+      turn === 1
+        ? { ...response([call(1)]), reasoningState: state }
+        : response([], "最终回复"),
+    );
+    const result = await new AgentRunner(
+      f.routing,
+      undefined,
+      undefined,
+      undefined,
+      defaultAgentSettings,
+      f.memory,
+    ).run({ ...request, webSearch: "disabled" });
+    expect(result).toMatchObject({ status: "succeeded", text: "最终回复" });
+    const assistantMsg = f.requests[1]?.messages.find(
+      (m) => m.role === "assistant",
+    );
+    expect(assistantMsg?.reasoningState).toEqual(state);
+  });
 });
 
 describe("citation delivery preserves the user's task", () => {

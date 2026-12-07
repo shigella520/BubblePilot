@@ -49,6 +49,7 @@ interface Provider {
   parameters: Record<string, string | number | boolean>;
   requestTimeoutMs: number;
   reasoningEffort?: ReasoningEffort;
+  reasoningPassthrough?: "disabled" | "same-provider";
   sessionAffinity?: "disabled" | "session-id-header";
   toolSchemaMode?: "strict" | "compatible";
   enabled: boolean;
@@ -144,6 +145,7 @@ interface ProviderForm {
   parameters: string;
   requestTimeoutMs: number;
   reasoningEffort: ReasoningEffort;
+  reasoningPassthrough: "disabled" | "same-provider";
   sessionAffinity: "disabled" | "session-id-header";
   toolSchemaMode: "strict" | "compatible";
   enabled: boolean;
@@ -226,6 +228,7 @@ const providerForm = reactive<ProviderForm>({
   parameters: "{}",
   requestTimeoutMs: 30000,
   reasoningEffort: "default",
+  reasoningPassthrough: "disabled",
   sessionAffinity: "disabled",
   toolSchemaMode: "strict",
   enabled: true,
@@ -453,6 +456,7 @@ function resetProvider() {
     parameters: "{}",
     requestTimeoutMs: 30000,
     reasoningEffort: "default",
+    reasoningPassthrough: "disabled",
     sessionAffinity: "disabled",
     toolSchemaMode: "strict",
     enabled: true,
@@ -473,6 +477,7 @@ function editProvider(item: Provider) {
     parameters: JSON.stringify(item.parameters, null, 2),
     requestTimeoutMs: item.requestTimeoutMs,
     reasoningEffort: item.reasoningEffort ?? "default",
+    reasoningPassthrough: item.reasoningPassthrough ?? "disabled",
     sessionAffinity: item.sessionAffinity ?? "disabled",
     toolSchemaMode: item.toolSchemaMode ?? "strict",
     enabled: item.enabled,
@@ -499,6 +504,7 @@ async function saveProvider() {
       parameters: parseJsonObject(providerForm.parameters),
       requestTimeoutMs: providerForm.requestTimeoutMs,
       reasoningEffort: providerForm.reasoningEffort,
+      reasoningPassthrough: providerForm.reasoningPassthrough,
       sessionAffinity: providerForm.sessionAffinity,
       toolSchemaMode: providerForm.toolSchemaMode,
       enabled: providerForm.enabled,
@@ -1286,6 +1292,8 @@ onMounted(async () => {
                   >推理强度：{{
                     enumLabel("reasoningEffort", item.reasoningEffort)
                   }}</span
+                ><span v-if="item.reasoningPassthrough === 'same-provider'"
+                  >多轮思考透传</span
                 ><span v-if="item.sessionAffinity === 'session-id-header'"
                   >固定会话与缓存键</span
                 ><span>{{
@@ -1454,6 +1462,18 @@ onMounted(async () => {
                   rows="4"
                 ></textarea>
               </label>
+              <label
+                ><span>多轮思考透传</span
+                ><select v-model="providerForm.reasoningPassthrough">
+                  <option value="disabled">关闭（默认）</option>
+                  <option value="same-provider">同渠道工具循环透传</option>
+                </select>
+                <small>{{
+                  providerForm.apiKind === "responses"
+                    ? "开启后请求 reasoning.encrypted_content 并在同渠道多轮工具循环中原样回传 reasoning 项；跨渠道降级自动剥离。"
+                    : "开启后在同渠道多轮工具循环中原样回传 reasoning_content / reasoning_details 与工具签名；跨渠道降级自动剥离。"
+                }}</small></label
+              >
               <label
                 ><span>会话亲和</span
                 ><select v-model="providerForm.sessionAffinity">

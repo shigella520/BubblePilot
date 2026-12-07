@@ -774,6 +774,9 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
         role: "assistant",
         content: result.text,
         toolCalls: result.toolCalls,
+        ...(result.reasoningState !== undefined
+          ? { reasoningState: result.reasoningState }
+          : {}),
       });
       for (const originalCall of result.toolCalls) {
         const registered = registry.get(originalCall.name);

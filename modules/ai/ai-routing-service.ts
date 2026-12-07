@@ -599,6 +599,9 @@ export class AiRoutingService {
             status: "succeeded",
             text: result.text,
             toolCalls: result.toolCalls ?? [],
+            ...(result.reasoningState !== undefined
+              ? { reasoningState: result.reasoningState }
+              : {}),
             toolSchemaMode: candidate.provider.toolSchemaMode ?? "strict",
             providerId: candidate.provider.id,
             providerName: candidate.provider.name,

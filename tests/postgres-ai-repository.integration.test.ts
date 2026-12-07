@@ -87,6 +87,7 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
       secretRef: "FICTIONAL_PRIMARY_KEY",
       parameters: {},
       requestTimeoutMs: 5_000,
+      reasoningPassthrough: "same-provider",
       sessionAffinity: "session-id-header",
       enabled: true,
     });
@@ -107,6 +108,8 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
     }
     expect(primary.value.sessionAffinity).toBe("session-id-header");
     expect(primary.value.reasoningEffort).toBe("default");
+    expect(primary.value.reasoningPassthrough).toBe("same-provider");
+    expect(backup.value.reasoningPassthrough).toBe("disabled");
 
     const reordered = await repository.reorderProviders([
       { id: backup.value.id, expectedVersion: backup.value.version },

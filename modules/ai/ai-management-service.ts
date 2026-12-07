@@ -624,6 +624,7 @@ export class AiManagementService {
       sessionAffinity: configuration.sessionAffinity ?? "disabled",
       toolSchemaMode: configuration.toolSchemaMode ?? "strict",
       reasoningEffort: configuration.reasoningEffort ?? "default",
+      reasoningPassthrough: configuration.reasoningPassthrough ?? "disabled",
       capabilities: configuration.capabilities ?? {
         functionCalling: false,
         hostedWebSearch: false,
