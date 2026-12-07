@@ -546,6 +546,40 @@ button.runtime-summary-item {
 .table-status.reconcile-tag {
   margin-left: 6px;
 }
+.table-status.table-status-link {
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    filter 140ms ease,
+    box-shadow 140ms ease;
+}
+.table-status.table-status-link:hover,
+.table-status.table-status-link:focus-visible {
+  filter: brightness(0.94);
+  box-shadow: 0 0 0 1px currentColor;
+}
+.decision-execution-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.decision-execution-link {
+  font-size: var(--bubblepilot-text-xs);
+  font-weight: 600;
+  color: var(--bubblepilot-accent);
+  text-decoration: none;
+}
+.decision-execution-link:hover,
+.decision-execution-link:focus-visible {
+  text-decoration: underline;
+}
+.message-header-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 .runtime-alert-list {
   display: flex;
   flex-wrap: wrap;

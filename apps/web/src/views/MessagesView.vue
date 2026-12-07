@@ -195,6 +195,7 @@ interface MessageResult {
   contentRedactedAt: string | null;
   contentType: string;
   isFromMe: boolean;
+  reconciled?: boolean;
   attachments: Array<{
     providerAttachmentId: string;
     mimeType: string | null;
@@ -1272,8 +1273,18 @@ onBeforeUnmount(() => {
         <div v-else class="message-results">
           <article v-for="item in messages" :key="item.id">
             <header>
-              <strong>{{ item.chatDisplayName || item.providerChatId }}</strong
-              ><span>{{ formatDateTime(item.sentAt) }}</span>
+              <div class="message-header-title">
+                <strong>{{
+                  item.chatDisplayName || item.providerChatId
+                }}</strong>
+                <span
+                  v-if="item.reconciled"
+                  class="table-status tone-info reconcile-tag"
+                  title="BlueBubbles 漏推，由消息补录对账补入"
+                  >补录</span
+                >
+              </div>
+              <span>{{ formatDateTime(item.sentAt) }}</span>
             </header>
             <p
               v-if="item.editedAt && item.revisionState === 'active'"

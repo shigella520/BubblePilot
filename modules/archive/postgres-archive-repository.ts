@@ -67,6 +67,7 @@ interface InboundEventRow {
   status: "accepted" | "ignored" | "completed" | "failed";
   automation_outcome: AutomationOutcome;
   source: "webhook" | "reconcile";
+  executions?: { id: string; workflowName: string; status: string }[] | null;
   reply_wake_status: ReplyWakeStatus | null;
   reply_wake_decision: ReplyWakeDecision | null;
   received_at: Date;
@@ -96,6 +97,7 @@ interface MessageRow {
   body: string | null;
   content_type: "text" | "attachment" | "mixed" | "unknown";
   is_from_me: boolean;
+  reconciled?: boolean | null;
   author?: MessageAuthor;
   attachments: unknown[];
   link_preview_status: string;
@@ -123,6 +125,7 @@ interface ContextMessageRow {
   sent_at: Date;
   body: string;
   is_from_me: boolean;
+  reconciled?: boolean | null;
   author?: MessageAuthor;
   attachments: unknown;
   link_preview_status: string;
@@ -175,6 +178,7 @@ function archivedMessage(row: MessageRow): ArchivedMessage {
     body: row.body,
     contentType: row.content_type,
     isFromMe: row.is_from_me,
+    ...(row.reconciled ? { reconciled: true } : {}),
     ...(row.author ? { author: row.author } : {}),
     attachments: messageAttachments(row.attachments),
     linkPreview: linkPreviewBundle(row),
@@ -243,6 +247,9 @@ function inboundEventSummary(row: InboundEventRow): InboundEventSummary {
     ingestionStatus: row.status,
     automationOutcome: row.automation_outcome,
     source: row.source,
+    ...(Array.isArray(row.executions) && row.executions.length > 0
+      ? { executions: row.executions }
+      : {}),
     receivedAt: row.received_at.toISOString(),
   };
 }
@@ -562,7 +569,16 @@ export class PostgresArchiveRepository implements ArchiveRepository {
          id, provider, external_event_id, correlation_id, event_type, status,
          automation_outcome, source, reply_wake_status, reply_wake_result AS reply_wake_decision, received_at,
          (SELECT jsonb_build_object('status',j.status,'reason',j.reason,'attempts',j.attempts)
-          FROM message_revision_jobs j WHERE j.event_key=inbound_events.external_event_id) archive_update
+          FROM message_revision_jobs j WHERE j.event_key=inbound_events.external_event_id) archive_update,
+         (SELECT jsonb_agg(
+            jsonb_build_object('id', we.id, 'workflowName', w.name, 'status', we.status)
+            ORDER BY we.created_at DESC, we.id DESC
+          )
+          FROM workflow_executions we
+          INNER JOIN workflow_versions wv ON wv.id = we.workflow_version_id
+          INNER JOIN workflows w ON w.id = wv.workflow_id
+          WHERE we.provider = inbound_events.provider
+            AND we.external_event_id = inbound_events.external_event_id) AS executions
        FROM inbound_events
        WHERE (
          $1::timestamptz IS NULL
@@ -852,7 +868,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       `SELECT
          m.id, m.provider_message_id, m.sender_id, m.sent_at, m.body,
          m.revision_state,m.edited_at,m.retracted_body,message_reply_preview(m.id,0,m.message_index) AS reply_to, m.content_type,
-         m.is_from_me, bot_message_author(m.id) AS author, m.attachments, m.link_preview_status, m.link_previews,
+         m.is_from_me, (SELECT ie.source = 'reconcile' FROM inbound_events ie WHERE ie.id = m.source_event_id) AS reconciled, bot_message_author(m.id) AS author, m.attachments, m.link_preview_status, m.link_previews,
          m.link_preview_error_code, m.link_preview_diagnostics,
          m.link_preview_fetched_at, m.content_redacted_at, m.created_at
        FROM messages m
@@ -884,7 +900,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       `SELECT
          m.id, m.provider_message_id, m.sender_id, m.sent_at, m.body,
          m.revision_state,m.edited_at,m.retracted_body,message_reply_preview(m.id,0,m.message_index) AS reply_to,
-         m.content_type, m.is_from_me, bot_message_author(m.id) AS author, m.attachments, m.content_redacted_at,
+         m.content_type, m.is_from_me, (SELECT ie.source = 'reconcile' FROM inbound_events ie WHERE ie.id = m.source_event_id) AS reconciled, bot_message_author(m.id) AS author, m.attachments, m.content_redacted_at,
          m.created_at, m.link_preview_status, m.link_previews,
          m.link_preview_error_code, m.link_preview_diagnostics,
          m.link_preview_fetched_at,
@@ -932,7 +948,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       `SELECT
          m.id, m.provider_message_id, m.sender_id, m.sent_at, m.body,
          m.revision_state,m.edited_at,m.retracted_body,message_reply_preview(m.id,0,m.message_index) AS reply_to,
-         m.content_type, m.is_from_me, bot_message_author(m.id) AS author, m.attachments, m.link_preview_status,
+         m.content_type, m.is_from_me, (SELECT ie.source = 'reconcile' FROM inbound_events ie WHERE ie.id = m.source_event_id) AS reconciled, bot_message_author(m.id) AS author, m.attachments, m.link_preview_status,
          m.link_previews, m.link_preview_error_code,
          m.link_preview_diagnostics, m.link_preview_fetched_at,
          m.content_redacted_at, m.created_at

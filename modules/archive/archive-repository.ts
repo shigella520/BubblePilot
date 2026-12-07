@@ -53,6 +53,8 @@ export interface InboundEventSummary {
   automationOutcome: AutomationOutcome;
   /** Pushed by the webhook or added by message reconciliation. */
   source: "webhook" | "reconcile";
+  /** Workflow executions created from this inbound event, newest first. */
+  executions?: readonly { id: string; workflowName: string; status: string }[];
   receivedAt: string;
 }
 
@@ -81,6 +83,8 @@ export interface ArchivedMessage {
   body: string | null;
   contentType: "text" | "attachment" | "mixed" | "unknown";
   isFromMe: boolean;
+  /** True when the message was recovered by message reconciliation rather than webhook push. */
+  reconciled?: boolean;
   author?: MessageAuthor;
   attachments: readonly MessageAttachment[];
   linkPreview: LinkPreviewBundle;
@@ -140,6 +144,8 @@ export interface ContextMessage {
   sentAt: string;
   body: string;
   isFromMe: boolean;
+  /** True when the message was recovered by message reconciliation rather than webhook push. */
+  reconciled?: boolean;
   author?: MessageAuthor;
   attachments: readonly MessageAttachment[];
   linkPreview: LinkPreviewBundle;

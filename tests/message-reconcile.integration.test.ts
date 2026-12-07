@@ -77,6 +77,19 @@ describe.runIf(url !== undefined)("message reconcile store", () => {
     });
     expect(reconciledOnly.map((e) => e.eventId)).toContain(eventId);
     expect(reconciledOnly.every((e) => e.source === "reconcile")).toBe(true);
+    const searched = await archive.searchMessages({
+      chatId: null,
+      keyword: null,
+      senderId: null,
+      sentFrom: null,
+      sentTo: null,
+      limit: 100,
+      cursor: null,
+    });
+    const matchedMsg = searched.find(
+      (m) => `new-message:${m.providerMessageId}` === eventId,
+    );
+    expect(matchedMsg?.reconciled).toBe(true);
     const counts = await archive.countReconciledEvents(
       new Date(Date.now() - 60_000),
     );
