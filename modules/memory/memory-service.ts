@@ -1,3 +1,7 @@
+import {
+  compactQueryMessageText,
+  queryPageCharacters,
+} from "./archive-message.js";
 import { countPageCharacters } from "./chat-count-buckets.js";
 import {
   attachmentPageSize,
@@ -102,7 +106,7 @@ export const memoryTools: readonly AiToolDefinition[] = [
       name: "query_chat_messages",
       schema: chatMessageQuerySchema,
       description:
-        "Query original archived messages; optional hasAttachments, attachmentName (literal filename substring), attachmentType (exact MIME or .extension) filter attachment metadata, with name and type matching the SAME file. Do not combine hasAttachments=false with attachmentName or attachmentType. attachmentOffset continues bounded file listings without changing message pagination. Does not download files. Using exact senderId, inclusive timestamps, local dailyTime (start inclusive/end exclusive), and case-insensitive literal body keywords (all/any). Order asc for earliest or desc for latest. Follow opaque nextCursor with identical filters and order. Results are a page, not a complete transcript. No match means no matching readable archive, not no activity.",
+        "Query original archived messages; optional hasAttachments, attachmentName (literal filename substring), attachmentType (exact MIME or .extension) filter attachment metadata, with name and type matching the SAME file. Do not combine hasAttachments=false with attachmentName or attachmentType. attachmentOffset continues bounded file listings without changing message pagination. Does not download files. Using exact senderId, inclusive timestamps, local dailyTime (start inclusive/end exclusive), and case-insensitive literal body keywords (all/any). Order asc for earliest or desc for latest. Long message bodies and verbose metadata are compacted/truncated per item (marked truncated=true with fullLength) and each page is capped by a per-call character limit (pageLimitReached=true with nextCursor); call read_chat_excerpt with before=0 and after=0 on a returned ref when full message text is needed. Follow opaque nextCursor with identical filters and order. Results are a page, not a complete transcript. No match means no matching readable archive, not no activity.",
     },
     {
       name: "count_chat_messages",
@@ -536,6 +540,7 @@ export class MemorySession {
     {
       item: Evidence;
       messages: MemoryMessage[];
+      compact: boolean;
       /** sender_id -> display name, emitted once per tool result. */
       participants: Record<string, string>;
     }
@@ -646,9 +651,11 @@ export class MemorySession {
     messages: MemoryMessage[],
     offset = 0,
     query?: ChatMessageQuery,
+    options?: { compact?: boolean },
   ): Promise<Evidence | null> {
     this.checkActive();
     if (!messages.length) return null;
+    const compact = options?.compact ?? false;
     // Repeated queries reuse an identical source; deduplication is never a zero-result signal.
     const existing = [...this.evidence.values()].find(
       (entry) =>
@@ -668,23 +675,33 @@ export class MemorySession {
           );
         }),
     );
-    if (existing)
+    if (existing && existing.compact === compact)
       return this.withAttachments(existing.item, messages, offset, query);
     const identities = await this.service.repository.identities(
       this.scope.chatId,
       messages.map((m) => m.senderId),
     );
     this.checkActive();
+    let itemTruncated = false;
+    let totalFullLength = 0;
     const item: Evidence = {
-      ref: `M${Math.max(0, ...[...this.evidence.keys()].map((ref) => Number(ref.slice(1)))) + 1}`,
+      ref:
+        existing?.item.ref ??
+        `M${Math.max(0, ...[...this.evidence.keys()].map((ref) => Number(ref.slice(1)))) + 1}`,
       // The XML projection already carries id, sender_id, sent_at and author;
       // repeating them as JSON fields more than doubled short-message cost.
       text: messages
-        .map((m) =>
-          promptMessage(
+        .map((m) => {
+          const projected = compact
+            ? compactQueryMessageText(m)
+            : { text: m.text, truncated: false, fullLength: m.text.length };
+          if (projected.truncated) itemTruncated = true;
+          totalFullLength += projected.fullLength;
+          return promptMessage(
             "chat_history",
             {
               ...m,
+              text: projected.text,
               id: m.providerMessageId ?? m.id,
               sentAt: this.localTime(m.sentAt),
               ...(m.replyTo?.sent_at
@@ -703,9 +720,12 @@ export class MemorySession {
               attachments: [],
             },
             { compactParticipantAuthor: true },
-          ),
-        )
+          );
+        })
         .join("\n"),
+      ...(itemTruncated
+        ? { truncated: true, fullLength: totalFullLength }
+        : {}),
       ...(this.imagesEnabled
         ? {
             images: messages.flatMap((m) =>
@@ -730,7 +750,7 @@ export class MemorySession {
         i.nickname ?? i.real_name ?? i.sender_id,
       ]),
     );
-    this.evidence.set(item.ref, { item, messages, participants });
+    this.evidence.set(item.ref, { item, messages, compact, participants });
     return this.withAttachments(item, messages, offset, query);
   }
   async search(query: MemorySearch): Promise<MemorySearchResult> {
@@ -921,6 +941,7 @@ export class MemorySession {
           [row.message],
           query.attachmentOffset ?? 0,
           query,
+          { compact: true },
         );
         if (evidence) {
           items.push({ ...evidence });
@@ -977,11 +998,16 @@ export class MemorySession {
     const token = randomUUID();
     const originalLength = items.length;
     const isCount = !("order" in query) && !("pick" in query);
+    const isQuery = "order" in query;
+    const pageLimit = isCount
+      ? countPageCharacters
+      : isQuery
+        ? queryPageCharacters
+        : Infinity;
     const available = this.operationContext?.maxOutputCharacters ?? Infinity;
-    const maximum = isCount
-      ? Math.min(countPageCharacters, available)
-      : available;
+    const maximum = Math.min(pageLimit, available);
     let budgetTruncated = false;
+    let pageLimited = false;
     while (true) {
       const truncated = budgetTruncated;
       const hasMore = databaseHasMore || items.length < originalLength;
@@ -1040,6 +1066,7 @@ export class MemorySession {
         hasMore,
         nextCursor: hasMore && items.length ? token : null,
         complete: !cursor && !hasMore,
+        ...(pageLimited ? { pageLimitReached: true } : {}),
         truncated,
         ...(truncated ? { reason: "tool-output" } : {}),
       };
@@ -1056,7 +1083,8 @@ export class MemorySession {
           reason: "tool-output",
           truncated: true,
         });
-      if (!isCount || available < countPageCharacters) budgetTruncated = true;
+      if (available < pageLimit) budgetTruncated = true;
+      else pageLimited = true;
       items.pop();
     }
   }

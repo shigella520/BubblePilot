@@ -1,5 +1,11 @@
+import { AgentBudget } from "../modules/ai/agent-budget.js";
 import { chatMessageQuerySchema } from "../modules/memory/chat-query-types.js";
 import { defaultAgentSettings } from "../modules/ai/agent-settings-types.js";
+import {
+  memoryMessage,
+  queryMessageMaxTotalCharacters,
+  queryPageCharacters,
+} from "../modules/memory/archive-message.js";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryService } from "../modules/memory/memory-service.js";
 import type { MemoryRepository } from "../modules/memory/memory-repository.js";
@@ -44,6 +50,12 @@ function fixture(messages = [message], timeZone?: string) {
       .mockImplementation((_chat, index) =>
         Promise.resolve(messages.filter((m) => m.index === index)),
       ),
+    surrounding: vi.fn().mockResolvedValue({
+      before: [],
+      after: [],
+      hasEarlier: false,
+      hasLater: false,
+    }),
     identities: vi.fn().mockResolvedValue([]),
   };
   const embedding = {
@@ -174,11 +186,165 @@ describe("archived message queries", () => {
         text: "x".repeat(defaultAgentSettings.maxToolOutputCharacters + 100),
       },
     ]);
+    const compacted = parseResult(
+      await (await large.session()).execute("query_chat_messages", "{}"),
+    ) as unknown as {
+      status: string;
+      evidence: {
+        ref: string;
+        text: string;
+        truncated?: boolean;
+        fullLength?: number;
+      }[];
+    };
+    expect(compacted.status).toBe("succeeded");
+    expect(compacted.evidence[0]?.truncated).toBe(true);
+    expect(compacted.evidence[0]?.fullLength).toBe(
+      defaultAgentSettings.maxToolOutputCharacters + 100,
+    );
+    expect(compacted.evidence[0]!.text.length).toBeLessThan(
+      queryMessageMaxTotalCharacters + 300,
+    );
     expect(
       parseResult(
-        await (await large.session()).execute("query_chat_messages", "{}"),
+        await (
+          await large.session()
+        ).execute("query_chat_messages", "{}", {
+          signal: new AbortController().signal,
+          deadline: Date.now() + 5000,
+          maxOutputCharacters: 50,
+        }),
       ),
-    ).toMatchObject({ status: "unavailable", truncated: true });
+    ).toMatchObject({
+      status: "unavailable",
+      reason: "tool-output",
+      truncated: true,
+    });
+  });
+  it("compacts verbose attachments, link previews and long bodies while read_chat_excerpt restores full text", async () => {
+    const longBody = "开头主题内容。".repeat(80) + "结尾关键结论。".repeat(30);
+    const fullMessage = memoryMessage({
+      id: "00000000-0000-4000-8000-000000000099",
+      message_index: "2",
+      sent_at: "2026-09-10T16:00:00.000Z",
+      sender_id: "alice@example.test",
+      is_from_me: false,
+      body: longBody,
+      attachments: [
+        {
+          providerAttachmentId: "att-secret-internal-uuid-1",
+          fileName: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 20480,
+        },
+        {
+          providerAttachmentId: "att-secret-internal-uuid-2",
+          fileName: "chart.png",
+          mimeType: "image/png",
+          sizeBytes: 4096,
+        },
+      ],
+      link_previews: [
+        {
+          url: "https://example.test/post",
+          title: "虚构技术文章",
+          summary: "非常冗长的链接正文摘要。".repeat(40),
+          siteName: "Example",
+        },
+      ],
+      images: "非常详细的图片描述。".repeat(30),
+    });
+    const f = fixture([fullMessage], "Asia/Shanghai");
+    const session = await f.session();
+    const listed = JSON.parse(
+      await session.execute("query_chat_messages", "{}"),
+    ) as {
+      status: string;
+      evidence: {
+        ref: string;
+        text: string;
+        truncated?: boolean;
+        fullLength?: number;
+      }[];
+    };
+    expect(listed.status).toBe("succeeded");
+    const item = listed.evidence[0]!;
+    expect(item.ref).toBe("M1");
+    expect(item.truncated).toBe(true);
+    expect(item.fullLength).toBe(fullMessage.text.length);
+    expect(item.text).toContain("开头主题内容。");
+    expect(item.text).toContain(
+      "[附件: report.pdf (application/pdf, 20.0KB); chart.png (image/png, 4.0KB)]",
+    );
+    expect(item.text).toContain(
+      "[链接: 虚构技术文章 (https://example.test/post)]",
+    );
+    expect(item.text).not.toContain("att-secret-internal-uuid-1");
+    expect(item.text).not.toContain("非常冗长的链接正文摘要。");
+    expect(item.text.length).toBeLessThan(queryMessageMaxTotalCharacters + 300);
+
+    const expanded = JSON.parse(
+      await session.execute(
+        "read_chat_excerpt",
+        JSON.stringify({ ref: "M1", before: 0, after: 0 }),
+      ),
+    ) as {
+      status: string;
+      evidence: { ref: string; text: string; truncated?: boolean }[];
+    };
+    expect(expanded.status).toBe("succeeded");
+    expect(expanded.evidence[0]?.ref).toBe("M1");
+    expect(expanded.evidence[0]?.truncated).toBeUndefined();
+    expect(expanded.evidence[0]?.text).toContain(longBody);
+    expect(expanded.evidence[0]?.text).toContain("非常冗长的链接正文摘要。");
+  });
+  it("enforces per-call queryPageCharacters without exhausting the run budget", async () => {
+    const page = Array.from({ length: 50 }, (_, i) => ({
+      ...message,
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      index: i + 1,
+      sentAt: new Date(
+        Date.parse("2026-09-10T16:00:00.000Z") + i * 1000,
+      ).toISOString(),
+      text: `第${i + 1}条长消息：${"详细讨论内容".repeat(120)}`,
+    }));
+    const f = fixture(page, "Asia/Shanghai");
+    const session = await f.session();
+    const budget = new AgentBudget({
+      ...defaultAgentSettings,
+      maxToolOutputCharacters: 90_000,
+      version: 1,
+      source: "defaults",
+      updatedAt: null,
+    });
+    const raw = await budget.execute((ctx) =>
+      session.execute(
+        "query_chat_messages",
+        JSON.stringify({ limit: 50 }),
+        ctx,
+      ),
+    );
+    const appended = budget.append(raw);
+    const parsed = JSON.parse(appended) as {
+      status: string;
+      evidence: unknown[];
+      hasMore: boolean;
+      nextCursor: string | null;
+      pageLimitReached?: boolean;
+      truncated: boolean;
+      reason?: string;
+    };
+    expect(parsed.status).toBe("succeeded");
+    expect(appended.length).toBeLessThanOrEqual(queryPageCharacters);
+    expect(parsed.evidence.length).toBeGreaterThan(10);
+    expect(parsed.evidence.length).toBeLessThan(50);
+    expect(parsed.hasMore).toBe(true);
+    expect(parsed.nextCursor).toBeTruthy();
+    expect(parsed.pageLimitReached).toBe(true);
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.reason).toBeUndefined();
+    expect(budget.exhausted).toBe(false);
+    expect(budget.remainingCharacters).toBeGreaterThan(70_000);
   });
   it("rechecks source content after the query", async () => {
     const f = fixture();

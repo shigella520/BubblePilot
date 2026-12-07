@@ -99,6 +99,8 @@ export interface Evidence {
   images?: { image_ref: string; messageId: string; attachmentIndex: number }[];
   ref: string;
   text: string;
+  truncated?: boolean;
+  fullLength?: number;
 }
 export interface MemoryCoverage {
   failed?: number;

@@ -1649,7 +1649,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     const context = {
       signal: new AbortController().signal,
       deadline: Date.now() + 5000,
-      maxOutputCharacters: 4000,
+      maxOutputCharacters: 1200,
     };
     const result = JSON.parse(
       await session.execute("query_chat_messages", '{"limit":20}', context),
