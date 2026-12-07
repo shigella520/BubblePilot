@@ -10,6 +10,17 @@ export interface MultimodalToolResult {
   validateCommit?: () => Promise<void>;
   commitResult?: () => void;
 }
+const readOnlyToolNames = new Set([
+  "query_chat_messages",
+  "count_chat_messages",
+  "get_chat_message_extrema",
+  "search_chat_history",
+  "read_chat_excerpt",
+  "web_search",
+  "view_chat_image",
+  "search_memes",
+]);
+
 export interface RegisteredAgentTool {
   definition: AiToolDefinition;
   metadata?: Record<string, unknown>;
@@ -19,11 +30,19 @@ export interface RegisteredAgentTool {
    * (doc/迭代需求-聊天并行编排.md §2.4).
    */
   ordered?: boolean;
+  /** Read-only retrieval tool subject to the read-only sub-budget when delivery tools are also present. */
+  readOnly?: boolean;
   execute(
     argumentsJson: string,
     context: AgentToolContext,
   ): Promise<string | MultimodalToolResult>;
   diagnostics: "metadata-only" | "web-search" | "plugin";
+}
+
+export function isReadOnlyAgentTool(tool: RegisteredAgentTool): boolean {
+  if (tool.readOnly !== undefined) return tool.readOnly;
+  if (tool.diagnostics === "plugin") return false;
+  return readOnlyToolNames.has(tool.definition.name);
 }
 /** Per-execution registry: capabilities are selected by trusted runtime scope. */
 export class AgentToolRegistry {
@@ -35,6 +54,12 @@ export class AgentToolRegistry {
   }
   get(name: string): RegisteredAgentTool | undefined {
     return this.tools.get(name);
+  }
+  hasReadOnlyTools(): boolean {
+    return [...this.tools.values()].some((tool) => isReadOnlyAgentTool(tool));
+  }
+  hasDeliveryTools(): boolean {
+    return [...this.tools.values()].some((tool) => !isReadOnlyAgentTool(tool));
   }
   definitions(): AiToolDefinition[] {
     return [...this.tools.values()]

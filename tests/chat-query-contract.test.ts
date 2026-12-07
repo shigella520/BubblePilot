@@ -64,6 +64,21 @@ describe("archive tool contracts", () => {
         dailyTime: { from: "00:00", to: "24:00" },
       }).success,
     ).toBe(true);
+    for (const authorKind of ["participant", "bot", "unknown"] as const) {
+      expect(chatMessageQuerySchema.parse({ authorKind }).authorKind).toBe(
+        authorKind,
+      );
+      expect(
+        chatExtremaQuerySchema.parse({ pick: "last", authorKind }).authorKind,
+      ).toBe(authorKind);
+    }
+    expect(
+      chatMessageQuerySchema.safeParse({ authorKind: "human" }).success,
+    ).toBe(false);
+    expect(
+      chatExtremaQuerySchema.safeParse({ pick: "first", authorKind: "human" })
+        .success,
+    ).toBe(false);
   });
   it("bounds local day enumeration and preserves exact local dates across DST", () => {
     expect(chatCountQuerySchema.safeParse({ groupBy: "day" }).success).toBe(

@@ -1,5 +1,6 @@
 import {
   compactQueryMessageText,
+  displayMessageText,
   queryPageCharacters,
 } from "./archive-message.js";
 import { countPageCharacters } from "./chat-count-buckets.js";
@@ -106,7 +107,7 @@ export const memoryTools: readonly AiToolDefinition[] = [
       name: "query_chat_messages",
       schema: chatMessageQuerySchema,
       description:
-        "Query original archived messages; optional hasAttachments, attachmentName (literal filename substring), attachmentType (exact MIME or .extension) filter attachment metadata, with name and type matching the SAME file. Do not combine hasAttachments=false with attachmentName or attachmentType. attachmentOffset continues bounded file listings without changing message pagination. Does not download files. Using exact senderId, inclusive timestamps, local dailyTime (start inclusive/end exclusive), and case-insensitive literal body keywords (all/any). Order asc for earliest or desc for latest. Long message bodies and verbose metadata are compacted/truncated per item (marked truncated=true with fullLength) and each page is capped by a per-call character limit (pageLimitReached=true with nextCursor); call read_chat_excerpt with before=0 and after=0 on a returned ref when full message text is needed. Follow opaque nextCursor with identical filters and order. Results are a page, not a complete transcript. No match means no matching readable archive, not no activity.",
+        "Query original archived messages; optional hasAttachments, attachmentName (literal filename substring), attachmentType (exact MIME or .extension) filter attachment metadata, with name and type matching the SAME file. Do not combine hasAttachments=false with attachmentName or attachmentType. attachmentOffset continues bounded file listings without changing message pagination. Does not download files. Using exact senderId, authorKind (participant/bot/unknown; e.g. authorKind=participant to exclude Bot broadcasts), inclusive timestamps, local dailyTime (start inclusive/end exclusive), and case-insensitive literal body keywords (all/any). Order asc for earliest or desc for latest. Long message bodies and verbose metadata are compacted/truncated per item (marked truncated=true with fullLength) and each page is capped by a per-call character limit (pageLimitReached=true with nextCursor); call read_chat_excerpt with before=0 and after=0 on a returned ref when full message text is needed. Follow opaque nextCursor with identical filters and order. Results are a page, not a complete transcript. No match means no matching readable archive, not no activity.",
     },
     {
       name: "count_chat_messages",
@@ -118,7 +119,7 @@ export const memoryTools: readonly AiToolDefinition[] = [
       name: "get_chat_message_extrema",
       schema: chatExtremaQuerySchema,
       description:
-        "Find first/last matching archived message overall, per local day or per sender, using SQL temporal ordering. pick is required. Day grouping requires from/to spanning at most 366 local dates; groupBy=none cannot use a cursor. Empty days have null message. Expand returned message.ref with read_chat_excerpt. Follow nextCursor for remaining groups.",
+        "Find first/last matching archived message overall, per local day or per sender, using SQL temporal ordering (supports authorKind=participant/bot/unknown). pick is required. Day grouping requires from/to spanning at most 366 local dates; groupBy=none cannot use a cursor. Empty days have null message. Expand returned message.ref with read_chat_excerpt. Follow nextCursor for remaining groups.",
     },
   ].map(({ name, schema, description }) => ({
     name,
@@ -694,7 +695,14 @@ export class MemorySession {
         .map((m) => {
           const projected = compact
             ? compactQueryMessageText(m)
-            : { text: m.text, truncated: false, fullLength: m.text.length };
+            : (() => {
+                const full = displayMessageText(m);
+                return {
+                  text: full,
+                  truncated: false,
+                  fullLength: full.length,
+                };
+              })();
           if (projected.truncated) itemTruncated = true;
           totalFullLength += projected.fullLength;
           return promptMessage(

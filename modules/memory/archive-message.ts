@@ -54,35 +54,6 @@ function truncateHeadTail(
   };
 }
 
-function formatByteSize(bytes: number | null | undefined): string | null {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0)
-    return null;
-  if (bytes < 1024) return `${Math.round(bytes)}B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
-}
-
-function summarizeAttachments(attachments: readonly MessageAttachment[]): {
-  text: string;
-  truncated: boolean;
-} {
-  if (!attachments.length) return { text: "", truncated: false };
-  const shown = attachments.slice(0, 3).map((a) => {
-    const name = a.fileName?.trim() || "unnamed";
-    const meta = [a.mimeType?.trim(), formatByteSize(a.sizeBytes)].filter(
-      Boolean,
-    );
-    return meta.length ? `${name} (${meta.join(", ")})` : name;
-  });
-  const extra = attachments.length > 3 ? ` 等${attachments.length}个` : "";
-  const raw = `[附件: ${shown.join("; ")}${extra}]`;
-  const clipped = truncateHeadTail(raw, queryMessageMaxMetadataCharacters);
-  return {
-    text: clipped.text,
-    truncated: clipped.truncated || attachments.length > 3,
-  };
-}
-
 function summarizeLinkPreviews(previews: readonly MemoryMessageLinkPreview[]): {
   text: string;
   truncated: boolean;
@@ -105,31 +76,58 @@ function summarizeLinkPreviews(previews: readonly MemoryMessageLinkPreview[]): {
   };
 }
 
+function formatLinkPreviewsFull(
+  previews: readonly MemoryMessageLinkPreview[],
+): string {
+  if (!previews.length) return "";
+  const formatted = previews.map((p) => {
+    const title = p.title?.trim();
+    const url = p.url?.trim();
+    const summary = p.summary?.trim();
+    const label = title && url ? `${title} (${url})` : title || url || "link";
+    return summary ? `${label} — ${summary}` : label;
+  });
+  return `[链接: ${formatted.join("; ")}]`;
+}
+
+/**
+ * Clean, untruncated model-facing message text derived from structured `parts`.
+ * Excludes raw `row.attachments` JSON (already emitted structurally via
+ * `Evidence.attachments`) and renders `link_previews` cleanly without raw JSON.
+ * Canonical `MemoryMessage.text` and `hash` remain untouched for indexing.
+ */
+export function displayMessageText(message: MemoryMessage): string {
+  if (!message.parts) return message.text;
+  const sections: string[] = [];
+  if (message.parts.body) sections.push(message.parts.body);
+  if (message.parts.linkPreviews.length) {
+    sections.push(formatLinkPreviewsFull(message.parts.linkPreviews));
+  }
+  if (message.parts.imageSummaries) {
+    sections.push(message.parts.imageSummaries);
+  }
+  return sections.join("\n");
+}
+
 /**
  * Compact, bounded text projection for `query_chat_messages` pages.
- * Preserves canonical `MemoryMessage.text` and `hash` untouched so indexing and
- * `read_chat_excerpt` retain full message content.
+ * Omits raw attachment JSON (structured `Evidence.attachments` already carries
+ * file metadata) while preserving canonical `MemoryMessage.text` and `hash`
+ * untouched for indexing and full-text retrieval via `read_chat_excerpt`.
  */
 export function compactQueryMessageText(message: MemoryMessage): {
   text: string;
   truncated: boolean;
   fullLength: number;
 } {
-  const fullLength = message.text.length;
+  const fullText = displayMessageText(message);
+  const fullLength = fullText.length;
   if (!message.parts) {
-    const clipped = truncateHeadTail(
-      message.text,
-      queryMessageMaxTotalCharacters,
-    );
+    const clipped = truncateHeadTail(fullText, queryMessageMaxTotalCharacters);
     return { text: clipped.text, truncated: clipped.truncated, fullLength };
   }
   const extraSections: string[] = [];
   let truncated = false;
-  if (message.parts.attachments.length) {
-    const att = summarizeAttachments(message.parts.attachments);
-    if (att.text) extraSections.push(att.text);
-    if (att.truncated) truncated = true;
-  }
   if (message.parts.linkPreviews.length) {
     const links = summarizeLinkPreviews(message.parts.linkPreviews);
     if (links.text) extraSections.push(links.text);

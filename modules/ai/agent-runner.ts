@@ -49,7 +49,10 @@ import {
   type AgentRuntimeSettings,
 } from "./agent-settings-types.js";
 import type { AgentSettingsService } from "./agent-settings-service.js";
-import { AgentToolRegistry } from "./agent-tool-registry.js";
+import {
+  AgentToolRegistry,
+  isReadOnlyAgentTool,
+} from "./agent-tool-registry.js";
 import {
   memoryTools,
   stripHistoricalCitationMarkers,
@@ -478,6 +481,7 @@ export class AgentRunner {
             return diagnostics ? { text, diagnostics } : text;
           },
           diagnostics: "metadata-only",
+          readOnly: true,
         });
     if (
       policy === "disabled" &&
@@ -517,6 +521,7 @@ export class AgentRunner {
       registry.register({
         definition: webSearchDefinition,
         diagnostics: "web-search",
+        readOnly: true,
         execute: async (args, context) => {
           const query = queryFromCall({
             id: "",
@@ -533,6 +538,9 @@ export class AgentRunner {
           );
         },
       });
+    }
+    if (registry.hasReadOnlyTools() && registry.hasDeliveryTools()) {
+      budget.enableDeliveryReserve();
     }
     const failurePolicy = settings?.failurePolicy ?? "mode-default";
     const continueOnSearchFailure = failurePolicy !== "fail";
@@ -801,7 +809,10 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
               : null;
         let responseDetails: Readonly<Record<string, unknown>> | null = null;
         let fatal: string | null = null;
+        const isReadOnly = registered ? isReadOnlyAgentTool(registered) : false;
         const skipped = budget.exhausted || mustFinalize;
+        const skippedReadOnly =
+          !skipped && isReadOnly && budget.readOnlyExhausted;
         if (skipped) {
           const reason = budget.snapshot.reasons[0] ?? finalizationReason!;
           content = budget.control(reason);
@@ -819,6 +830,20 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
             reason,
             retainedResultCount: 0,
           };
+        } else if (skippedReadOnly) {
+          content = budget.readOnlyControl();
+          requestDetails = {
+            ...requestDetails,
+            skipped: true,
+            reason: "tool_limit",
+            budgetReason: "read-only-budget",
+          };
+          errorCode = "AI_AGENT_READ_ONLY_LIMIT_REACHED";
+          responseDetails = {
+            outcome: "skipped",
+            reason: "read-only-budget",
+            retainedResultCount: 0,
+          };
         } else {
           try {
             // Ordered tools wait for earlier requests of the chat lane; the
@@ -830,98 +855,110 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
                 started = Date.now();
               }
             }
-            const output = await budget.execute(async (context) => {
-              if (!registered)
-                return JSON.stringify({
-                  status: "unavailable",
-                  reason: "unknown-tool",
-                  guidance: "Use only tools provided in the current run.",
-                });
-              if (!isMemory && !isPlugin && !query)
-                return JSON.stringify({
-                  status: "unavailable",
-                  reason: "invalid-tool-arguments",
-                  issues: [{ field: "query", code: "invalid" }],
-                  guidance:
-                    "Supply exactly one non-empty query string of at most 500 characters.",
-                });
-              if (isMemory || isPlugin) {
-                images?.beginCall(turn, call.id);
-                const output = await registered.execute(call.arguments, {
-                  ...context,
-                  toolCallId: call.id,
-                });
-                context.signal.throwIfAborted();
-                if (Date.now() >= context.deadline)
-                  throw new AgentToolTimeout();
-                if (typeof output === "string") return output;
-                if ((isHistory || isGenerated) && output.diagnostics)
-                  responseDetails = output.diagnostics;
-                if (isPlugin) {
-                  responseDetails = output.diagnostics ?? null;
-                  if (output.diagnostics?.outcome === "error")
-                    errorCode = String(output.diagnostics.errorCode);
-                }
-                const labels =
-                  output.media?.parts.reduce(
-                    (n, p) => n + p.label.length,
-                    output.media.parts.length ? toolImageSupplement.length : 0,
-                  ) ?? 0;
-                if (output.text.length + labels > context.maxOutputCharacters)
+            const output = await budget.execute(
+              async (context) => {
+                if (!registered)
                   return JSON.stringify({
                     status: "unavailable",
-                    reason: "tool-output",
+                    reason: "unknown-tool",
+                    guidance: "Use only tools provided in the current run.",
                   });
-                if (output.media?.parts.length) {
-                  const prospective = [
-                    ...messages,
-                    {
-                      role: "tool" as const,
-                      toolCallId: call.id,
-                      content: output.text,
-                    },
-                    {
-                      role: "user" as const,
-                      content: [...visual.peek(), ...output.media.parts],
-                    },
-                  ];
-                  if (
-                    aiChatInputPayloadBytes(prospective) >
-                      AI_CHAT_INPUT_HARD_PAYLOAD_BYTES ||
-                    Buffer.byteLength(JSON.stringify(prospective)) >
-                      AI_CHAT_INPUT_HARD_PAYLOAD_BYTES
-                  )
+                if (!isMemory && !isPlugin && !query)
+                  return JSON.stringify({
+                    status: "unavailable",
+                    reason: "invalid-tool-arguments",
+                    issues: [{ field: "query", code: "invalid" }],
+                    guidance:
+                      "Supply exactly one non-empty query string of at most 500 characters.",
+                  });
+                if (isMemory || isPlugin) {
+                  images?.beginCall(turn, call.id);
+                  const output = await registered.execute(call.arguments, {
+                    ...context,
+                    toolCallId: call.id,
+                  });
+                  context.signal.throwIfAborted();
+                  if (Date.now() >= context.deadline)
+                    throw new AgentToolTimeout();
+                  if (typeof output === "string") return output;
+                  if ((isHistory || isGenerated) && output.diagnostics)
+                    responseDetails = output.diagnostics;
+                  if (isPlugin) {
+                    responseDetails = output.diagnostics ?? null;
+                    if (output.diagnostics?.outcome === "error")
+                      errorCode = String(output.diagnostics.errorCode);
+                  }
+                  const labels =
+                    output.media?.parts.reduce(
+                      (n, p) => n + p.label.length,
+                      output.media.parts.length
+                        ? toolImageSupplement.length
+                        : 0,
+                    ) ?? 0;
+                  if (output.text.length + labels > context.maxOutputCharacters)
                     return JSON.stringify({
                       status: "unavailable",
-                      reason: "image-request-payload-limit",
-                      guidance:
-                        "Image input could not fit this run. Do not claim to have viewed it.",
+                      reason: "tool-output",
                     });
+                  if (output.media?.parts.length) {
+                    const prospective = [
+                      ...messages,
+                      {
+                        role: "tool" as const,
+                        toolCallId: call.id,
+                        content: output.text,
+                      },
+                      {
+                        role: "user" as const,
+                        content: [...visual.peek(), ...output.media.parts],
+                      },
+                    ];
+                    if (
+                      aiChatInputPayloadBytes(prospective) >
+                        AI_CHAT_INPUT_HARD_PAYLOAD_BYTES ||
+                      Buffer.byteLength(JSON.stringify(prospective)) >
+                        AI_CHAT_INPUT_HARD_PAYLOAD_BYTES
+                    )
+                      return JSON.stringify({
+                        status: "unavailable",
+                        reason: "image-request-payload-limit",
+                        guidance:
+                          "Image input could not fit this run. Do not claim to have viewed it.",
+                      });
+                  }
+                  await output.validateCommit?.();
+                  context.signal.throwIfAborted();
+                  if (Date.now() >= context.deadline)
+                    throw new AgentToolTimeout();
+                  return output;
                 }
-                await output.validateCommit?.();
+                const searchResult =
+                  cache.get(queryHash) ??
+                  (JSON.parse(
+                    (await registered.execute(
+                      call.arguments,
+                      context,
+                    )) as string,
+                  ) as WebSearchToolResult);
                 context.signal.throwIfAborted();
                 if (Date.now() >= context.deadline)
                   throw new AgentToolTimeout();
-                return output;
-              }
-              const searchResult =
-                cache.get(queryHash) ??
-                (JSON.parse(
-                  (await registered.execute(call.arguments, context)) as string,
-                ) as WebSearchToolResult);
-              context.signal.throwIfAborted();
-              if (Date.now() >= context.deadline) throw new AgentToolTimeout();
-              cache.set(queryHash, searchResult);
-              requestDetails = searchResult.requestDetails ?? { query };
-              responseDetails = searchResult.responseDetails ?? {
-                outcome: searchResult.results.length ? "results" : "no_results",
-                retainedResultCount: searchResult.results.length,
-                results: searchResult.results,
-              };
-              return toolOutput(searchResult, sourceDisplay);
-            });
+                cache.set(queryHash, searchResult);
+                requestDetails = searchResult.requestDetails ?? { query };
+                responseDetails = searchResult.responseDetails ?? {
+                  outcome: searchResult.results.length
+                    ? "results"
+                    : "no_results",
+                  retainedResultCount: searchResult.results.length,
+                  results: searchResult.results,
+                };
+                return toolOutput(searchResult, sourceDisplay);
+              },
+              { readOnly: isReadOnly },
+            );
             content = budget.append(
               typeof output === "string" ? output : output.text,
+              { readOnly: isReadOnly },
             );
             // Commit synchronously only after the timed operation resolved and
             // the exact tool result survived final fitting. A timeout must not
@@ -929,11 +966,13 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
             if (typeof output !== "string" && content === output.text) {
               output.commitResult?.();
               output.media?.commit();
-              budget.snapshot.toolOutputCharacters +=
+              budget.chargeOutput(
                 output.media?.parts.reduce(
                   (n, part) => n + part.label.length,
                   output.media.parts.length ? toolImageSupplement.length : 0,
-                ) ?? 0;
+                ) ?? 0,
+                { readOnly: isReadOnly },
+              );
             }
             const payload = JSON.parse(content) as {
               status?: string;

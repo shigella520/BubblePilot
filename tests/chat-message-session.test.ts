@@ -2,6 +2,7 @@ import { AgentBudget } from "../modules/ai/agent-budget.js";
 import { chatMessageQuerySchema } from "../modules/memory/chat-query-types.js";
 import { defaultAgentSettings } from "../modules/ai/agent-settings-types.js";
 import {
+  displayMessageText,
   memoryMessage,
   queryMessageMaxTotalCharacters,
   queryPageCharacters,
@@ -221,7 +222,7 @@ describe("archived message queries", () => {
       truncated: true,
     });
   });
-  it("compacts verbose attachments, link previews and long bodies while read_chat_excerpt restores full text", async () => {
+  it("compacts verbose link previews and long bodies without duplicating attachments while read_chat_excerpt restores clean full text", async () => {
     const longBody = "开头主题内容。".repeat(80) + "结尾关键结论。".repeat(30);
     const fullMessage = memoryMessage({
       id: "00000000-0000-4000-8000-000000000099",
@@ -254,6 +255,8 @@ describe("archived message queries", () => {
       ],
       images: "非常详细的图片描述。".repeat(30),
     });
+    // Canonical indexing text remains untouched for memory_chunks hashing.
+    expect(fullMessage.text).toContain("att-secret-internal-uuid-1");
     const f = fixture([fullMessage], "Asia/Shanghai");
     const session = await f.session();
     const listed = JSON.parse(
@@ -263,6 +266,7 @@ describe("archived message queries", () => {
       evidence: {
         ref: string;
         text: string;
+        attachments?: { entries: { fileName: string }[] }[];
         truncated?: boolean;
         fullLength?: number;
       }[];
@@ -271,11 +275,13 @@ describe("archived message queries", () => {
     const item = listed.evidence[0]!;
     expect(item.ref).toBe("M1");
     expect(item.truncated).toBe(true);
-    expect(item.fullLength).toBe(fullMessage.text.length);
+    expect(item.fullLength).toBe(displayMessageText(fullMessage).length);
     expect(item.text).toContain("开头主题内容。");
-    expect(item.text).toContain(
-      "[附件: report.pdf (application/pdf, 20.0KB); chart.png (image/png, 4.0KB)]",
-    );
+    expect(item.text).not.toContain("[附件:");
+    expect(item.attachments?.[0]?.entries.map((e) => e.fileName)).toEqual([
+      "report.pdf",
+      "chart.png",
+    ]);
     expect(item.text).toContain(
       "[链接: 虚构技术文章 (https://example.test/post)]",
     );
@@ -290,13 +296,44 @@ describe("archived message queries", () => {
       ),
     ) as {
       status: string;
-      evidence: { ref: string; text: string; truncated?: boolean }[];
+      evidence: {
+        ref: string;
+        text: string;
+        attachments?: { entries: { fileName: string }[] }[];
+        truncated?: boolean;
+      }[];
     };
     expect(expanded.status).toBe("succeeded");
     expect(expanded.evidence[0]?.ref).toBe("M1");
     expect(expanded.evidence[0]?.truncated).toBeUndefined();
     expect(expanded.evidence[0]?.text).toContain(longBody);
     expect(expanded.evidence[0]?.text).toContain("非常冗长的链接正文摘要。");
+    expect(expanded.evidence[0]?.text).not.toContain(
+      "att-secret-internal-uuid-1",
+    );
+    expect(expanded.evidence[0]?.text).not.toContain('"siteName"');
+    expect(
+      expanded.evidence[0]?.attachments?.[0]?.entries.map((e) => e.fileName),
+    ).toEqual(["report.pdf", "chart.png"]);
+  });
+  it("forwards authorKind filter on query_chat_messages and echoes it in filters", async () => {
+    const f = fixture([message], "Asia/Shanghai");
+    const session = await f.session();
+    const res = JSON.parse(
+      await session.execute(
+        "query_chat_messages",
+        JSON.stringify({ authorKind: "participant" }),
+      ),
+    ) as { status: string; filters: { authorKind?: string } };
+    expect(res.status).toBe("succeeded");
+    expect(res.filters.authorKind).toBe("participant");
+    expect(f.repository.archiveQueries.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ authorKind: "participant" }),
+      "Asia/Shanghai",
+      undefined,
+      expect.anything(),
+    );
   });
   it("enforces per-call queryPageCharacters without exhausting the run budget", async () => {
     const page = Array.from({ length: 50 }, (_, i) => ({
