@@ -43,14 +43,29 @@ interface ChatMemoryView {
     failed?: number;
   } | null;
 }
+interface EvidenceMessage {
+  senderId: string;
+  sentAt: string;
+  text: string;
+  revisionNotice?: string;
+}
+interface EvidenceItem {
+  ref: string;
+  senderId?: string;
+  sentAt?: string;
+  text?: string;
+  revisionNotice?: string;
+  messages?: EvidenceMessage[];
+}
 interface SearchResult {
   status: string;
   retrievalMode: "hybrid" | "keyword-only";
   retrievalId: string;
   reason?: string;
+  participants?: Record<string, string>;
   warnings?: { component: string; code: string; httpStatus?: number }[];
   coverage: { total: number; indexed: number; pending: number };
-  evidence: { ref: string; text: string }[];
+  evidence: EvidenceItem[];
 }
 const session = useSessionStore();
 const busy = ref(false);
@@ -86,6 +101,22 @@ const resultNames: Record<string, string> = {
 const searchWarnings = computed(() =>
   memorySearchWarningLabels(result.value?.warnings),
 );
+function evidencePreview(item: EvidenceItem): string {
+  const participants = result.value?.participants ?? {};
+  const formatLine = (m: {
+    senderId?: string;
+    text?: string;
+    revisionNotice?: string;
+  }) => {
+    const who = m.senderId ? (participants[m.senderId] ?? m.senderId) : "";
+    const body = [m.text, m.revisionNotice].filter(Boolean).join(" ");
+    return who ? `${who}: ${body}` : body;
+  };
+  const combined = item.messages?.length
+    ? item.messages.map(formatLine).join("\n")
+    : formatLine(item);
+  return combined.length > 200 ? `${combined.slice(0, 200)}…` : combined;
+}
 
 async function load() {
   const token = epoch;
@@ -383,9 +414,7 @@ onBeforeUnmount(() => {
           {{ result.coverage.pending }} 条消息尚未建立索引，结果可能不完整。
         </p>
         <article v-for="item in result.evidence" :key="item.ref">
-          <p>
-            {{ item.text.slice(0, 200) }}{{ item.text.length > 200 ? "…" : "" }}
-          </p>
+          <p>{{ evidencePreview(item) }}</p>
           <button
             class="button tiny secondary"
             type="button"

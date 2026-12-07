@@ -146,15 +146,21 @@ export function memoryToolLabel(
   if (failure) return failure;
   const fallback = failureLabel(details.embeddingFallback);
   const keyword = failureLabel(details.keywordFailure);
+  const readOnlyReached =
+    details.readOnlyBudgetReached === true ||
+    details.reason === "read-only-budget";
   if (details.status === "unavailable") {
     if (fallback || keyword)
       return ["历史检索不可用", fallback, keyword].filter(Boolean).join(" · ");
     if (details.reason === "source-unavailable")
       return "聊天权限或来源原文不可用";
+    if (readOnlyReached) return "只读检索配额已满（已保留交付工具额度）";
     if (details.reason === "tool-output") return "工具结果超过剩余输出额度";
     return "历史检索不可用";
   }
-  if (toolName !== "search_chat_history") return null;
+  if (toolName !== "search_chat_history") {
+    return readOnlyReached ? "只读检索配额已满（已保留交付工具额度）" : null;
+  }
   const mode =
     details.mode === "hybrid"
       ? keyword
@@ -166,6 +172,7 @@ export function memoryToolLabel(
   return [
     mode,
     fallback ? `向量检索已降级：${fallback}` : null,
+    readOnlyReached ? "只读检索配额已满（已保留交付工具额度）" : null,
     details.status === "partial" ? "索引覆盖不完整" : null,
     details.status === "no-results" ? "未找到匹配结果" : null,
   ]

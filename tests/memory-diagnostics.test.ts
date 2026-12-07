@@ -109,6 +109,23 @@ describe("history search diagnostics", () => {
     expect(
       memoryToolLabel("search_chat_history", { ...diagnostics[0] }),
     ).toContain("结果数量超出上限");
+    expect(
+      memoryToolLabel("query_chat_messages", {
+        kind: "memory",
+        version: 1,
+        status: "succeeded",
+        readOnlyBudgetReached: true,
+        reason: "read-only-budget",
+      }),
+    ).toBe("只读检索配额已满（已保留交付工具额度）");
+    expect(
+      memoryToolLabel("query_chat_messages", {
+        kind: "memory",
+        version: 1,
+        status: "unavailable",
+        reason: "read-only-budget",
+      }),
+    ).toBe("只读检索配额已满（已保留交付工具额度）");
   });
 
   it("reports empty filters and accepts null placeholders without broadening a requested identity", async () => {
