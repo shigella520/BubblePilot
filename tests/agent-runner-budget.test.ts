@@ -70,10 +70,12 @@ function fixture(
       _name?: string,
       _args?: string,
       _context?: { maxOutputCharacters?: number },
+      _onDiagnostic?: (d: Record<string, unknown>) => void,
     ) => {
       void _name;
       void _args;
       void _context;
+      void _onDiagnostic;
       return Promise.resolve(
         JSON.stringify({
           status: "succeeded",
@@ -434,6 +436,17 @@ describe("AgentRunner shared quota integration", () => {
       if (turn === 7) return response([call(turn, "parrotbox_publish", "{}")]);
       return response([], "日报已生成：https://share.example.test/daily");
     });
+    const recorded: Array<{
+      toolCallId: string;
+      toolName: string;
+      responseDetails: Readonly<Record<string, unknown>> | null;
+    }> = [];
+    const repository = {
+      recordToolExecution: vi.fn((entry: (typeof recorded)[number]) => {
+        recorded.push(entry);
+        return Promise.resolve();
+      }),
+    };
     const bigPage = JSON.stringify({
       status: "succeeded",
       evidence: [{ ref: "M1", text: "虚".repeat(14_900) }],
@@ -443,8 +456,15 @@ describe("AgentRunner shared quota integration", () => {
         _name?: string,
         _args?: string,
         ctx?: { maxOutputCharacters?: number },
+        onDiagnostic?: (d: Record<string, unknown>) => void,
       ) => {
         if ((ctx?.maxOutputCharacters ?? Infinity) < bigPage.length) {
+          onDiagnostic?.({
+            kind: "memory",
+            version: 1,
+            status: "succeeded",
+            reason: "tool-output",
+          });
           return Promise.resolve(
             JSON.stringify({
               status: "succeeded",
@@ -454,13 +474,14 @@ describe("AgentRunner shared quota integration", () => {
             }),
           );
         }
+        onDiagnostic?.({ kind: "memory", version: 1, status: "succeeded" });
         return Promise.resolve(bigPage);
       },
     );
     const result = await new AgentRunner(
       f.routing,
       undefined,
-      undefined,
+      repository as never,
       undefined,
       {
         ...defaultAgentSettings,
@@ -486,6 +507,12 @@ describe("AgentRunner shared quota integration", () => {
     // Turn 7 executes parrotbox_publish cleanly.
     expect(f.execute).toHaveBeenCalledTimes(5);
     expect(deliveryExecute).toHaveBeenCalledTimes(1);
+    expect(
+      recorded.find((entry) => entry.toolCallId === "5")?.responseDetails,
+    ).toMatchObject({
+      readOnlyBudgetReached: true,
+      reason: "read-only-budget",
+    });
     const skippedMsg = f.requests[6]!.messages.find(
       (m) => m.role === "tool" && m.toolCallId === "6",
     );

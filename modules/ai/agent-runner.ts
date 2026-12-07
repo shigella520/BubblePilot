@@ -810,9 +810,9 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
         let responseDetails: Readonly<Record<string, unknown>> | null = null;
         let fatal: string | null = null;
         const isReadOnly = registered ? isReadOnlyAgentTool(registered) : false;
+        const wasReadOnlyExhausted = budget.readOnlyExhausted;
         const skipped = budget.exhausted || mustFinalize;
-        const skippedReadOnly =
-          !skipped && isReadOnly && budget.readOnlyExhausted;
+        const skippedReadOnly = !skipped && isReadOnly && wasReadOnlyExhausted;
         if (skipped) {
           const reason = budget.snapshot.reasons[0] ?? finalizationReason!;
           content = budget.control(reason);
@@ -1145,7 +1145,7 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
             call.arguments,
             content,
             errorCode,
-            skipped,
+            skipped || skippedReadOnly,
           );
           requestDetails = details.requestDetails;
           responseDetails = details.responseDetails;
@@ -1167,6 +1167,22 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
             ...chatCountDiagnostics(call.arguments, content),
           };
         }
+        if (
+          !skipped &&
+          !skippedReadOnly &&
+          isReadOnly &&
+          !wasReadOnlyExhausted &&
+          budget.readOnlyExhausted &&
+          !budget.exhausted
+        ) {
+          responseDetails = {
+            ...(responseDetails ?? {}),
+            readOnlyBudgetReached: true,
+            ...(responseDetails?.reason === "tool-output"
+              ? { reason: "read-only-budget" }
+              : {}),
+          };
+        }
         await this.repository?.recordToolExecution({
           executionId,
           nodeId: request.nodeId,
@@ -1174,7 +1190,8 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
           toolCallId: call.id.slice(0, 512),
           toolName: call.name.slice(0, 120),
           status: errorCode ? "failed" : "succeeded",
-          durationMs: skipped ? 0 : Math.max(0, Date.now() - started),
+          durationMs:
+            skipped || skippedReadOnly ? 0 : Math.max(0, Date.now() - started),
           resultCount,
           queryHash,
           errorCode,
