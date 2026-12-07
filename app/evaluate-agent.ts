@@ -299,6 +299,8 @@ if (!baseUrl || !model) {
                 result.participants = { "fictional-alice": "虚构甲" };
                 result.evidence = matched.slice(0, limit).map((row) => ({
                   ref: "M" + Number(row.day),
+                  senderId: "fictional-alice",
+                  sentAt: row.sentAt,
                   text: row.text,
                 }));
                 result.status = matched.length ? "succeeded" : "no-results";

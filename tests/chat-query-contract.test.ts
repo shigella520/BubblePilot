@@ -6,7 +6,10 @@ import {
   dayBounds,
   localDate,
 } from "../modules/memory/chat-query-types.js";
-import { memoryTools } from "../modules/memory/memory-service.js";
+import {
+  memoryTools,
+  memoryToolsSharedProtocol,
+} from "../modules/memory/memory-service.js";
 import { fitToolOutput } from "../modules/ai/agent-budget.js";
 
 describe("archive tool contracts", () => {
@@ -64,6 +67,28 @@ describe("archive tool contracts", () => {
         dailyTime: { from: "00:00", to: "24:00" },
       }).success,
     ).toBe(true);
+    for (const authorKind of ["participant", "bot", "unknown"] as const) {
+      expect(chatMessageQuerySchema.parse({ authorKind }).authorKind).toBe(
+        authorKind,
+      );
+      expect(
+        chatExtremaQuerySchema.parse({ pick: "last", authorKind }).authorKind,
+      ).toBe(authorKind);
+    }
+    expect(
+      chatMessageQuerySchema.safeParse({ authorKind: "human" }).success,
+    ).toBe(false);
+    expect(
+      chatExtremaQuerySchema.safeParse({ pick: "first", authorKind: "human" })
+        .success,
+    ).toBe(false);
+    // Shared rules live once in memoryToolsSharedProtocol rather than duplicated per tool.
+    expect(memoryToolsSharedProtocol.length).toBeGreaterThan(200);
+    const totalDescriptionChars = memoryTools.reduce(
+      (sum, tool) => sum + tool.description.length,
+      0,
+    );
+    expect(totalDescriptionChars).toBeLessThan(2800);
   });
   it("bounds local day enumeration and preserves exact local dates across DST", () => {
     expect(chatCountQuerySchema.safeParse({ groupBy: "day" }).success).toBe(

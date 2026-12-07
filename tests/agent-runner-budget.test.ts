@@ -59,17 +59,30 @@ function fixture(
   const requests: AiRouteRequest[] = [];
   const routing = {
     execute: async (r: AiRouteRequest) => {
-      requests.push(structuredClone(r));
+      const { runtimeTools: _runtimeTools, ...cloneable } = r;
+      void _runtimeTools;
+      requests.push(structuredClone(cloneable));
       return script(r, requests.length);
     },
   } as unknown as AiRoutingService;
-  const execute = vi.fn(() =>
-    Promise.resolve(
-      JSON.stringify({
-        status: "succeeded",
-        evidence: [{ ref: "M1", text: "虚构聊天内容" }],
-      }),
-    ),
+  const execute = vi.fn(
+    (
+      _name?: string,
+      _args?: string,
+      _context?: { maxOutputCharacters?: number },
+      _onDiagnostic?: (d: Record<string, unknown>) => void,
+    ) => {
+      void _name;
+      void _args;
+      void _context;
+      void _onDiagnostic;
+      return Promise.resolve(
+        JSON.stringify({
+          status: "succeeded",
+          evidence: [{ ref: "M1", text: "虚构聊天内容" }],
+        }),
+      );
+    },
   );
   const memory = {
     repository: { scopeForEvent: () => Promise.resolve({}) },
@@ -395,6 +408,154 @@ describe("AgentRunner shared quota integration", () => {
       code: "AI_AGENT_TURN_LIMIT_EXCEEDED",
       agentBudget: { modelTurns: 3, toolCalls: 1, outcome: "failed" },
     });
+  });
+  it("preserves delivery tool quota when repeated read-only retrieval hits its 80% sub-budget", async () => {
+    const deliveryExecute = vi.fn(() =>
+      Promise.resolve(
+        JSON.stringify({
+          status: "succeeded",
+          shareUrl: "https://share.example.test/daily",
+        }),
+      ),
+    );
+    const deliveryTool = {
+      definition: {
+        name: "parrotbox_publish",
+        description: "Publish daily report.",
+        parameters: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+      },
+      diagnostics: "plugin" as const,
+      execute: deliveryExecute,
+    };
+    const f = fixture((_, turn) => {
+      if (turn <= 6) return response([call(turn, "query_chat_messages", "{}")]);
+      if (turn === 7) return response([call(turn, "parrotbox_publish", "{}")]);
+      return response([], "日报已生成：https://share.example.test/daily");
+    });
+    const recorded: Array<{
+      toolCallId: string;
+      toolName: string;
+      responseDetails: Readonly<Record<string, unknown>> | null;
+    }> = [];
+    const repository = {
+      recordToolExecution: vi.fn((entry: (typeof recorded)[number]) => {
+        recorded.push(entry);
+        return Promise.resolve();
+      }),
+    };
+    const bigPage = JSON.stringify({
+      status: "succeeded",
+      evidence: [{ ref: "M1", text: "虚".repeat(14_900) }],
+    });
+    f.execute.mockImplementation(
+      (
+        _name?: string,
+        _args?: string,
+        ctx?: { maxOutputCharacters?: number },
+        onDiagnostic?: (d: Record<string, unknown>) => void,
+      ) => {
+        if ((ctx?.maxOutputCharacters ?? Infinity) < bigPage.length) {
+          onDiagnostic?.({
+            kind: "memory",
+            version: 1,
+            status: "succeeded",
+            reason: "tool-output",
+          });
+          return Promise.resolve(
+            JSON.stringify({
+              status: "succeeded",
+              evidence: [{ ref: "M1", text: "虚".repeat(10_000) }],
+              truncated: true,
+              reason: "tool-output",
+            }),
+          );
+        }
+        onDiagnostic?.({ kind: "memory", version: 1, status: "succeeded" });
+        return Promise.resolve(bigPage);
+      },
+    );
+    const result = await new AgentRunner(
+      f.routing,
+      undefined,
+      repository as never,
+      undefined,
+      {
+        ...defaultAgentSettings,
+        maxToolCalls: 10,
+        maxToolOutputCharacters: 90_000,
+      },
+      f.memory,
+    ).run({
+      ...request,
+      webSearch: "disabled",
+      runtimeTools: [deliveryTool],
+    });
+    expect(result).toMatchObject({
+      status: "succeeded",
+      text: "日报已生成：https://share.example.test/daily",
+      agentBudget: {
+        outcome: "completed",
+        finalizingDueToBudget: false,
+      },
+    });
+    // Turn 1..5 execute query_chat_messages (5th hits read-only sub-budget);
+    // Turn 6 is skipped with read-only-budget without consuming toolCalls or exhausting run;
+    // Turn 7 executes parrotbox_publish cleanly.
+    expect(f.execute).toHaveBeenCalledTimes(5);
+    expect(deliveryExecute).toHaveBeenCalledTimes(1);
+    expect(
+      recorded.find((entry) => entry.toolCallId === "5")?.responseDetails,
+    ).toMatchObject({
+      readOnlyBudgetReached: true,
+      reason: "read-only-budget",
+    });
+    const skippedMsg = f.requests[6]!.messages.find(
+      (m) => m.role === "tool" && m.toolCallId === "6",
+    );
+    expect(JSON.parse(skippedMsg!.content as string)).toMatchObject({
+      status: "unavailable",
+      errorCode: "AI_AGENT_READ_ONLY_LIMIT_REACHED",
+      reason: "read-only-budget",
+    });
+    const statusBeforeDelivery = JSON.parse(
+      (f.requests[6]!.messages.at(-1)!.content as string)
+        .replace("<agent_budget_status>", "")
+        .replace("</agent_budget_status>", ""),
+    ) as {
+      toolExecutionAvailable: boolean;
+      readOnlyRetrieval?: { exhausted: boolean };
+    };
+    expect(statusBeforeDelivery.toolExecutionAvailable).toBe(true);
+    expect(statusBeforeDelivery.readOnlyRetrieval?.exhausted).toBe(true);
+  });
+  it("propagates provider reasoningState across tool-loop turns in AgentRunner", async () => {
+    const state = {
+      sourceProviderId: "fictional",
+      apiKind: "chat-completions" as const,
+      reasoningContent: "Need to check archived chat first.",
+    };
+    const f = fixture((_, turn) =>
+      turn === 1
+        ? { ...response([call(1)]), reasoningState: state }
+        : response([], "最终回复"),
+    );
+    const result = await new AgentRunner(
+      f.routing,
+      undefined,
+      undefined,
+      undefined,
+      defaultAgentSettings,
+      f.memory,
+    ).run({ ...request, webSearch: "disabled" });
+    expect(result).toMatchObject({ status: "succeeded", text: "最终回复" });
+    const assistantMsg = f.requests[1]?.messages.find(
+      (m) => m.role === "assistant",
+    );
+    expect(assistantMsg?.reasoningState).toEqual(state);
   });
 });
 

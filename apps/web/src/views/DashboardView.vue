@@ -52,6 +52,7 @@ interface InboundEvent {
   ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
   automationOutcome: AutomationOutcome;
   source?: "webhook" | "reconcile";
+  executions?: Array<{ id: string; workflowName: string; status: string }>;
   archiveUpdate?: { status: string; reason: string | null; attempts: number };
   replyWake?: { status: string; decision: string | null } | null;
   receivedAt: string;
@@ -323,7 +324,19 @@ onMounted(load);
             </tr>
             <tr v-for="event in inboundEvents" :key="event.id">
               <td>
+                <RouterLink
+                  v-if="event.executions?.length"
+                  class="table-status table-status-link"
+                  :class="outcomeClass(event.automationOutcome)"
+                  :to="{
+                    path: '/executions',
+                    query: { executionId: event.executions[0]!.id },
+                  }"
+                  :title="`查看工作流执行详情：${event.executions[0]!.workflowName} (${event.executions[0]!.id})`"
+                  >{{ outcomeLabels[event.automationOutcome] }} ↗</RouterLink
+                >
                 <span
+                  v-else
                   class="table-status"
                   :class="outcomeClass(event.automationOutcome)"
                   >{{ outcomeLabels[event.automationOutcome] }}</span
@@ -334,6 +347,22 @@ onMounted(load);
                   title="BlueBubbles 漏推，由消息补录对账补入"
                   >补录</span
                 >
+                <div
+                  v-if="(event.executions?.length ?? 0) > 1"
+                  class="decision-execution-links"
+                >
+                  <RouterLink
+                    v-for="exec in event.executions"
+                    :key="exec.id"
+                    class="decision-execution-link"
+                    :to="{
+                      path: '/executions',
+                      query: { executionId: exec.id },
+                    }"
+                    :title="`查看执行详情 ${exec.id}`"
+                    >{{ exec.workflowName }} ↗</RouterLink
+                  >
+                </div>
                 <small class="muted"
                   ><br />{{
                     event.replyWake

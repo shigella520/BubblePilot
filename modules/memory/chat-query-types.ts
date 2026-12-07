@@ -53,6 +53,12 @@ const fields = {
     .enum(["all", "any"])
     .optional()
     .describe("Match all or any keywords; supply only with keywords."),
+  authorKind: z
+    .enum(["participant", "bot", "unknown"])
+    .optional()
+    .describe(
+      "Filter by author kind: participant (archive member), bot (attributed Bot workflow), or unknown (unidentified/unknown-self).",
+    ),
 };
 const validIdentity = (v: ChatFilters) => !(v.senderId && v.botWorkflowId);
 const validRange = (v: ChatFilters) =>
@@ -173,7 +179,6 @@ export const chatCountQuerySchema = z
         "Only with a time grouping: sender for any time group; hourOfDay only for weekday.",
       ),
     orderBy: z.enum(["group", "countDesc"]).optional(),
-    authorKind: z.enum(["participant", "bot", "unknown"]).optional(),
   })
   .strict()
   .refine(validIdentity, { message: identityRule })
@@ -265,6 +270,7 @@ export function appliedFilters(query: ChatArchiveQuery): ChatFilters {
     dailyTime,
     keywords,
     keywordMode,
+    authorKind,
   } = query;
   return {
     senderId,
@@ -274,7 +280,7 @@ export function appliedFilters(query: ChatArchiveQuery): ChatFilters {
     dailyTime,
     keywords,
     keywordMode,
-    authorKind: "authorKind" in query ? query.authorKind : undefined,
+    authorKind,
     ...(!("pick" in query)
       ? {
           hasAttachments: query.hasAttachments,

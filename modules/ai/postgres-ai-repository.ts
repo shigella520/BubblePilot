@@ -52,6 +52,7 @@ interface ProviderRow {
     | "high"
     | "xhigh"
     | "max";
+  reasoning_passthrough: "disabled" | "same-provider";
   session_affinity: "disabled" | "session-id-header";
   tool_schema_mode: "strict" | "compatible";
   capabilities: {
@@ -207,7 +208,7 @@ interface ToolExecutionRow {
 
 const providerSelect = `SELECT
   id, name, api_kind, base_url, model, secret_ref, encrypted_secret, parameters,
-  request_timeout_ms, reasoning_effort, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
+  request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
   created_at, updated_at
 FROM ai_providers`;
 
@@ -242,6 +243,7 @@ function providerRecord(
     parameters: row.parameters,
     requestTimeoutMs: row.request_timeout_ms,
     reasoningEffort: row.reasoning_effort,
+    reasoningPassthrough: row.reasoning_passthrough,
     sessionAffinity: row.session_affinity,
     toolSchemaMode: row.tool_schema_mode,
     enabled: row.enabled,
@@ -566,8 +568,8 @@ export class PostgresAiRepository implements AiRepository {
       await client.query(
         `INSERT INTO ai_providers (
            id, name, api_kind, base_url, model, secret_ref, encrypted_secret, parameters,
-           request_timeout_ms, reasoning_effort, session_affinity, enabled, sort_order, capabilities, tool_schema_mode
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14::jsonb, $15)`,
+           request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, enabled, sort_order, capabilities, tool_schema_mode
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::jsonb, $16)`,
         [
           id,
           configuration.name,
@@ -581,6 +583,7 @@ export class PostgresAiRepository implements AiRepository {
           JSON.stringify(configuration.parameters),
           configuration.requestTimeoutMs,
           configuration.reasoningEffort ?? "default",
+          configuration.reasoningPassthrough ?? "disabled",
           configuration.sessionAffinity ?? "disabled",
           configuration.enabled,
           order.rows[0]?.sort_order ?? 100,
@@ -630,10 +633,11 @@ export class PostgresAiRepository implements AiRepository {
            session_affinity = $13,
            reasoning_effort = $14,
            tool_schema_mode = $15,
+           reasoning_passthrough = $16,
            version = version + 1, updated_at = NOW()
          WHERE id = $1 AND version = $2 AND deleted_at IS NULL
         RETURNING id, name, api_kind, base_url, model, secret_ref, encrypted_secret, parameters,
-                   request_timeout_ms, reasoning_effort, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
+                   request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
                    created_at, updated_at`,
         [
           providerId,
@@ -659,6 +663,7 @@ export class PostgresAiRepository implements AiRepository {
           configuration.sessionAffinity ?? "disabled",
           configuration.reasoningEffort ?? "default",
           configuration.toolSchemaMode ?? "strict",
+          configuration.reasoningPassthrough ?? "disabled",
         ],
       );
       const row = result.rows[0];
@@ -684,7 +689,7 @@ export class PostgresAiRepository implements AiRepository {
        SET enabled = $3, version = version + 1, updated_at = NOW()
        WHERE id = $1 AND version = $2 AND deleted_at IS NULL
        RETURNING id, name, api_kind, base_url, model, secret_ref, encrypted_secret, parameters,
-                 request_timeout_ms, reasoning_effort, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
+                 request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
                  created_at, updated_at`,
       [providerId, expectedVersion, enabled],
     );
@@ -775,7 +780,7 @@ export class PostgresAiRepository implements AiRepository {
              version = version + 1
          WHERE id = $1
          RETURNING id, name, api_kind, base_url, model, secret_ref, encrypted_secret, parameters,
-                   request_timeout_ms, reasoning_effort, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
+                   request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, tool_schema_mode, enabled, sort_order, version, capabilities, capability_probe,
                    created_at, updated_at`,
         [providerId],
       );
@@ -849,7 +854,7 @@ export class PostgresAiRepository implements AiRepository {
       `UPDATE ai_providers SET capability_probe = $2::jsonb, updated_at = NOW()
        WHERE id = $1 AND deleted_at IS NULL
        RETURNING id, name, api_kind, base_url, model, secret_ref, encrypted_secret,
-                 parameters, request_timeout_ms, reasoning_effort, session_affinity, tool_schema_mode, enabled, sort_order, version,
+                 parameters, request_timeout_ms, reasoning_effort, reasoning_passthrough, session_affinity, tool_schema_mode, enabled, sort_order, version,
                  capabilities, capability_probe, created_at, updated_at`,
       [providerId, JSON.stringify(probe)],
     );

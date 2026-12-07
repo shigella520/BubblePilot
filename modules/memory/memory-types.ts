@@ -1,4 +1,9 @@
+import type {
+  ReplyPreview,
+  RevisionState,
+} from "../archive/message-revision.js";
 import type { AttachmentListing } from "../attachments/attachment-policy.js";
+import type { MessageAuthor } from "../identity/bot-identity.js";
 import { executionPolicy } from "../ai/execution-policy.js";
 import { z } from "zod";
 import {
@@ -90,15 +95,40 @@ export interface MemoryScope {
   generation: Generation;
 }
 /**
- * Model-facing source item. `text` holds the XML message projections (id,
- * sender_id, chat-local sent_at, author, body); identity names are emitted once
- * per tool result as `participants` rather than repeated per item.
+ * Compact structured message inside a model-facing `Evidence` item.
+ * Default participant `author` (matching `senderId`) and long provider message
+ * IDs are omitted to avoid JSON-embedded XML boilerplate and double escaping.
+ */
+export interface EvidenceMessage {
+  senderId: string;
+  sentAt: string;
+  author?: MessageAuthor;
+  text: string;
+  revisionNotice?: string;
+  revisionState?: RevisionState;
+  replyTo?: ReplyPreview;
+}
+/**
+ * Model-facing source item. Single-message evidence (`query_chat_messages` and
+ * single-message hits) emits flat message fields directly on the object;
+ * multi-message evidence (`read_chat_excerpt` and multi-message chunks) emits
+ * a structured `messages` array. Identity names are emitted once per tool
+ * result in `participants`.
  */
 export interface Evidence {
+  ref: string;
+  senderId?: string;
+  sentAt?: string;
+  author?: MessageAuthor;
+  text?: string;
+  revisionNotice?: string;
+  revisionState?: RevisionState;
+  replyTo?: ReplyPreview;
+  messages?: EvidenceMessage[];
+  truncated?: boolean;
+  fullLength?: number;
   attachments?: AttachmentListing[];
   images?: { image_ref: string; messageId: string; attachmentIndex: number }[];
-  ref: string;
-  text: string;
 }
 export interface MemoryCoverage {
   failed?: number;

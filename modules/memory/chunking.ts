@@ -5,12 +5,25 @@ import type {
 import type { MessageAttachment } from "../ingestion/message-envelope.js";
 import { authorLabel, type MessageAuthor } from "../identity/bot-identity.js";
 import { createHash } from "node:crypto";
+export interface MemoryMessageLinkPreview {
+  url?: string;
+  title?: string | null;
+  summary?: string | null;
+  siteName?: string | null;
+}
+export interface MemoryMessageParts {
+  body: string;
+  attachments: readonly MessageAttachment[];
+  linkPreviews: readonly MemoryMessageLinkPreview[];
+  imageSummaries: string | null;
+}
 export interface MemoryMessage {
   replyTo?: ReplyPreview;
   revisionState?: RevisionState;
   editedAt?: string | null;
   providerMessageId?: string;
   attachments?: readonly MessageAttachment[];
+  parts?: MemoryMessageParts;
   id: string;
   index: number;
   sentAt: string;

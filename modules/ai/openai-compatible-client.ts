@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { hashJson, sha256 } from "../../app/canonical-json.js";
 import type {
+  AiAssistantReasoningState,
   AiCallDiagnostics,
   AiCallFailure,
   AiCallResult,
@@ -56,15 +57,18 @@ const chatResponseSchema = z
                 .nullable()
                 .optional(),
               reasoning_content: z.string().nullable().optional(),
+              reasoning_details: z.array(z.unknown()).nullable().optional(),
               tool_calls: z
                 .array(
-                  z.object({
-                    id: z.string(),
-                    function: z.object({
-                      name: z.string(),
-                      arguments: z.string(),
-                    }),
-                  }),
+                  z
+                    .object({
+                      id: z.string(),
+                      function: z.object({
+                        name: z.string(),
+                        arguments: z.string(),
+                      }),
+                    })
+                    .passthrough(),
                 )
                 .optional(),
             })
@@ -153,6 +157,7 @@ interface ParsedResponse {
   contentCharacters: number | null;
   reasoningCharacters: number | null;
   toolCalls: readonly AiToolCall[];
+  reasoningState?: AiAssistantReasoningState;
 }
 
 interface PreviousPromptTrace {
@@ -420,6 +425,8 @@ function mergeAdjacentRoleMessages(
       message.toolCallId === undefined &&
       previous.toolCalls === undefined &&
       message.toolCalls === undefined &&
+      previous.reasoningState === undefined &&
+      message.reasoningState === undefined &&
       message.role !== "tool";
     if (!mergeable) {
       merged.push(message);
@@ -450,32 +457,49 @@ function mergeAdjacentRoleMessages(
   return merged;
 }
 
+function canReplayReasoning(
+  message: AiChatMessage,
+  provider: AiProviderRecord,
+): message is AiChatMessage & { reasoningState: AiAssistantReasoningState } {
+  return (
+    provider.reasoningPassthrough === "same-provider" &&
+    message.role === "assistant" &&
+    message.reasoningState !== undefined &&
+    message.reasoningState.sourceProviderId === provider.id &&
+    message.reasoningState.apiKind === provider.apiKind
+  );
+}
+
 function tracePayloadMessages(
   provider: AiProviderRecord,
   messages: readonly AiChatMessage[],
 ): readonly unknown[] {
-  return normalizeAssistantContent(messages).map((message) => ({
-    role: message.role,
-    ...(message.promptRegion === undefined
-      ? {}
-      : { promptRegion: message.promptRegion }),
-    ...(message.promptLinkPreviewHash === undefined
-      ? {}
-      : { promptLinkPreviewHash: message.promptLinkPreviewHash }),
-    content:
-      provider.apiKind === "responses"
-        ? responsesContent(message.content)
-        : chatContent(message.content),
-    ...(message.traceMessageId === undefined
-      ? {}
-      : { traceMessageId: message.traceMessageId }),
-    ...(message.toolCallId === undefined
-      ? {}
-      : { tool_call_id: message.toolCallId }),
-    ...(message.toolCalls === undefined
-      ? {}
-      : { tool_calls: message.toolCalls }),
-  }));
+  return normalizeAssistantContent(messages).map((message) => {
+    const replay = canReplayReasoning(message, provider);
+    return {
+      role: message.role,
+      ...(message.promptRegion === undefined
+        ? {}
+        : { promptRegion: message.promptRegion }),
+      ...(message.promptLinkPreviewHash === undefined
+        ? {}
+        : { promptLinkPreviewHash: message.promptLinkPreviewHash }),
+      content:
+        provider.apiKind === "responses"
+          ? responsesContent(message.content)
+          : chatContent(message.content),
+      ...(message.traceMessageId === undefined
+        ? {}
+        : { traceMessageId: message.traceMessageId }),
+      ...(message.toolCallId === undefined
+        ? {}
+        : { tool_call_id: message.toolCallId }),
+      ...(message.toolCalls === undefined
+        ? {}
+        : { tool_calls: message.toolCalls }),
+      ...(replay ? { reasoningState: message.reasoningState } : {}),
+    };
+  });
 }
 
 function responsesContent(content: string | readonly AiContentPart[]) {
@@ -494,32 +518,50 @@ function responsesContent(content: string | readonly AiContentPart[]) {
   );
 }
 
-function chatMessages(messages: readonly AiChatMessage[]) {
+function chatMessages(
+  messages: readonly AiChatMessage[],
+  provider: AiProviderRecord,
+) {
   return mergeAdjacentRoleMessages(normalizeAssistantContent(messages)).map(
-    (message) =>
-      message.role === "tool"
-        ? {
-            role: "tool",
-            content: textContent(message.content),
-            tool_call_id: message.toolCallId,
-          }
-        : {
-            role: message.role,
-            content: chatContent(message.content),
-            ...(message.toolCalls === undefined
-              ? {}
-              : {
-                  tool_calls: message.toolCalls.map((call) => ({
-                    id: call.id,
-                    type: "function",
-                    function: { name: call.name, arguments: call.arguments },
-                  })),
-                }),
-          },
+    (message) => {
+      if (message.role === "tool") {
+        return {
+          role: "tool",
+          content: textContent(message.content),
+          tool_call_id: message.toolCallId,
+        };
+      }
+      const replay = canReplayReasoning(message, provider);
+      return {
+        role: message.role,
+        content: chatContent(message.content),
+        ...(replay && message.reasoningState.reasoningContent !== undefined
+          ? { reasoning_content: message.reasoningState.reasoningContent }
+          : {}),
+        ...(replay && message.reasoningState.reasoningDetails !== undefined
+          ? { reasoning_details: message.reasoningState.reasoningDetails }
+          : {}),
+        ...(message.toolCalls === undefined
+          ? {}
+          : {
+              tool_calls: message.toolCalls.map((call) => ({
+                ...(replay && call.extraFields !== undefined
+                  ? call.extraFields
+                  : {}),
+                id: call.id,
+                type: "function",
+                function: { name: call.name, arguments: call.arguments },
+              })),
+            }),
+      };
+    },
   );
 }
 
-function responseInput(messages: readonly AiChatMessage[]) {
+function responseInput(
+  messages: readonly AiChatMessage[],
+  provider: AiProviderRecord,
+) {
   const items: unknown[] = [];
   for (const message of mergeAdjacentRoleMessages(
     normalizeAssistantContent(messages),
@@ -531,6 +573,12 @@ function responseInput(messages: readonly AiChatMessage[]) {
         output: textContent(message.content),
       });
       continue;
+    }
+    if (
+      canReplayReasoning(message, provider) &&
+      message.reasoningState.responseItems?.length
+    ) {
+      items.push(...message.reasoningState.responseItems);
     }
     if (
       textContent(message.content).length > 0 ||
@@ -643,7 +691,21 @@ function httpFailure(
   });
 }
 
-function chatResponse(body: unknown): ParsedResponse {
+function extractToolCallExtraFields(
+  call: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> | undefined {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(call)) {
+    if (["id", "type", "function", "index"].includes(key)) continue;
+    extra[key] = value;
+  }
+  return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+function chatResponse(
+  body: unknown,
+  provider: AiProviderRecord,
+): ParsedResponse {
   const parsed = chatResponseSchema.safeParse(body);
   const choice = parsed.success ? parsed.data.choices[0] : undefined;
   if (choice === undefined) {
@@ -663,6 +725,47 @@ function chatResponse(body: unknown): ParsedResponse {
       : Array.isArray(content)
         ? content.map((part) => part.text ?? "").join("")
         : "";
+  const passthrough = provider.reasoningPassthrough === "same-provider";
+  const toolCalls: AiToolCall[] = (choice.message.tool_calls ?? []).map(
+    (call) => {
+      const extraFields = passthrough
+        ? extractToolCallExtraFields(call)
+        : undefined;
+      return {
+        id: call.id,
+        name: call.function.name,
+        arguments: call.function.arguments,
+        ...(extraFields !== undefined ? { extraFields } : {}),
+      };
+    },
+  );
+  const reasoningContent =
+    passthrough &&
+    typeof choice.message.reasoning_content === "string" &&
+    choice.message.reasoning_content.length > 0
+      ? choice.message.reasoning_content
+      : undefined;
+  const reasoningDetails =
+    passthrough &&
+    Array.isArray(choice.message.reasoning_details) &&
+    choice.message.reasoning_details.length > 0
+      ? choice.message.reasoning_details
+      : undefined;
+  const hasToolExtras = toolCalls.some(
+    (call) => call.extraFields !== undefined,
+  );
+  const reasoningState: AiAssistantReasoningState | undefined =
+    passthrough &&
+    (reasoningContent !== undefined ||
+      reasoningDetails !== undefined ||
+      hasToolExtras)
+      ? {
+          sourceProviderId: provider.id,
+          apiKind: "chat-completions",
+          ...(reasoningContent !== undefined ? { reasoningContent } : {}),
+          ...(reasoningDetails !== undefined ? { reasoningDetails } : {}),
+        }
+      : undefined;
   return {
     supported: true,
     explicitEmptyFinal:
@@ -671,15 +774,15 @@ function chatResponse(body: unknown): ParsedResponse {
     finishReason: choice.finish_reason ?? null,
     contentCharacters: text.length,
     reasoningCharacters: choice.message.reasoning_content?.length ?? 0,
-    toolCalls: (choice.message.tool_calls ?? []).map((call) => ({
-      id: call.id,
-      name: call.function.name,
-      arguments: call.function.arguments,
-    })),
+    toolCalls,
+    ...(reasoningState !== undefined ? { reasoningState } : {}),
   };
 }
 
-function responsesResponse(body: unknown): ParsedResponse {
+function responsesResponse(
+  body: unknown,
+  provider: AiProviderRecord,
+): ParsedResponse {
   const parsed = responsesResponseSchema.safeParse(body);
   if (!parsed.success) {
     return {
@@ -698,6 +801,20 @@ function responsesResponse(body: unknown): ParsedResponse {
       .map((content) => content.text ?? "")
       .join("") ??
     "";
+  const passthrough = provider.reasoningPassthrough === "same-provider";
+  const responseItems = passthrough
+    ? ((parsed.data.output ?? []).filter(
+        (item) => item.type === "reasoning",
+      ) as Readonly<Record<string, unknown>>[])
+    : [];
+  const reasoningState: AiAssistantReasoningState | undefined =
+    responseItems.length > 0
+      ? {
+          sourceProviderId: provider.id,
+          apiKind: "responses",
+          responseItems,
+        }
+      : undefined;
   return {
     supported: true,
     explicitEmptyFinal:
@@ -726,6 +843,7 @@ function responsesResponse(body: unknown): ParsedResponse {
           ]
         : [],
     ),
+    ...(reasoningState !== undefined ? { reasoningState } : {}),
   };
 }
 
@@ -909,7 +1027,7 @@ export class OpenAiCompatibleClient implements AiClient {
       });
     }
     if (provider.apiKind === "chat-completions") {
-      payload.messages = chatMessages(request.messages);
+      payload.messages = chatMessages(request.messages, provider);
       payload.max_tokens = request.maxOutputTokens;
       if (tools !== undefined) {
         payload.tools = tools.map((tool) => ({
@@ -924,8 +1042,15 @@ export class OpenAiCompatibleClient implements AiClient {
         payload.tool_choice = request.toolChoice ?? "auto";
       }
     } else {
-      payload.input = responseInput(request.messages);
+      payload.input = responseInput(request.messages, provider);
       payload.max_output_tokens = request.maxOutputTokens;
+      if (
+        provider.reasoningPassthrough === "same-provider" &&
+        reasoningEffort !== "none" &&
+        payload.include === undefined
+      ) {
+        payload.include = ["reasoning.encrypted_content"];
+      }
       if (request.sessionId !== undefined) {
         // Responses prompt caches are commonly partitioned by this key. Keep
         // it identical to the affinity header so a multi-account gateway and
@@ -1037,8 +1162,8 @@ export class OpenAiCompatibleClient implements AiClient {
       const durationMs = elapsed(startedAt);
       const parsed =
         provider.apiKind === "chat-completions"
-          ? chatResponse(body)
-          : responsesResponse(body);
+          ? chatResponse(body, provider)
+          : responsesResponse(body, provider);
       const diagnostics = responseDiagnostics(
         initialDiagnostics,
         response,
@@ -1101,6 +1226,9 @@ export class OpenAiCompatibleClient implements AiClient {
         status: "succeeded",
         text: text.trim(),
         toolCalls: parsed.toolCalls,
+        ...(parsed.reasoningState !== undefined
+          ? { reasoningState: parsed.reasoningState }
+          : {}),
         durationMs,
         diagnostics,
       };

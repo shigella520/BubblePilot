@@ -1266,12 +1266,16 @@ export class MemoryRepository {
         if (preview) message.replyTo = preview;
         else delete message.replyTo;
       }
-      result.push({
+      const partialSlice =
+        row.start_offset > 0 || row.end_offset < message.text.length;
+      const item: MemoryMessage = {
         ...message,
         text: message.text.slice(row.start_offset, row.end_offset),
         excerptStart: row.start_offset,
         excerptEnd: row.end_offset,
-      });
+      };
+      if (partialSlice) delete item.parts;
+      result.push(item);
     }
     return result;
   }

@@ -4963,6 +4963,10 @@ components:
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           default: default
           description: Provider default reasoning effort. Default omits the protocol field; Responses uses reasoning.effort and Chat Completions uses reasoning_effort. Model support varies.
+        reasoningPassthrough:
+          enum: [disabled, same-provider]
+          default: disabled
+          description: Replays provider-emitted reasoning artifacts (Chat Completions reasoning_content/reasoning_details/tool_call extensions or Responses reasoning encrypted_content items) within the same Agent tool loop when calling the exact same provider. Default disabled.
         toolSchemaMode:
           enum: [strict, compatible]
           default: strict

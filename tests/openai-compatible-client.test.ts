@@ -1415,4 +1415,263 @@ describe("OpenAiCompatibleClient", () => {
     });
     expect(JSON.stringify(result)).not.toContain("server-secret");
   });
+
+  it("replays Chat Completions reasoning_content, reasoning_details, and tool_call extensions only to the same enabled provider", async () => {
+    const fetchImplementation = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "tool_calls",
+                message: {
+                  content: null,
+                  reasoning_content: "Step 1: check weather.",
+                  reasoning_details: [
+                    { type: "reasoning.encrypted", data: "sig-1" },
+                  ],
+                  tool_calls: [
+                    {
+                      id: "call-1",
+                      type: "function",
+                      extra_content: {
+                        google: { thought_signature: "tsig-1" },
+                      },
+                      function: {
+                        name: "web_search",
+                        arguments: '{"query":"shanghai"}',
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: "18C" } }] }),
+          { status: 200 },
+        ),
+      );
+    const client = new OpenAiCompatibleClient(
+      new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+      fetchImplementation,
+    );
+    const enabledProvider = {
+      ...provider,
+      apiKind: "chat-completions" as const,
+      reasoningPassthrough: "same-provider" as const,
+    };
+    const turn1 = await client.call(enabledProvider, request);
+    expect(turn1.status).toBe("succeeded");
+    if (turn1.status !== "succeeded") return;
+    expect(turn1.reasoningState).toEqual({
+      sourceProviderId: enabledProvider.id,
+      apiKind: "chat-completions",
+      reasoningContent: "Step 1: check weather.",
+      reasoningDetails: [{ type: "reasoning.encrypted", data: "sig-1" }],
+    });
+    expect(turn1.toolCalls?.[0]?.extraFields).toEqual({
+      extra_content: { google: { thought_signature: "tsig-1" } },
+    });
+
+    const turn2Messages = [
+      ...request.messages,
+      {
+        role: "assistant" as const,
+        content: turn1.text,
+        toolCalls: turn1.toolCalls ?? [],
+        ...(turn1.reasoningState
+          ? { reasoningState: turn1.reasoningState }
+          : {}),
+      },
+      { role: "tool" as const, toolCallId: "call-1", content: '{"tempC":18}' },
+    ];
+    const parseBody = <T>(index: number): T => {
+      const body = fetchImplementation.mock.calls[index]?.[1]?.body;
+      return JSON.parse(typeof body === "string" ? body : "null") as T;
+    };
+    // Same provider with passthrough enabled receives all reasoning artifacts verbatim.
+    await client.call(enabledProvider, { ...request, messages: turn2Messages });
+    const sameBody = parseBody<{ messages: Array<Record<string, unknown>> }>(1);
+    const assistantSame = sameBody.messages.find(
+      (m) => m.role === "assistant",
+    )!;
+    expect(assistantSame.reasoning_content).toBe("Step 1: check weather.");
+    expect(assistantSame.reasoning_details).toEqual([
+      { type: "reasoning.encrypted", data: "sig-1" },
+    ]);
+    expect(
+      (assistantSame.tool_calls as Array<Record<string, unknown>>)[0]
+        ?.extra_content,
+    ).toEqual({ google: { thought_signature: "tsig-1" } });
+
+    // Fallback to a different provider strips all reasoning artifacts even when enabled on B.
+    const backupProvider = {
+      ...enabledProvider,
+      id: "00000000-0000-4000-8000-000000000099",
+    };
+    await client.call(backupProvider, { ...request, messages: turn2Messages });
+    const fallbackBody = parseBody<{
+      messages: Array<Record<string, unknown>>;
+    }>(2);
+    const assistantFallback = fallbackBody.messages.find(
+      (m) => m.role === "assistant",
+    )!;
+    expect(assistantFallback.reasoning_content).toBeUndefined();
+    expect(assistantFallback.reasoning_details).toBeUndefined();
+    expect(
+      (assistantFallback.tool_calls as Array<Record<string, unknown>>)[0]
+        ?.extra_content,
+    ).toBeUndefined();
+  });
+
+  it("does not capture or send reasoning artifacts when reasoningPassthrough is disabled", async () => {
+    const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                content: null,
+                reasoning_content: "hidden thinking",
+                tool_calls: [
+                  {
+                    id: "call-1",
+                    type: "function",
+                    extra_content: { google: { thought_signature: "sig" } },
+                    function: {
+                      name: "web_search",
+                      arguments: '{"query":"x"}',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const client = new OpenAiCompatibleClient(
+      new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+      fetchImplementation,
+    );
+    const result = await client.call(
+      {
+        ...provider,
+        apiKind: "chat-completions",
+        reasoningPassthrough: "disabled",
+      },
+      request,
+    );
+    expect(result.status).toBe("succeeded");
+    if (result.status !== "succeeded") return;
+    expect(result.reasoningState).toBeUndefined();
+    expect(result.toolCalls?.[0]?.extraFields).toBeUndefined();
+    expect(result.diagnostics?.responseReasoningCharacters).toBe(15);
+  });
+
+  it("requests encrypted_content and replays verbatim Responses reasoning items only to the same provider", async () => {
+    const reasoningItem = {
+      type: "reasoning",
+      id: "rs_123",
+      summary: [],
+      encrypted_content: "enc_blob_abc",
+      metadata: { gateway: "passthrough" },
+    };
+    const fetchImplementation = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "completed",
+            output: [
+              reasoningItem,
+              {
+                type: "function_call",
+                call_id: "call-r1",
+                name: "web_search",
+                arguments: '{"query":"shanghai"}',
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ status: "completed", output_text: "18C" }),
+          { status: 200 },
+        ),
+      );
+    const client = new OpenAiCompatibleClient(
+      new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+      fetchImplementation,
+    );
+    const respProvider = {
+      ...provider,
+      apiKind: "responses" as const,
+      reasoningEffort: "high" as const,
+      reasoningPassthrough: "same-provider" as const,
+    };
+    const parseBody = <T>(index: number): T => {
+      const body = fetchImplementation.mock.calls[index]?.[1]?.body;
+      return JSON.parse(typeof body === "string" ? body : "null") as T;
+    };
+    const turn1 = await client.call(respProvider, request);
+    const turn1Body = parseBody<{ include?: string[] }>(0);
+    expect(turn1Body.include).toEqual(["reasoning.encrypted_content"]);
+    expect(turn1.status).toBe("succeeded");
+    if (turn1.status !== "succeeded") return;
+    expect(turn1.reasoningState).toEqual({
+      sourceProviderId: respProvider.id,
+      apiKind: "responses",
+      responseItems: [reasoningItem],
+    });
+
+    const turn2Messages = [
+      ...request.messages,
+      {
+        role: "assistant" as const,
+        content: turn1.text,
+        toolCalls: turn1.toolCalls ?? [],
+        ...(turn1.reasoningState
+          ? { reasoningState: turn1.reasoningState }
+          : {}),
+      },
+      { role: "tool" as const, toolCallId: "call-r1", content: '{"tempC":18}' },
+    ];
+    await client.call(respProvider, { ...request, messages: turn2Messages });
+    const turn2Body = parseBody<{ input: Array<Record<string, unknown>> }>(1);
+    const reasoningIdx = turn2Body.input.findIndex(
+      (i) => i.type === "reasoning",
+    );
+    const callIdx = turn2Body.input.findIndex(
+      (i) => i.type === "function_call",
+    );
+    expect(reasoningIdx).toBeGreaterThan(-1);
+    expect(callIdx).toBe(reasoningIdx + 1);
+    expect(turn2Body.input[reasoningIdx]).toEqual(reasoningItem);
+
+    // Fallback to another Responses provider drops the original encrypted reasoning item.
+    await client.call(
+      { ...respProvider, id: "00000000-0000-4000-8000-000000000088" },
+      { ...request, messages: turn2Messages },
+    );
+    const fallbackBody = parseBody<{ input: Array<Record<string, unknown>> }>(
+      2,
+    );
+    expect(fallbackBody.input.some((i) => i.type === "reasoning")).toBe(false);
+
+    // reasoningEffort="none" omits include even when passthrough is enabled.
+    await client.call({ ...respProvider, reasoningEffort: "none" }, request);
+    const noneBody = parseBody<{ include?: string[] }>(3);
+    expect(noneBody.include).toBeUndefined();
+  });
 });
