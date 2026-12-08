@@ -385,7 +385,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(disabledNormalized.envelope, false);
 
       const monitoring = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const disabled = monitoring.find((candidate) =>
@@ -401,7 +401,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       ).resolves.toEqual({ status: "deleted" });
 
       const afterDelete = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       expect(
@@ -453,7 +453,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(first.envelope, false);
 
       const monitoring = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const chat = monitoring.find(
@@ -468,7 +468,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       ).resolves.toEqual({ status: "deleted" });
 
       const afterDelete = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       expect(
@@ -487,7 +487,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(second.envelope, false);
 
       const restored = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const restoredChat = restored.find(
@@ -529,7 +529,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(second.envelope, false);
 
       const all = await repository.listChatMonitoring({
-        limit: 500,
+        limit: 1000,
         cursor: null,
       });
       const enabledIndex = all.findIndex(
@@ -543,7 +543,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
 
       const enabledChat = all[enabledIndex]!;
       const afterEnabled = await repository.listChatMonitoring({
-        limit: 500,
+        limit: 1000,
         cursor: {
           enabled: enabledChat.enabled,
           timestamp: new Date(enabledChat.updatedAt),
