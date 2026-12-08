@@ -149,7 +149,12 @@ import type { MessageEnvelope } from "../modules/ingestion/message-envelope.js";
 import type { AppConfig } from "./config.js";
 import { sha256 } from "./canonical-json.js";
 import { ApplicationError } from "./errors.js";
-import { decodeCursor, encodeCursor } from "./pagination.js";
+import {
+  decodeChatMonitoringCursor,
+  decodeCursor,
+  encodeChatMonitoringCursor,
+  encodeCursor,
+} from "./pagination.js";
 import { readBearerToken, secretsEqual } from "./security.js";
 
 const pageQuerySchema = z.object({
@@ -2163,12 +2168,23 @@ export function buildApplication(
       const query = pageQuerySchema.parse(request.query);
       const chats = await repository.listChatMonitoring({
         limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+        cursor: decodeChatMonitoringCursor(query.cursor),
       });
-      return cursorPage(chats, query.limit, (chat) => ({
-        timestamp: chat.updatedAt,
-        id: chat.id,
-      }));
+      const data = chats.slice(0, query.limit);
+      const last = data.at(-1);
+      return {
+        data,
+        page: {
+          nextCursor:
+            chats.length > query.limit && last !== undefined
+              ? encodeChatMonitoringCursor({
+                  enabled: last.enabled,
+                  timestamp: last.updatedAt,
+                  id: last.id,
+                })
+              : null,
+        },
+      };
     },
   );
 

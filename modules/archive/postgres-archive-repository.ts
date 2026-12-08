@@ -16,6 +16,7 @@ import type {
   AutomationOutcome,
   ChatDeletionMutation,
   ChatMonitoringMutation,
+  ChatMonitoringPageOptions,
   ChatParticipantIdentity,
   ChatParticipantIdentityMutation,
   ChatParticipantIdentitySet,
@@ -642,7 +643,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   }
 
   async listChatMonitoring(
-    options: PageOptions,
+    options: ChatMonitoringPageOptions,
   ): Promise<readonly ChatSummary[]> {
     const result = await this.pool.query<ChatRow>(
       `SELECT
@@ -652,12 +653,13 @@ export class PostgresArchiveRepository implements ArchiveRepository {
        FROM chats c
        WHERE c.deleted_at IS NULL
          AND (
-           $1::timestamptz IS NULL
-           OR (c.updated_at, c.id) < ($1::timestamptz, $2::uuid)
+           $1::boolean IS NULL
+           OR (c.enabled, c.updated_at, c.id) < ($1::boolean, $2::timestamptz, $3::uuid)
          )
-       ORDER BY c.updated_at DESC, c.id DESC
-       LIMIT $3`,
+       ORDER BY c.enabled DESC, c.updated_at DESC, c.id DESC
+       LIMIT $4`,
       [
+        options.cursor?.enabled ?? null,
         options.cursor?.timestamp.toISOString() ?? null,
         options.cursor?.id ?? null,
         options.limit,

@@ -135,6 +135,15 @@ export interface PageOptions {
   } | null;
 }
 
+export interface ChatMonitoringPageOptions {
+  limit: number;
+  cursor: {
+    enabled: boolean;
+    timestamp: Date;
+    id: string;
+  } | null;
+}
+
 export interface ContextMessage {
   revisionState?: RevisionState;
   editedAt?: string | null;
@@ -208,7 +217,9 @@ export interface ArchiveRepository {
     since: Date,
   ): Promise<{ reconciled: number; late: number }>;
   listChats(options: PageOptions): Promise<readonly ChatSummary[]>;
-  listChatMonitoring(options: PageOptions): Promise<readonly ChatSummary[]>;
+  listChatMonitoring(
+    options: ChatMonitoringPageOptions,
+  ): Promise<readonly ChatSummary[]>;
   getChatMonitoringState(providerChatId: string): Promise<boolean | null>;
   setChatMonitoring(input: {
     chatId: string;
