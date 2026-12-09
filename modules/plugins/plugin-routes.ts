@@ -11,13 +11,50 @@ import {
 } from "./plugin-types.js";
 
 const connections = z.record(z.string(), connectionSchema);
+const pluginIdParamsSchema = z.object({ id: z.string().uuid() });
+const pluginInspectBodySchema = z.object({ directory: z.string() });
+const pluginConnectionTestBodySchema = z.object({
+  connections,
+  pluginId: z.string().uuid().optional(),
+});
+const pluginInstallBodySchema = z.object({
+  directory: z.string(),
+  connections,
+  approved: z.array(z.string()),
+  expectedVersion: z.number().int().positive().optional(),
+});
+const pluginContentQuerySchema = z.object({ file: z.string() });
+const pluginUpdateBodySchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    enabled: z.boolean().optional(),
+    revision: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  })
+  .strict();
+const pluginConfigureBodySchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    connections,
+    approved: z.array(z.string()),
+    disabledSkills: z.array(z.string()),
+    disabledTools: z.array(z.string()),
+    autoSyncTools: z.boolean().optional(),
+    // `server/tool` -> "chat" (wait for earlier requests) or "none".
+    toolOrdering: z.record(z.string(), z.enum(["chat", "none"])).optional(),
+  })
+  .strict();
+const pluginUninstallBodySchema = z.object({
+  expectedVersion: z.number().int().positive(),
+});
 
 export function registerPluginRoutes(
   kit: HttpRouteKit,
   service: PluginService,
 ) {
-  const id = (r: FastifyRequest) =>
-    z.object({ id: z.string().uuid() }).parse(r.params).id;
+  const id = (r: FastifyRequest) => pluginIdParamsSchema.parse(r.params).id;
 
   kit.route({
     method: "get",
@@ -35,6 +72,7 @@ export function registerPluginRoutes(
     url: "/api/v1/settings/plugins",
     access: "sensitive",
     audit: { action: "plugin.settings.update", targetType: "plugin-settings" },
+    schema: { body: pluginRuntimeSettingsSchema },
     handler: async (r) => ({
       data: await service.updateRuntimeSettings(
         pluginRuntimeSettingsSchema.parse(r.body),
@@ -73,6 +111,7 @@ export function registerPluginRoutes(
     method: "get",
     url: "/api/v1/plugins/imports/:id",
     access: "admin",
+    schema: { params: pluginIdParamsSchema },
     handler: async (r) => ({
       data: await service.importView(id(r)),
     }),
@@ -81,8 +120,9 @@ export function registerPluginRoutes(
     method: "post",
     url: "/api/v1/plugins/imports/:id/inspect",
     access: "admin",
+    schema: { params: pluginIdParamsSchema, body: pluginInspectBodySchema },
     handler: async (r) => {
-      const { directory } = z.object({ directory: z.string() }).parse(r.body);
+      const { directory } = pluginInspectBodySchema.parse(r.body);
       const pkg = await service.inspect(id(r), directory);
       return {
         data: {
@@ -98,10 +138,9 @@ export function registerPluginRoutes(
     url: "/api/v1/plugins/connections/test",
     access: "sensitive",
     audit: { action: "plugin.connection.test", targetType: "plugin" },
+    schema: { body: pluginConnectionTestBodySchema },
     handler: async (r) => {
-      const b = z
-        .object({ connections, pluginId: z.string().uuid().optional() })
-        .parse(r.body);
+      const b = pluginConnectionTestBodySchema.parse(r.body);
       if (b.pluginId) {
         const p = await service.get(b.pluginId);
         for (const [name, c] of Object.entries(b.connections)) {
@@ -123,15 +162,9 @@ export function registerPluginRoutes(
     url: "/api/v1/plugins/imports/:id/install",
     access: "sensitive",
     audit: { action: "plugin.install", targetType: "plugin" },
+    schema: { params: pluginIdParamsSchema, body: pluginInstallBodySchema },
     handler: async (r) => {
-      const b = z
-        .object({
-          directory: z.string(),
-          connections,
-          approved: z.array(z.string()),
-          expectedVersion: z.number().int().positive().optional(),
-        })
-        .parse(r.body);
+      const b = pluginInstallBodySchema.parse(r.body);
       return {
         data: await service.install(
           id(r),
@@ -159,6 +192,7 @@ export function registerPluginRoutes(
     method: "get",
     url: "/api/v1/plugins/:id",
     access: "admin",
+    schema: { params: pluginIdParamsSchema },
     handler: async (r) => ({
       data: await service.detail(id(r)),
     }),
@@ -167,8 +201,12 @@ export function registerPluginRoutes(
     method: "get",
     url: "/api/v1/plugins/:id/content",
     access: "admin",
+    schema: {
+      params: pluginIdParamsSchema,
+      querystring: pluginContentQuerySchema,
+    },
     handler: async (r) => {
-      const q = z.object({ file: z.string() }).parse(r.query);
+      const q = pluginContentQuerySchema.parse(r.query);
       const p = await service.get(id(r));
       if (
         !p.package.skills.some(
@@ -184,18 +222,9 @@ export function registerPluginRoutes(
     url: "/api/v1/plugins/:id",
     access: "sensitive",
     audit: { action: "plugin.update", targetType: "plugin" },
+    schema: { params: pluginIdParamsSchema, body: pluginUpdateBodySchema },
     handler: async (r) => {
-      const b = z
-        .object({
-          expectedVersion: z.number().int().positive(),
-          enabled: z.boolean().optional(),
-          revision: z
-            .string()
-            .regex(/^[a-f0-9]{64}$/)
-            .optional(),
-        })
-        .strict()
-        .parse(r.body);
+      const b = pluginUpdateBodySchema.parse(r.body);
       return {
         data: await service.mutate(id(r), b.expectedVersion, {
           ...(b.enabled !== undefined ? { enabled: b.enabled } : {}),
@@ -209,22 +238,9 @@ export function registerPluginRoutes(
     url: "/api/v1/plugins/:id/config",
     access: "sensitive",
     audit: { action: "plugin.configure", targetType: "plugin" },
+    schema: { params: pluginIdParamsSchema, body: pluginConfigureBodySchema },
     handler: async (r) => {
-      const b = z
-        .object({
-          expectedVersion: z.number().int().positive(),
-          connections,
-          approved: z.array(z.string()),
-          disabledSkills: z.array(z.string()),
-          disabledTools: z.array(z.string()),
-          autoSyncTools: z.boolean().optional(),
-          // `server/tool` -> "chat" (wait for earlier requests) or "none".
-          toolOrdering: z
-            .record(z.string(), z.enum(["chat", "none"]))
-            .optional(),
-        })
-        .strict()
-        .parse(r.body);
+      const b = pluginConfigureBodySchema.parse(r.body);
       return {
         data: await service.configure(
           id(r),
@@ -244,11 +260,11 @@ export function registerPluginRoutes(
     url: "/api/v1/plugins/:id",
     access: "sensitive",
     audit: { action: "plugin.uninstall", targetType: "plugin" },
+    schema: { params: pluginIdParamsSchema, body: pluginUninstallBodySchema },
     handler: async (r) => {
       await service.remove(
         id(r),
-        z.object({ expectedVersion: z.number().int().positive() }).parse(r.body)
-          .expectedVersion,
+        pluginUninstallBodySchema.parse(r.body).expectedVersion,
       );
       return { data: { deleted: true } };
     },

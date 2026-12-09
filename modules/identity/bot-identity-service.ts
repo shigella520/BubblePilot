@@ -1,10 +1,13 @@
 import { chatDisplayNameSql } from "../archive/index.js";
 import type { BotIdentity } from "./bot-identity.js";
 import { randomUUID } from "node:crypto";
-import type { Pool, PoolClient } from "pg";
+import { sql, type Kysely } from "kysely";
+import type { Pool } from "pg";
 import { z } from "zod";
+import { createKysely, type Database } from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 import { ApplicationError } from "../shared/errors.js";
+
 export const botIdentityUpdateSchema = z
   .object({
     nickname: z
@@ -16,26 +19,32 @@ export const botIdentityUpdateSchema = z
     expectedVersion: z.number().int().min(0),
   })
   .strict();
+
 export class BotIdentityService {
   readonly pool: Pool;
+  private readonly db: Kysely<Database>;
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<unknown> | null = null;
+
   constructor(databaseUrl: string, queryTimeoutMs?: number) {
     this.pool = createPostgresPool(databaseUrl, 3, queryTimeoutMs);
+    this.db = createKysely(this.pool);
   }
+
   async view(workflowId: string) {
-    const row = (
-      await this.pool.query<{
-        workflowId: string;
-        nickname: string | null;
-        version: number;
-        updatedAt: Date | null;
-        firstNickname: string | null;
-      }>(
-        `SELECT w.id AS "workflowId",i.nickname,coalesce(i.version,0) AS version,i.updated_at AS "updatedAt",i.first_nickname AS "firstNickname" FROM workflows w LEFT JOIN workflow_bot_identities i ON i.workflow_id=w.id WHERE w.id=$1 AND w.deleted_at IS NULL`,
-        [workflowId],
-      )
-    ).rows[0];
+    const row = await this.db
+      .selectFrom("workflows as w")
+      .leftJoin("workflow_bot_identities as i", "i.workflow_id", "w.id")
+      .select([
+        "w.id as workflowId",
+        "i.nickname",
+        sql<number>`coalesce(i.version, 0)`.as("version"),
+        "i.updated_at as updatedAt",
+        "i.first_nickname as firstNickname",
+      ])
+      .where("w.id", "=", workflowId)
+      .where("w.deleted_at", "is", null)
+      .executeTakeFirst();
     if (!row)
       throw new ApplicationError(
         "WORKFLOW_NOT_FOUND",
@@ -44,86 +53,93 @@ export class BotIdentityService {
       );
     return row;
   }
+
   async update(
     workflowId: string,
     input: z.infer<typeof botIdentityUpdateSchema>,
   ) {
-    const db = await this.pool.connect();
-    try {
-      await db.query("BEGIN");
-      const workflow = await db.query(
-        "SELECT id FROM workflows WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-        [workflowId],
-      );
-      if (!workflow.rowCount)
+    await this.db.transaction().execute(async (trx) => {
+      const workflow = await trx
+        .selectFrom("workflows")
+        .select("id")
+        .where("id", "=", workflowId)
+        .where("deleted_at", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!workflow)
         throw new ApplicationError(
           "WORKFLOW_NOT_FOUND",
           "Workflow unavailable.",
           404,
         );
-      const old = (
-        await db.query<{ version: number }>(
-          "SELECT version FROM workflow_bot_identities WHERE workflow_id=$1",
-          [workflowId],
-        )
-      ).rows[0];
+      const old = await trx
+        .selectFrom("workflow_bot_identities")
+        .select("version")
+        .where("workflow_id", "=", workflowId)
+        .executeTakeFirst();
       if ((old?.version ?? 0) !== input.expectedVersion)
         throw new ApplicationError(
           "BOT_IDENTITY_CONFLICT",
           "Role changed; refresh before saving.",
           409,
         );
-      await db.query(
-        `INSERT INTO workflow_bot_identities(workflow_id,nickname,first_nickname) VALUES($1,$2,$2) ON CONFLICT(workflow_id) DO UPDATE SET nickname=$2,version=workflow_bot_identities.version+1,updated_at=now()`,
-        [workflowId, input.nickname],
-      );
-      if (!old) await this.queue(db, workflowId);
-      await db.query("COMMIT");
-      return this.view(workflowId);
-    } catch (e) {
-      await db.query("ROLLBACK");
-      throw e;
-    } finally {
-      db.release();
-    }
+      await trx
+        .insertInto("workflow_bot_identities")
+        .values({
+          workflow_id: workflowId,
+          nickname: input.nickname,
+          first_nickname: input.nickname,
+        })
+        .onConflict((oc) =>
+          oc.column("workflow_id").doUpdateSet({
+            nickname: input.nickname,
+            version: sql`workflow_bot_identities.version + 1`,
+            updated_at: sql`now()`,
+          }),
+        )
+        .execute();
+      if (!old) await this.queue(trx, workflowId);
+    });
+    return this.view(workflowId);
   }
-  private async queue(db: Pool | PoolClient, workflowId: string | null) {
-    const row = (
-      await db.query<{ id: string }>(
-        `INSERT INTO bot_attribution_jobs(workflow_id,through_index) SELECT $1,coalesce(max(message_index),0) FROM messages RETURNING id`,
-        [workflowId],
-      )
-    ).rows[0];
-    return row;
+
+  private async queue(db: Kysely<Database>, workflowId: string | null) {
+    const result = await sql<{
+      id: string;
+    }>`INSERT INTO bot_attribution_jobs(workflow_id,through_index) SELECT ${workflowId},coalesce(max(message_index),0) FROM messages RETURNING id`.execute(
+      db,
+    );
+    return result.rows[0];
   }
+
   async startBackfill(workflowId?: string) {
     if (workflowId) await this.view(workflowId);
-    return this.queue(this.pool, workflowId ?? null);
+    return this.queue(this.db, workflowId ?? null);
   }
+
   async preview() {
-    return (
-      await this.pool.query<{
-        total: number;
-        matchable: number;
-        unknown: number;
-        conflicts: number;
-        linked: number;
-      }>(
-        `WITH candidates AS (SELECT m.id,count(d.id) n FROM messages m JOIN chats c ON c.id=m.chat_id LEFT JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id WHERE m.is_from_me GROUP BY m.id) SELECT count(*)::int total,count(*) FILTER(WHERE n=1)::int matchable,count(*) FILTER(WHERE n=0)::int unknown,count(*) FILTER(WHERE n>1)::int conflicts,(SELECT count(*)::int FROM message_bot_attributions) linked FROM candidates`,
-      )
-    ).rows[0];
+    const result = await sql<{
+      total: number;
+      matchable: number;
+      unknown: number;
+      conflicts: number;
+      linked: number;
+    }>`WITH candidates AS (SELECT m.id,count(d.id) n FROM messages m JOIN chats c ON c.id=m.chat_id LEFT JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id WHERE m.is_from_me GROUP BY m.id) SELECT count(*)::int total,count(*) FILTER(WHERE n=1)::int matchable,count(*) FILTER(WHERE n=0)::int unknown,count(*) FILTER(WHERE n>1)::int conflicts,(SELECT count(*)::int FROM message_bot_attributions) linked FROM candidates`.execute(
+      this.db,
+    );
+    return result.rows[0];
   }
+
   async workflowCoverage() {
-    return (
-      await this.pool.query<{
-        workflowId: string;
-        name: string;
-        nickname: string | null;
-        total: number;
-        bound: number;
-        unbound: number;
-        nicknamePending: number;
-      }>(`WITH candidates AS (
+    const result = await sql<{
+      workflowId: string;
+      name: string;
+      nickname: string | null;
+      total: number;
+      bound: number;
+      unbound: number;
+      nicknamePending: number;
+    }>`WITH candidates AS (
       SELECT m.id, min(d.id::text)::uuid delivery_id FROM messages m JOIN chats c ON c.id=m.chat_id
       JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id
       WHERE m.is_from_me GROUP BY m.id HAVING count(d.id)=1
@@ -138,40 +154,109 @@ export class BotIdentityService {
     ) SELECT w.id AS "workflowId",w.name,i.nickname,coalesce(c.total,0)::int total,coalesce(c.bound,0)::int bound,
       (coalesce(c.total,0)-coalesce(c.bound,0))::int unbound,coalesce(c.nickname_pending,0)::int AS "nicknamePending"
       FROM workflows w LEFT JOIN counts c ON c.workflow_id=w.id LEFT JOIN workflow_bot_identities i ON i.workflow_id=w.id
-      WHERE w.deleted_at IS NULL OR c.total>0 ORDER BY w.name,w.id`)
-    ).rows;
+      WHERE w.deleted_at IS NULL OR c.total>0 ORDER BY w.name,w.id`.execute(
+      this.db,
+    );
+    return result.rows;
   }
+
   async status(workflowId?: string) {
     if (workflowId) await this.view(workflowId);
     const relatedChats = workflowId
       ? (
-          await this.pool.query<{ id: string }>(
-            `SELECT DISTINCT c.id FROM chats c JOIN outbound_deliveries d ON d.provider=c.provider AND d.provider_chat_id=c.provider_chat_id JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id WHERE v.workflow_id=$1 AND c.deleted_at IS NULL`,
-            [workflowId],
-          )
-        ).rows.map((c) => c.id)
+          await this.db
+            .selectFrom("chats as c")
+            .innerJoin("outbound_deliveries as d", (join) =>
+              join
+                .onRef("d.provider", "=", "c.provider")
+                .onRef("d.provider_chat_id", "=", "c.provider_chat_id"),
+            )
+            .innerJoin("workflow_executions as e", "e.id", "d.execution_id")
+            .innerJoin(
+              "workflow_versions as v",
+              "v.id",
+              "e.workflow_version_id",
+            )
+            .select("c.id")
+            .distinct()
+            .where("v.workflow_id", "=", workflowId)
+            .where("c.deleted_at", "is", null)
+            .execute()
+        ).map((c) => c.id)
       : null;
+
+    let jobsQuery = this.db
+      .selectFrom("bot_attribution_jobs")
+      .select([
+        "id",
+        "workflow_id",
+        "status",
+        "processed",
+        "linked",
+        "unknown_count",
+        "conflict_count",
+        "error_code",
+        "created_at",
+        "updated_at",
+      ]);
+    if (workflowId) {
+      jobsQuery = jobsQuery.where("workflow_id", "=", workflowId);
+    }
+    const jobs = (await jobsQuery
+      .orderBy("created_at", "desc")
+      .limit(50)
+      .execute()) as Record<string, unknown>[];
+
+    const displayNameExpr = sql.raw(chatDisplayNameSql("c"));
+    const memoryJobs =
+      relatedChats && relatedChats.length === 0
+        ? []
+        : ((await this.db
+            .selectFrom("memory_jobs as j")
+            .innerJoin("chats as c", "c.id", "j.chat_id")
+            .select([
+              "j.id",
+              "j.chat_id",
+              sql<string>`${displayNameExpr}`.as("display_name"),
+              "j.status",
+              "j.cursor_index",
+              "j.through_index",
+              "j.error_code",
+            ])
+            .where("j.reason", "=", "rebuild")
+            .$if(relatedChats !== null, (qb) =>
+              qb.where("j.chat_id", "in", relatedChats!),
+            )
+            .orderBy("j.created_at", "desc")
+            .limit(30)
+            .execute()) as Record<string, unknown>[]);
+
+    const chats =
+      relatedChats && relatedChats.length === 0
+        ? []
+        : ((await this.db
+            .selectFrom("chats as c")
+            .select([
+              "c.id",
+              sql<string>`${displayNameExpr}`.as("display_name"),
+              "c.bot_identity_revision",
+              "c.bot_memory_rebuild_required",
+            ])
+            .where("c.deleted_at", "is", null)
+            .$if(relatedChats !== null, (qb) =>
+              qb.where("c.id", "in", relatedChats!),
+            )
+            .$if(relatedChats === null, (qb) =>
+              qb.where("c.bot_memory_rebuild_required", "=", true),
+            )
+            .execute()) as Record<string, unknown>[]);
+
     const result = {
       preview: await this.preview(),
       workflows: await this.workflowCoverage(),
-      jobs: (
-        await this.pool.query<Record<string, unknown>>(
-          `SELECT id,workflow_id,status,processed,linked,unknown_count,conflict_count,error_code,created_at,updated_at FROM bot_attribution_jobs WHERE ($1::uuid IS NULL OR workflow_id=$1) ORDER BY created_at DESC LIMIT 50`,
-          [workflowId ?? null],
-        )
-      ).rows,
-      memoryJobs: (
-        await this.pool.query<Record<string, unknown>>(
-          `SELECT j.id,j.chat_id,${chatDisplayNameSql("c")} AS display_name,j.status,j.cursor_index,j.through_index,j.error_code FROM memory_jobs j JOIN chats c ON c.id=j.chat_id WHERE j.reason='rebuild' AND ($1::uuid[] IS NULL OR j.chat_id=ANY($1)) ORDER BY j.created_at DESC LIMIT 30`,
-          [relatedChats],
-        )
-      ).rows,
-      chats: (
-        await this.pool.query<Record<string, unknown>>(
-          `SELECT id,${chatDisplayNameSql("c")} AS display_name,bot_identity_revision,bot_memory_rebuild_required FROM chats c WHERE deleted_at IS NULL AND (($1::uuid[] IS NOT NULL AND id=ANY($1)) OR ($1::uuid[] IS NULL AND (bot_memory_rebuild_required)))`,
-          [relatedChats],
-        )
-      ).rows,
+      jobs,
+      memoryJobs,
+      chats,
     };
     if (!relatedChats) return result;
     return {
@@ -183,16 +268,42 @@ export class BotIdentityService {
       ),
     };
   }
+
   async retry(id: string) {
-    return (
-      (
-        await this.pool.query<{ id: string }>(
-          `UPDATE bot_attribution_jobs SET status='queued',error_code=NULL,lease_owner=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND status='failed' AND (message_id IS NULL OR NOT EXISTS(SELECT 1 FROM bot_attribution_jobs q WHERE q.message_id=bot_attribution_jobs.message_id AND q.status='queued')) RETURNING id`,
-          [id],
-        )
-      ).rows[0] ?? null
-    );
+    const row = await this.db
+      .updateTable("bot_attribution_jobs")
+      .set({
+        status: "queued",
+        error_code: null,
+        lease_owner: null,
+        lease_until: null,
+        updated_at: sql`now()`,
+      })
+      .where("id", "=", id)
+      .where("status", "=", "failed")
+      .where((eb) =>
+        eb.or([
+          eb("message_id", "is", null),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("bot_attribution_jobs as q")
+                .select(sql`1`.as("one"))
+                .whereRef(
+                  "q.message_id",
+                  "=",
+                  "bot_attribution_jobs.message_id",
+                )
+                .where("q.status", "=", "queued"),
+            ),
+          ),
+        ]),
+      )
+      .returning("id")
+      .executeTakeFirst();
+    return row ?? null;
   }
+
   start(afterWork?: () => Promise<void>) {
     if (this.timer) return;
     const tick = () => {
@@ -208,77 +319,86 @@ export class BotIdentityService {
     this.timer.unref();
     tick();
   }
+
   async close() {
     if (this.timer) clearInterval(this.timer);
     await this.running;
-    await this.pool.end();
+    await this.db.destroy();
   }
+
   async rebuild(chatId: string, _target: "memory" = "memory") {
     void _target;
-    const db = await this.pool.connect();
-    try {
-      await db.query("BEGIN");
-      const c = (
-        await db.query<{
-          bot_identity_revision: number;
-        }>(
-          "SELECT * FROM chats WHERE id=$1 AND enabled AND deleted_at IS NULL FOR NO KEY UPDATE",
-          [chatId],
-        )
-      ).rows[0];
+    return this.db.transaction().execute(async (trx) => {
+      const c = await trx
+        .selectFrom("chats")
+        .select("bot_identity_revision")
+        .where("id", "=", chatId)
+        .where("enabled", "=", true)
+        .where("deleted_at", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
       if (!c)
         throw new ApplicationError("CHAT_NOT_FOUND", "Chat unavailable.", 404);
-      if (
-        (
-          await db.query(
-            `SELECT 1 FROM bot_attribution_jobs j WHERE j.status IN ('queued','running') AND ((j.message_id IS NOT NULL AND EXISTS(SELECT 1 FROM messages m WHERE m.id=j.message_id AND m.chat_id=$1)) OR (j.message_id IS NULL AND (j.workflow_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries d JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id JOIN chats c ON c.provider=d.provider AND c.provider_chat_id=d.provider_chat_id WHERE v.workflow_id=j.workflow_id AND c.id=$1)))) LIMIT 1`,
-            [chatId],
-          )
-        ).rowCount
-      )
+      const busy =
+        await sql`SELECT 1 FROM bot_attribution_jobs j WHERE j.status IN ('queued','running') AND ((j.message_id IS NOT NULL AND EXISTS(SELECT 1 FROM messages m WHERE m.id=j.message_id AND m.chat_id=${chatId})) OR (j.message_id IS NULL AND (j.workflow_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries d JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id JOIN chats c ON c.provider=d.provider AND c.provider_chat_id=d.provider_chat_id WHERE v.workflow_id=j.workflow_id AND c.id=${chatId})))) LIMIT 1`.execute(
+          trx,
+        );
+      if (busy.rows.length)
         throw new ApplicationError(
           "BOT_ATTRIBUTION_BUSY",
           "Finish attribution before rebuilding.",
           409,
         );
       const result = { memory: false };
-      const memory = (
-        await db.query<{ id: string }>(
-          `SELECT g.id FROM memory_generations g WHERE g.status='active' AND EXISTS(SELECT 1 FROM memory_settings WHERE enabled) AND EXISTS(SELECT 1 FROM memory_chats WHERE chat_id=$1 AND enabled)`,
-          [chatId],
+      const memory = await trx
+        .selectFrom("memory_generations as g")
+        .select("g.id")
+        .where("g.status", "=", "active")
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("memory_settings")
+              .select(sql`1`.as("one"))
+              .where("enabled", "=", true),
+          ),
         )
-      ).rows[0];
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("memory_chats")
+              .select(sql`1`.as("one"))
+              .where("chat_id", "=", chatId)
+              .where("enabled", "=", true),
+          ),
+        )
+        .executeTakeFirst();
       if (memory) {
-        await db.query(
-          "UPDATE memory_jobs SET status='superseded',lease_owner=NULL WHERE chat_id=$1 AND status IN ('queued','running','paused')",
-          [chatId],
+        await trx
+          .updateTable("memory_jobs")
+          .set({ status: "superseded", lease_owner: null })
+          .where("chat_id", "=", chatId)
+          .where("status", "in", ["queued", "running", "paused"])
+          .execute();
+        await trx
+          .updateTable("memory_chunks")
+          .set({ valid: false })
+          .where("chat_id", "=", chatId)
+          .execute();
+        await sql`DELETE FROM memory_indexed_messages i USING messages m WHERE i.message_id=m.id AND m.chat_id=${chatId}`.execute(
+          trx,
         );
-        await db.query(
-          "UPDATE memory_chunks SET valid=FALSE WHERE chat_id=$1",
-          [chatId],
-        );
-        await db.query(
-          "DELETE FROM memory_indexed_messages i USING messages m WHERE i.message_id=m.id AND m.chat_id=$1",
-          [chatId],
-        );
-        await db.query(
-          "UPDATE chats SET bot_memory_rebuild_required=FALSE WHERE id=$1",
-          [chatId],
-        );
-        await db.query(
-          `INSERT INTO memory_jobs(chat_id,generation_id,reason,from_index,through_index,cursor_index) SELECT c.id,$2,'rebuild',1,c.next_message_index-1,0 FROM chats c WHERE c.id=$1 AND c.next_message_index>1`,
-          [chatId, memory.id],
+        await trx
+          .updateTable("chats")
+          .set({ bot_memory_rebuild_required: false })
+          .where("id", "=", chatId)
+          .execute();
+        await sql`INSERT INTO memory_jobs(chat_id,generation_id,reason,from_index,through_index,cursor_index) SELECT c.id,${memory.id},'rebuild',1,c.next_message_index-1,0 FROM chats c WHERE c.id=${chatId} AND c.next_message_index>1`.execute(
+          trx,
         );
         result.memory = true;
       }
-      await db.query("COMMIT");
       return result;
-    } catch (e) {
-      await db.query("ROLLBACK");
-      throw e;
-    } finally {
-      db.release();
-    }
+    });
   }
 
   async work(jobId?: string) {

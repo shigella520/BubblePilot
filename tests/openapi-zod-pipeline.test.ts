@@ -3,11 +3,19 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
 import { AuthService } from "../modules/auth/auth-service.js";
+import type { AiManagementService } from "../modules/ai/ai-management-service.js";
+import type { AiRepository } from "../modules/ai/ai-repository.js";
+import type { DataExportService } from "../modules/export/export-service.js";
+import type { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import type {
   BlueBubblesSettingsRecord,
   BlueBubblesSettingsRepository,
 } from "../modules/integrations/bluebubbles/settings-repository.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
+import type { MemeDeliveryService } from "../modules/memes/meme-delivery-service.js";
+import type { MemeService } from "../modules/memes/meme-service.js";
+import type { PluginService } from "../modules/plugins/plugin-service.js";
+import type { TaskService } from "../modules/scheduled-tasks/task-service.js";
 import { hashPassword } from "../modules/shared/security.js";
 import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { InMemoryArchiveRepository } from "./support/in-memory-archive-repository.js";
@@ -91,27 +99,90 @@ function createBlueBubblesSettings(): BlueBubblesSettingsService {
 }
 
 describe("OpenAPI + Zod schema pipeline (INV-06 / INV-07)", () => {
-  it("exposes live OpenAPI 3.1 metadata via @fastify/swagger and transforms Zod schemas", async () => {
+  it("exposes live OpenAPI 3.1 metadata via @fastify/swagger and transforms Zod schemas across all wired route domains", async () => {
+    const authService = new AuthService(new InMemoryAuthRepository(), {
+      loginPasswordHash,
+      sensitiveOperationPasswordHash,
+      sessionTtlSeconds: 3_600,
+      sensitiveOperationTtlSeconds: 300,
+    });
     const app = buildApplication(
       createConfig(),
       new InMemoryArchiveRepository(),
       {
         logger: false,
         webRoot: false,
+        auth: authService,
         blueBubbles: { settings: createBlueBubblesSettings() },
+        dataExport: {
+          service: {} as unknown as DataExportService,
+          repository: { close: () => Promise.resolve() } as never,
+        },
+        botIdentity: {
+          start: () => undefined,
+          close: () => Promise.resolve(),
+        } as unknown as BotIdentityService,
+        ai: {
+          repository: {
+            close: () => Promise.resolve(),
+          } as unknown as AiRepository,
+          management: {} as unknown as AiManagementService,
+        },
+        memes: {
+          start: () => undefined,
+          stop: () => Promise.resolve(),
+          repository: { close: () => Promise.resolve() },
+        } as unknown as MemeService,
+        memeDelivery: {
+          start: () => undefined,
+          stop: () => Promise.resolve(),
+        } as unknown as MemeDeliveryService,
+        plugins: {
+          close: () => Promise.resolve(),
+        } as unknown as PluginService,
+        workflow: {
+          repository: { close: () => Promise.resolve() } as never,
+          engine: {} as never,
+          tasks: {} as unknown as TaskService,
+        },
       },
     );
     await app.ready();
     try {
       const spec = app.swagger() as {
         openapi?: string;
-        paths?: Record<string, { put?: { requestBody?: unknown } }>;
+        paths?: Record<
+          string,
+          Record<string, { requestBody?: unknown; parameters?: unknown[] }>
+        >;
       };
       expect(spec.openapi).toBe("3.1.0");
       expect(spec.paths?.["/health/live"]).toBeDefined();
       expect(spec.paths?.["/api/v1/webhooks/bluebubbles"]).toBeDefined();
       expect(
         spec.paths?.["/api/v1/integrations/bluebubbles"]?.put?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/auth/sensitive"]?.post?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/exports/preview"]?.post?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/workflows/{workflowId}/bot-identity"]?.put
+          ?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/ai/providers"]?.post?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/meme-collections"]?.post?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/plugins/{id}/config"]?.put?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/scheduled-tasks/preview"]?.post?.requestBody,
       ).toBeDefined();
     } finally {
       await app.close();

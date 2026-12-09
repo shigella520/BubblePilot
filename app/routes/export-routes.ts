@@ -77,6 +77,7 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/exports",
     access: "admin",
+    schema: { querystring: pageQuerySchema },
     handler: async (request) => {
       const query = pageQuerySchema.parse(request.query);
       const jobs = await dataExport.list(
@@ -98,6 +99,7 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/exports/preview",
     access: "admin",
     audit: { action: "data.export.preview", targetType: "data-export" },
+    schema: { body: dataExportScopeSchema },
     handler: async (request, reply) => {
       const scope = dataExportScopeSchema.parse(request.body);
       const result = await dataExport.preview(
@@ -127,6 +129,10 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/exports/:exportId/confirm",
     access: "sensitive",
     audit: { action: "data.export.create", targetType: "data-export" },
+    schema: {
+      params: dataExportParametersSchema,
+      body: dataExportConfirmSchema,
+    },
     handler: async (request) => {
       const parameters = dataExportParametersSchema.parse(request.params);
       const body = dataExportConfirmSchema.parse(request.body);
@@ -147,6 +153,7 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/exports/:exportId/download",
     access: "sensitive",
     audit: { action: "data.export.download", targetType: "data-export" },
+    schema: { params: dataExportParametersSchema },
     handler: async (request, reply) => {
       const parameters = dataExportParametersSchema.parse(request.params);
       const result = dataExportReadValue(
@@ -172,6 +179,7 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/exports/:exportId",
     access: "sensitive",
     audit: { action: "data.export.cancel", targetType: "data-export" },
+    schema: { params: dataExportParametersSchema },
     handler: async (request) => {
       const parameters = dataExportParametersSchema.parse(request.params);
       const result = dataExportMutationValue(

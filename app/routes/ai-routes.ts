@@ -226,6 +226,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers",
     access: "admin",
     audit: { action: "ai.provider.create", targetType: "ai-provider" },
+    schema: { body: aiProviderConfigurationSchema },
     handler: async (request, reply) => {
       const provider = aiMutationValue(
         await ai.createProvider(
@@ -243,6 +244,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/reorder",
     access: "admin",
     audit: { action: "ai.provider.reorder", targetType: "ai-provider" },
+    schema: { body: aiProviderReorderSchema },
     handler: async (request) => {
       const body = aiProviderReorderSchema.parse(request.body);
       return {
@@ -259,6 +261,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/ai/providers/:providerId",
     access: "admin",
+    schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const provider = await ai.getProvider(parameters.providerId);
@@ -278,6 +281,10 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/:providerId",
     access: "admin",
     audit: { action: "ai.provider.update", targetType: "ai-provider" },
+    schema: {
+      params: aiProviderParametersSchema,
+      body: aiProviderUpdateSchema,
+    },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const body = aiProviderUpdateSchema.parse(request.body);
@@ -301,6 +308,10 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/:providerId/enabled",
     access: "admin",
     audit: { action: "ai.provider.enabled.update", targetType: "ai-provider" },
+    schema: {
+      params: aiProviderParametersSchema,
+      body: aiProviderEnabledSchema,
+    },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const body = aiProviderEnabledSchema.parse(request.body);
@@ -323,6 +334,10 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/:providerId",
     access: "admin",
     audit: { action: "ai.provider.delete", targetType: "ai-provider" },
+    schema: {
+      params: aiProviderParametersSchema,
+      querystring: expectedVersionQuerySchema,
+    },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const query = expectedVersionQuerySchema.parse(request.query);
@@ -341,6 +356,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/:providerId/test",
     access: "admin",
     audit: { action: "ai.provider.test", targetType: "ai-provider" },
+    schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const result = await ai.testProvider(parameters.providerId);
@@ -360,6 +376,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/providers/:providerId/health/reset",
     access: "admin",
     audit: { action: "ai.provider.health.reset", targetType: "ai-provider" },
+    schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
       const parameters = aiProviderParametersSchema.parse(request.params);
       const provider = await ai.resetProviderHealth(parameters.providerId);
@@ -386,6 +403,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/routes",
     access: "admin",
     audit: { action: "ai.route.create", targetType: "ai-route" },
+    schema: { body: aiRouteConfigurationSchema },
     handler: async (request, reply) => {
       const route = aiMutationValue(
         await ai.createRoute(aiRouteConfigurationSchema.parse(request.body)),
@@ -400,6 +418,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/ai/routes/:routeId",
     access: "admin",
+    schema: { params: aiRouteParametersSchema },
     handler: async (request) => {
       const parameters = aiRouteParametersSchema.parse(request.params);
       const route = await ai.getRoute(parameters.routeId);
@@ -419,6 +438,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/routes/:routeId",
     access: "admin",
     audit: { action: "ai.route.update", targetType: "ai-route" },
+    schema: { params: aiRouteParametersSchema, body: aiRouteUpdateSchema },
     handler: async (request) => {
       const parameters = aiRouteParametersSchema.parse(request.params);
       const body = aiRouteUpdateSchema.parse(request.body);
@@ -442,6 +462,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/routes/:routeId/enabled",
     access: "admin",
     audit: { action: "ai.route.enabled.update", targetType: "ai-route" },
+    schema: { params: aiRouteParametersSchema, body: aiRouteEnabledSchema },
     handler: async (request) => {
       const parameters = aiRouteParametersSchema.parse(request.params);
       const body = aiRouteEnabledSchema.parse(request.body);
@@ -464,6 +485,10 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/ai/routes/:routeId",
     access: "admin",
     audit: { action: "ai.route.delete", targetType: "ai-route" },
+    schema: {
+      params: aiRouteParametersSchema,
+      querystring: expectedVersionQuerySchema,
+    },
     handler: async (request) => {
       const parameters = aiRouteParametersSchema.parse(request.params);
       const query = expectedVersionQuerySchema.parse(request.query);

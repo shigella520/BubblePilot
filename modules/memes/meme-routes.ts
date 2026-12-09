@@ -12,8 +12,32 @@ import type { MemeDeliveryService } from "./meme-delivery-service.js";
 import type { MemeService } from "./meme-service.js";
 import { memeEditSchema, memeLimits, memeSortSchema } from "./meme-types.js";
 
+const uuidParamsSchema = z.object({ id: z.string().uuid() });
+const expectedVersionBodySchema = z.object({
+  expectedVersion: z.number().int().positive(),
+});
+const collectionEditBodySchema = collectionSchema.extend({
+  expectedVersion: z.number().int().positive(),
+});
+const memeListQuerySchema = z.object({
+  collection: memeFilterSchema.shape.collection,
+  query: z.string().max(200).optional(),
+  enabled: z.enum(["true", "false"]).optional(),
+  status: z.enum(["pending", "processing", "succeeded", "failed"]).optional(),
+  sort: memeSortSchema.default("newest"),
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(100).default(24),
+});
+const memeSummaryGenerateBodySchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  candidate: z.boolean().default(true),
+});
+const memeDeliveriesQuerySchema = z.object({
+  executionId: z.string().uuid().optional(),
+});
+
 const uuidParam = (request: FastifyRequest) =>
-  z.object({ id: z.string().uuid() }).parse(request.params).id;
+  uuidParamsSchema.parse(request.params).id;
 
 export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
   kit.app.register(multipart, {
@@ -50,6 +74,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/meme-collections",
     access: "admin",
     audit: { action: "meme.collection.create", targetType: "meme-collection" },
+    schema: { body: collectionSchema },
     handler: async (request) => ({
       data: await service.repository.createCollection(
         collectionSchema.parse(request.body),
@@ -61,12 +86,11 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/meme-collections/:id",
     access: "admin",
     audit: { action: "meme.collection.update", targetType: "meme-collection" },
+    schema: { params: uuidParamsSchema, body: collectionEditBodySchema },
     handler: async (request) => {
       const updated = await service.repository.editCollection(
         uuidParam(request),
-        collectionSchema
-          .extend({ expectedVersion: z.number().int().positive() })
-          .parse(request.body),
+        collectionEditBodySchema.parse(request.body),
       );
       if (!updated) throw conflict();
       return { data: updated };
@@ -77,10 +101,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/meme-collections/:id",
     access: "admin",
     audit: { action: "meme.collection.delete", targetType: "meme-collection" },
+    schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const { expectedVersion } = z
-        .object({ expectedVersion: z.number().int().positive() })
-        .parse(request.body);
+      const { expectedVersion } = expectedVersionBodySchema.parse(request.body);
       if (
         !(await service.repository.removeCollection(
           uuidParam(request),
@@ -95,6 +118,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     method: "post",
     url: "/api/v1/memes/selection",
     access: "admin",
+    schema: { body: memeFilterSchema },
     handler: async (request) => ({
       data: {
         items: await service.repository.selection(
@@ -108,6 +132,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/memes/batch",
     access: "admin",
     audit: { action: "meme.batch", targetType: "meme" },
+    schema: { body: memeBatchSchema },
     handler: async (request) => ({
       data: {
         items: await service.repository.batch(
@@ -120,20 +145,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     method: "get",
     url: "/api/v1/memes",
     access: "admin",
+    schema: { querystring: memeListQuerySchema },
     handler: async (request) => {
-      const input = z
-        .object({
-          collection: memeFilterSchema.shape.collection,
-          query: z.string().max(200).optional(),
-          enabled: z.enum(["true", "false"]).optional(),
-          status: z
-            .enum(["pending", "processing", "succeeded", "failed"])
-            .optional(),
-          sort: memeSortSchema.default("newest"),
-          offset: z.coerce.number().int().min(0).default(0),
-          limit: z.coerce.number().int().min(1).max(100).default(24),
-        })
-        .parse(request.query);
+      const input = memeListQuerySchema.parse(request.query);
       const page = await service.repository.list({
         ...input,
         ...(input.enabled === undefined
@@ -176,6 +190,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     method: "get",
     url: "/api/v1/memes/:id",
     access: "admin",
+    schema: { params: uuidParamsSchema },
     handler: async (request) => ({
       data: view(await asset(request)),
     }),
@@ -185,6 +200,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/memes/:id",
     access: "admin",
     audit: { action: "meme.update", targetType: "meme" },
+    schema: { params: uuidParamsSchema, body: memeEditSchema },
     handler: async (request) => {
       const updated = await service.repository.edit(
         uuidParam(request),
@@ -199,10 +215,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/memes/:id",
     access: "admin",
     audit: { action: "meme.delete", targetType: "meme" },
+    schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const input = z
-        .object({ expectedVersion: z.number().int().positive() })
-        .parse(request.body);
+      const input = expectedVersionBodySchema.parse(request.body);
       if (
         !(await service.repository.remove(
           uuidParam(request),
@@ -217,6 +232,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     method: "get",
     url: "/api/v1/memes/:id/thumbnail",
     access: "admin",
+    schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
       const item = await asset(request);
       return reply
@@ -229,6 +245,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     method: "get",
     url: "/api/v1/memes/:id/file",
     access: "admin",
+    schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
       const item = await asset(request);
       return reply
@@ -243,13 +260,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/memes/:id/summary",
     access: "admin",
     audit: { action: "meme.summary.generate", targetType: "meme" },
+    schema: { params: uuidParamsSchema, body: memeSummaryGenerateBodySchema },
     handler: async (request) => {
-      const input = z
-        .object({
-          expectedVersion: z.number().int().positive(),
-          candidate: z.boolean().default(true),
-        })
-        .parse(request.body);
+      const input = memeSummaryGenerateBodySchema.parse(request.body);
       if (
         !(await service.repository.enqueue(
           uuidParam(request),
@@ -266,10 +279,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     url: "/api/v1/memes/:id/summary/adopt",
     access: "admin",
     audit: { action: "meme.summary.adopt", targetType: "meme" },
+    schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const input = z
-        .object({ expectedVersion: z.number().int().positive() })
-        .parse(request.body);
+      const input = expectedVersionBodySchema.parse(request.body);
       const updated = await service.repository.adopt(
         uuidParam(request),
         input.expectedVersion,
@@ -288,10 +300,9 @@ export function registerMemeDeliveryRoutes(
     method: "get",
     url: "/api/v1/meme-deliveries",
     access: "admin",
+    schema: { querystring: memeDeliveriesQuerySchema },
     handler: async (request) => {
-      const input = z
-        .object({ executionId: z.string().uuid().optional() })
-        .parse(request.query);
+      const input = memeDeliveriesQuerySchema.parse(request.query);
       return { data: await deliveries.list(input.executionId) };
     },
   });
@@ -299,6 +310,7 @@ export function registerMemeDeliveryRoutes(
     method: "get",
     url: "/api/v1/meme-deliveries/:id/thumbnail",
     access: "admin",
+    schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
       const bytes = await deliveries.thumbnail(uuidParam(request));
       if (!bytes)
@@ -318,6 +330,7 @@ export function registerMemeDeliveryRoutes(
     url: "/api/v1/meme-deliveries/:id/retry",
     access: "sensitive",
     audit: { action: "meme.delivery.retry", targetType: "outbound-delivery" },
+    schema: { params: uuidParamsSchema },
     handler: async (request) => {
       const result = await deliveries.retry(uuidParam(request), request.id);
       if (!result)
@@ -334,6 +347,7 @@ export function registerMemeDeliveryRoutes(
     url: "/api/v1/meme-deliveries/:id/close",
     access: "sensitive",
     audit: { action: "meme.delivery.close", targetType: "outbound-delivery" },
+    schema: { params: uuidParamsSchema },
     handler: async (request) => {
       if (!(await deliveries.close(uuidParam(request))))
         throw new ApplicationError(

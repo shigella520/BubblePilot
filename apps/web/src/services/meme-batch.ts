@@ -1,15 +1,28 @@
-import { ApiError, apiRequest } from "./api.js";
-export interface SelectionItem {
+import { ApiError, apiRequest, type ApiSchema } from "./api.js";
+
+export type MemeCollection = ApiSchema<"MemeCollection">;
+export interface MemeAsset {
+  collectionId: string | null;
+  collectionName: string | null;
   id: string;
-  expectedVersion: number;
+  name: string;
+  description: string;
+  tags: string[];
+  summary: string | null;
+  candidateSummary: string | null;
+  usageCount: number;
+  lastUsedAt: string | null;
+  summaryStatus: string;
+  summaryError: string | null;
+  enabled: boolean;
+  version: number;
+  mimeType: string;
 }
-export type BatchAction =
-  | { type: "move"; collectionId: string | null }
-  | { type: "enable"; enabled: boolean }
-  | { type: "delete" };
+export type SelectionItem = ApiSchema<"MemeSelectionItem">;
+export type BatchAction = ApiSchema<"MemeBatchAction">;
 export interface BatchResult {
   id: string;
-  status: "succeeded" | "conflict" | "missing" | "unknown";
+  status: ApiSchema<"MemeBatchResult">["status"] | "unknown";
   version?: number;
 }
 export async function reconcileMemeBatch(

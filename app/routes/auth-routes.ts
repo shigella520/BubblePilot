@@ -98,6 +98,7 @@ export function registerAuthRoutes(ctx: AppRouteContext): void {
     method: "post",
     url: "/api/v1/auth/sensitive",
     access: "session",
+    schema: { body: passwordBodySchema },
     handler: async (request) => {
       const body = passwordBodySchema.parse(request.body);
       const principal = ctx.principals.get(request);
@@ -144,6 +145,7 @@ export function registerAuthRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/audit-events",
     access: "sensitive",
     audit: { action: "audit.events.view", targetType: "audit" },
+    schema: { querystring: pageQuerySchema },
     handler: async (request) => {
       const query = pageQuerySchema.parse(request.query);
       const events = await auth.listAuditEvents({

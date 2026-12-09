@@ -13,6 +13,23 @@ import {
 import { schedulePreview, scheduleSummary } from "./task-schedule.js";
 import type { TaskService } from "./task-service.js";
 
+const taskIdParamsSchema = z.object({ taskId: z.string().uuid() });
+const taskListQuerySchema = z.object({
+  workflowId: z.string().uuid().optional(),
+  chatId: z.string().uuid().optional(),
+  status: taskStatusSchema.optional(),
+  lifecycle: z.enum(["active", "paused", "completed", "cancelled"]).optional(),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+const taskDetailQuerySchema = z.object({
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+const taskDeleteBodySchema = z
+  .object({ expectedVersion: z.number().int().positive() })
+  .strict();
+
 export function registerScheduledTaskRoutes(
   kit: HttpRouteKit,
   getTaskService: () => TaskService | undefined,
@@ -29,25 +46,15 @@ export function registerScheduledTaskRoutes(
     return service;
   };
   const taskIdParam = (request: FastifyRequest) =>
-    z.object({ taskId: z.string().uuid() }).parse(request.params).taskId;
+    taskIdParamsSchema.parse(request.params).taskId;
 
   kit.route({
     method: "get",
     url: "/api/v1/scheduled-tasks",
     access: "admin",
+    schema: { querystring: taskListQuerySchema },
     handler: async (request) => {
-      const query = z
-        .object({
-          workflowId: z.string().uuid().optional(),
-          chatId: z.string().uuid().optional(),
-          status: taskStatusSchema.optional(),
-          lifecycle: z
-            .enum(["active", "paused", "completed", "cancelled"])
-            .optional(),
-          offset: z.coerce.number().int().min(0).max(100000).default(0),
-          limit: z.coerce.number().int().min(1).max(50).default(20),
-        })
-        .parse(request.query);
+      const query = taskListQuerySchema.parse(request.query);
       return { data: await taskService().list(query) };
     },
   });
@@ -55,6 +62,7 @@ export function registerScheduledTaskRoutes(
     method: "post",
     url: "/api/v1/scheduled-tasks/preview",
     access: "admin",
+    schema: { body: previewTaskSchema },
     handler: (request) => {
       const input = previewTaskSchema.parse(request.body);
       const now = new Date();
@@ -88,13 +96,9 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId",
     access: "sensitive",
     audit: { action: "scheduled-task.read", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema, querystring: taskDetailQuerySchema },
     handler: async (request) => {
-      const q = z
-        .object({
-          offset: z.coerce.number().int().min(0).max(100000).default(0),
-          limit: z.coerce.number().int().min(1).max(50).default(20),
-        })
-        .parse(request.query);
+      const q = taskDetailQuerySchema.parse(request.query);
       return {
         data: await taskService().detail(
           taskIdParam(request),
@@ -109,11 +113,9 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId",
     access: "sensitive",
     audit: { action: "scheduled-task.delete", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema, body: taskDeleteBodySchema },
     handler: async (request) => {
-      const { expectedVersion } = z
-        .object({ expectedVersion: z.number().int().positive() })
-        .strict()
-        .parse(request.body);
+      const { expectedVersion } = taskDeleteBodySchema.parse(request.body);
       return {
         data: await taskService().remove(taskIdParam(request), expectedVersion),
       };
@@ -124,6 +126,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId",
     access: "sensitive",
     audit: { action: "scheduled-task.update", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema },
     handler: async (request) => {
       const input = updateTaskSchema.parse({
         ...z.record(z.string(), z.unknown()).parse(request.body),
@@ -143,6 +146,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId/cancel",
     access: "sensitive",
     audit: { action: "scheduled-task.cancel", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema },
     handler: async (request) => {
       const input = cancelTaskSchema.parse({
         ...z.record(z.string(), z.unknown()).parse(request.body),
@@ -176,6 +180,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId/skip-next",
     access: "sensitive",
     audit: { action: "scheduled-task.skip", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema },
     handler: controlHandler("skip"),
   });
   kit.route({
@@ -183,6 +188,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId/resume",
     access: "sensitive",
     audit: { action: "scheduled-task.resume", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema },
     handler: controlHandler("resume"),
   });
   kit.route({
@@ -190,6 +196,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/scheduled-tasks/:taskId/pause",
     access: "sensitive",
     audit: { action: "scheduled-task.pause", targetType: "scheduled-task" },
+    schema: { params: taskIdParamsSchema },
     handler: controlHandler("pause"),
   });
   kit.route({
@@ -203,6 +210,7 @@ export function registerScheduledTaskRoutes(
     url: "/api/v1/settings/scheduled-tasks",
     access: "sensitive",
     audit: { action: "scheduled-task.settings", targetType: "settings" },
+    schema: { body: taskSettingsSchema },
     handler: async (request) => {
       const input = taskSettingsSchema.parse(request.body);
       return { data: await taskService().configure(input) };
