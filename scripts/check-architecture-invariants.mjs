@@ -192,6 +192,12 @@ for (const file of files) {
     const dstModule = target.split("/")[1];
     if (!dstModule || dstModule === srcModule) return;
 
+    // INV-04: cross-module imports (runtime or type) must go through the target
+    // module's public `index.ts` facade (Layer 0 `shared/*` utilities excluded).
+    if (dstModule !== "shared" && target !== `modules/${dstModule}/index.ts`) {
+      violations.add(`INV-04|deep-import|${file}->${target}`);
+    }
+
     if (!runtime) return;
 
     runtimeModuleGraph.get(srcModule)?.add(dstModule);
@@ -229,6 +235,13 @@ for (const file of files) {
     ts.forEachChild(node, visitNode);
   }
   visitNode(source);
+}
+
+// INV-04: every non-shared module must declare a public `index.ts` facade
+for (const mod of [...runtimeModuleGraph.keys()].sort()) {
+  if (mod !== "shared" && !existsSync(`modules/${mod}/index.ts`)) {
+    violations.add(`INV-04|missing-facade:modules/${mod}/index.ts`);
+  }
 }
 
 // INV-02: prove runtime module graph has no strongly connected component of size > 1

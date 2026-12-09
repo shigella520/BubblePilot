@@ -1,4 +1,4 @@
-import { promptText } from "../ai/prompt-xml.js";
+import { promptText } from "../ai/index.js";
 export interface BotIdentity {
   workflowId: string;
   nickname: string | null;

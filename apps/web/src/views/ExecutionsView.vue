@@ -1,410 +1,72 @@
 <script setup lang="ts">
-import AiUsagePanel from "../components/AiUsagePanel.vue";
-import AuditEventsPanel from "../components/AuditEventsPanel.vue";
-import CopyableId from "../components/CopyableId.vue";
-import { enumLabel } from "../utils/status-labels";
-import LockedHint from "../components/LockedHint.vue";
-import { confirmAction } from "../services/confirm";
-import { formatDateTime } from "../utils/format";
-import {
-  cacheDivergenceReasonLabel,
-  cacheStructureLabel,
-  contextSnapshotValue,
-  coverageRangeText,
-  formatCacheRate,
-  formatTokenCount,
-  idleReasonText,
-  imageToolLabel,
-  percent,
-  providerHealthLabel,
-  replyOrderWait,
-  routeDecisionLabel,
-  routeDecisionStatusClass,
-  routeTracePhaseLabel,
-  scheduledToolName,
-  waitSeconds,
-} from "../utils/execution-diagnostics";
-import {
-  pluginToolPresentation,
-  pluginDeliveryLabel,
-  pluginImageRows,
-  pluginToolErrorLabel,
-  pluginCommandErrorLabel,
-} from "../utils/plugin-tool-diagnostics";
-import ExecutionTriggerMessage from "../components/ExecutionTriggerMessage.vue";
-import ExecutionTimingSummary from "../components/ExecutionTimingSummary.vue";
-import type { ExecutionTiming } from "../utils/execution-timing";
-import ExecutionImageResult from "../components/ExecutionImageResult.vue";
-import { memeToolLabel } from "../utils/meme-tool-diagnostics";
-import { memoryToolLabel } from "../utils/memory-tool-diagnostics";
-import MemeDeliveries from "../components/MemeDeliveries.vue";
-import GeneratedImageDeliveries from "../components/GeneratedImageDeliveries.vue";
-import SectionNavigation from "../components/SectionNavigation.vue";
-import AgentBudgetDetails from "../components/AgentBudgetDetails.vue";
-import MemorySources from "../components/MemorySources.vue";
 import {
   ChartColumn,
-  ClipboardCopy,
   FileClock,
-  FileJson,
-  Image,
-  LoaderCircle,
   RefreshCw,
-  RotateCcw,
-  Route,
   Search,
   ShieldCheck,
-  X,
   XCircle,
 } from "@lucide/vue";
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  watch,
-} from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import AiUsagePanel from "../components/AiUsagePanel.vue";
+import AuditEventsPanel, {
+  type AuditEventItem,
+} from "../components/AuditEventsPanel.vue";
+import CopyableId from "../components/CopyableId.vue";
 import CursorPagination from "../components/CursorPagination.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
+import ExecutionDetailDialog from "../components/ExecutionDetailDialog.vue";
+import ExecutionTimingSummary from "../components/ExecutionTimingSummary.vue";
+import SectionNavigation from "../components/SectionNavigation.vue";
+import { useAsyncFeedback } from "../composables/useAsyncFeedback";
 import { useCursorPager } from "../composables/useCursorPager";
-import { apiPageRequest, apiRequest, errorMessage } from "../services/api";
+import { apiPageRequest, apiRequest } from "../services/api";
+import { confirmAction } from "../services/confirm";
 import { useSessionStore } from "../stores/session";
+import {
+  formatCacheRate,
+  formatTokenCount,
+  type ExecutionDetail,
+  type ExecutionSummary,
+} from "../utils/execution-diagnostics";
+import { formatDateTime } from "../utils/format";
 
-function scrollToImage(id: string) {
-  document
-    .getElementById(`image-input-${id}`)
-    ?.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-interface Execution {
-  workflowId?: string;
-  sourceMessageId?: string | null;
-  timing?: ExecutionTiming;
-  startedAt?: string | null;
-  messageMatchSource?: "ordinary" | "reply" | null;
-  /** Triggered by a message that message reconciliation added. */
-  reconciled?: boolean;
-  triggerEvent?: {
-    schemaVersion: string;
-    scheduled?: {
-      taskId: string;
-      scheduledAt: string;
-      upperMessageIndex: string;
-    };
-    idle?: {
-      triggeredAt: string;
-      activityGeneration: string;
-      upperMessageIndex: string;
-    };
-  } | null;
-  id: string;
-  providerChatId: string | null;
-  chatDisplayName: string | null;
-  workflowName: string;
-  workflowVersion: number;
-  triggerName: string;
-  status: string;
-  retryOfExecutionId: string | null;
-  recoveryAttempt: number;
-  currentNodeId: string | null;
-  startupClosure?: {
-    reason: string;
-    closedAt: string;
-    previousStatus: string;
-  } | null;
-  errorCode: string | null;
-  nextRetryAt: string | null;
-  createdAt: string;
-  completedAt: string | null;
-  calledModels?: string[];
-  cachedPromptTokens: number | null;
-  cacheEligiblePromptTokens: number;
-  cacheHitRate: number | null;
-  contextSnapshot: Record<string, unknown> | null;
-  /** Node / tool / route / image-input details removed by retention. */
-  detailsPurgedAt?: string | null;
-  botIdentity?: {
-    workflowId: string;
-    nickname: string | null;
-    version: number;
-  } | null;
-}
-interface AiRouteTrace {
-  id: string;
-  routeId: string;
-  routeName: string | null;
-  routeVersion: number | null;
-  agentTurn: number;
-  phase: "standard" | "image-original" | "image-degraded";
-  requestRequirements: {
-    hasImages: boolean;
-    allowImageDegrade: boolean;
-    requiresTools: boolean;
-    webSearch: string | null;
-  };
-  fallbackEnabled: boolean | null;
-  maxRounds: number | null;
-  candidateDecisions: Array<{
-    providerId: string;
-    providerName: string | null;
-    providerVersion: number | null;
-    model: string | null;
-    configuredPosition: number;
-    round: number | null;
-    sequence: number | null;
-    decision: "eligible" | "excluded" | "skipped" | "attempted";
-    reason: string;
-    healthState: string | null;
-    imageInputConfigured: boolean | null;
-    imageInputProbe: string | null;
-  }>;
-  terminalStatus: "succeeded" | "failed";
-  terminalCode: string | null;
-  durationMs: number;
-  createdAt: string;
-}
-interface ExecutionDetail extends Execution {
-  correlationId: string;
-  nodes: Array<{
-    id: string;
-    nodeId: string;
-    nodeType: string;
-    attempt: number;
-    status: string;
-    durationMs: number | null;
-    errorCode: string | null;
-    inputSummary: unknown;
-    outputSummary: unknown;
-    errorSummary: string | null;
-  }>;
-  deliveries: Array<{
-    kind?: "text" | "meme" | "generated_image";
-    id: string;
-    nodeId: string;
-    status: string;
-    attemptCount: number;
-    errorCode: string | null;
-  }>;
-  aiProviderAttempts: Array<{
-    id: string;
-    purpose: "workflow-reply" | "image-summary" | "meme-summary";
-    routeTraceId: string | null;
-    routePhase: AiRouteTrace["phase"];
-    nodeId: string;
-    routeId: string;
-    routeVersion: number;
-    providerId: string;
-    providerName: string;
-    providerVersion: number;
-    model: string;
-    agentTurn: number;
-    round: number;
-    sequence: number;
-    status: string;
-    selectionHealthState: string;
-    healthState: string;
-    durationMs: number;
-    errorCategory: string | null;
-    errorCode: string | null;
-    retryable: boolean | null;
-    fallbackAllowed: boolean | null;
-    rawResponse?: { status: "available" | "unavailable" };
-    rawRequest: { status: "available" | "unavailable" };
-    diagnostics: {
-      imageInputs?: {
-        version: 1;
-        dispatched: boolean;
-        images: { imageInputId: string; contentHash: string }[];
-      } | null;
-      clientRequestId: string | null;
-      providerRequestId: string | null;
-      httpStatus: number | null;
-      requestHash: string;
-      requestMessageCount: number;
-      requestCharacters: number;
-      responseBytes: number | null;
-      responseBodyHash: string | null;
-      responseFinishReason: string | null;
-      responseContentCharacters: number | null;
-      responseReasoningCharacters: number | null;
-      promptTokens: number | null;
-      completionTokens: number | null;
-      reasoningTokens: number | null;
-      totalTokens: number | null;
-      cachedPromptTokens: number | null;
-      cacheWritePromptTokens: number | null;
-      cacheMissPromptTokens: number | null;
-      requestTrace?: {
-        traceKeyHash: string;
-        apiKind: "chat-completions" | "responses";
-        requestHash: string;
-        configurationHash: string;
-        previousRequestHash: string | null;
-        previousItemCount: number | null;
-        sharedPrefixItemCount: number | null;
-        configurationMatchesPrevious: boolean | null;
-        previousRequestIsExactPrefix: boolean | null;
-        cacheKeyHash: string | null;
-        cacheKeyMatchesPrevious: boolean | null;
-        divergenceIndex: number | null;
-        divergenceRegion: string | null;
-        divergenceReason: string | null;
-        items: Array<{
-          index: number;
-          role: string;
-          contentKinds: string[];
-          textCharacters: number;
-          imageCount: number;
-          imageBytes: number;
-          historyMessageIdHash?: string | null;
-          textHash?: string;
-          imageContentHash?: string | null;
-          linkPreviewHash?: string | null;
-          itemHash: string;
-          prefixHash: string;
-          region: string;
-        }>;
-      } | null;
-    } | null;
-  }>;
-  aiRouteTraces: AiRouteTrace[];
-  aiToolExecutions: Array<{
-    id: string;
-    nodeId: string;
-    providerId: string;
-    toolCallId: string;
-    toolName: string;
-    status: string;
-    durationMs: number;
-    resultCount: number | null;
-    queryHash: string;
-    errorCode: string | null;
-    requestDetails: Record<string, unknown> | null;
-    responseDetails: Record<string, unknown> | null;
-    createdAt: string;
-  }>;
-  aiImageInputs: Array<{
-    diagnostics?: {
-      imageRef: string;
-      messageId: string;
-      trigger: string;
-      toolCallId: string | null;
-      round: number;
-      width: number | null;
-      height: number | null;
-      contentHash: string;
-    } | null;
-    id: string;
-    nodeId: string;
-    source: "attachment" | "link-preview";
-    sourceHash: string;
-    hostName: string | null;
-    status: "succeeded" | "skipped" | "failed";
-    declaredMimeType: string | null;
-    actualMimeType: string | null;
-    bytes: number | null;
-    durationMs: number;
-    detail: "low" | "high" | "auto";
-    errorCode: string | null;
-    createdAt: string;
-  }>;
-}
-interface AuditEvent {
-  id: string;
-  actorType: string;
-  action: string;
-  targetType: string;
-  targetId: string | null;
-  outcome: string;
-  correlationId: string;
-  metadata: Record<string, unknown>;
-  occurredAt: string;
-}
+const route = useRoute();
+const router = useRouter();
+const session = useSessionStore();
+const { message, messageIsError, clear, showInfo, showError } =
+  useAsyncFeedback();
 
 const detail = ref<ExecutionDetail | null>(null);
-interface RawResponse {
-  body: string;
-  bytes: number;
-  truncated: boolean;
-  httpStatus: number;
-  error: Record<string, string>;
-  requestIds: Record<string, string>;
-}
-const rawResponses = ref<Record<string, RawResponse>>({});
-const responseLoadingId = ref<string | null>(null);
-const rawRequests = ref<Record<string, string>>({});
-const rawRequestLoadingId = ref<string | null>(null);
-const message = ref("");
-const messageIsError = ref(false);
+const detailReturnFocus = ref<HTMLElement | null>(null);
 const recoveryBusy = ref(false);
+const detailLoadingId = ref<string | null>(null);
+let inspectRequestId = 0;
+
 const recoveryOnly = computed(() => route.query.attention === "recovery");
 const unknownOnly = computed(
   () => route.query.attention === "unknown-outbound",
 );
-const detailLoadingId = ref<string | null>(null);
-const detailDialog = ref<HTMLElement | null>(null);
-let inspectRequestId = 0;
-let pageOverflowBeforeDetail = "";
-let detailReturnFocus: HTMLElement | null = null;
-let applicationRoot: HTMLElement | null = null;
-let applicationRootWasInert = false;
-const route = useRoute();
-const router = useRouter();
-const session = useSessionStore();
-const executionPager = useCursorPager<Execution>((cursor) => {
+
+const executionPager = useCursorPager<ExecutionSummary>((cursor) => {
   const query = new URLSearchParams({ limit: "10" });
   if (recoveryOnly.value) {
     query.set("status", "retrying,failed,dead-lettered");
   }
   if (unknownOnly.value) query.set("attention", "unknown-outbound");
   if (cursor !== null) query.set("cursor", cursor);
-  return apiPageRequest<Execution[]>(`/api/v1/executions?${query}`);
+  return apiPageRequest<ExecutionSummary[]>(`/api/v1/executions?${query}`);
 });
-const auditPager = useCursorPager<AuditEvent>((cursor) => {
+const auditPager = useCursorPager<AuditEventItem>((cursor) => {
   const query = new URLSearchParams({ limit: "10" });
   if (cursor !== null) query.set("cursor", cursor);
-  return apiPageRequest<AuditEvent[]>(`/api/v1/audit-events?${query}`);
+  return apiPageRequest<AuditEventItem[]>(`/api/v1/audit-events?${query}`);
 });
 const executions = executionPager.items;
 const audits = auditPager.items;
 const busy = computed(() => executionPager.busy.value || auditPager.busy.value);
-
-const canOperate = computed(
-  () =>
-    detail.value !== null &&
-    ["retrying", "failed", "dead-lettered"].includes(detail.value.status),
-);
-const retryBlocked = computed(() => {
-  if (detail.value === null) return true;
-  return detail.value.deliveries.some((delivery) =>
-    ["sending", "unknown", "confirmed"].includes(delivery.status),
-  );
-});
-const retryTitle = computed(() => {
-  if (retryBlocked.value) return "发送结果未知或已确认，禁止盲目重发";
-  if (detail.value?.status === "retrying") {
-    return "计划重试仍可能运行；仅在服务端判定逾期后才能创建恢复执行";
-  }
-  return "创建关联原执行的新恢复执行";
-});
-
-function providerAttemptPurpose(
-  item: ExecutionDetail["aiProviderAttempts"][number],
-) {
-  if (item.purpose === "meme-summary") return "表情包摘要";
-  if (item.purpose === "image-summary") return "图片摘要";
-  const nodeType = detail.value?.nodes.find(
-    (node) => node.nodeId === item.nodeId,
-  )?.nodeType;
-  switch (nodeType) {
-    case "ai-chat":
-      return "对话回复";
-    default:
-      return nodeType === undefined ? "AI 请求" : `AI 请求 · ${nodeType}`;
-  }
-}
 
 async function load(reset = false): Promise<boolean> {
   if (!session.authenticated) {
@@ -412,8 +74,7 @@ async function load(reset = false): Promise<boolean> {
     auditPager.clear();
     return false;
   }
-  message.value = "";
-  messageIsError.value = false;
+  clear();
   try {
     const requests = [
       reset ? executionPager.first() : executionPager.refresh(),
@@ -426,20 +87,17 @@ async function load(reset = false): Promise<boolean> {
     await Promise.all(requests);
     return true;
   } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
+    showError(cause);
     return false;
   }
 }
 
 async function changePage(action: () => Promise<boolean>) {
-  message.value = "";
-  messageIsError.value = false;
+  clear();
   try {
     await action();
   } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
+    showError(cause);
   }
 }
 
@@ -448,138 +106,50 @@ async function toggleRecoveryOnly() {
     query: recoveryOnly.value ? {} : { attention: "recovery" },
   });
 }
+
 async function inspect(id: string) {
   if (!session.authenticated) return;
   if (detail.value === null && document.activeElement instanceof HTMLElement) {
-    detailReturnFocus = document.activeElement;
+    detailReturnFocus.value = document.activeElement;
   }
   const requestId = ++inspectRequestId;
   detailLoadingId.value = id;
-  message.value = "";
-  messageIsError.value = false;
+  clear();
   try {
     const loaded = await apiRequest<ExecutionDetail>(
       `/api/v1/executions/${id}`,
     );
     if (requestId !== inspectRequestId) return;
     detail.value = loaded;
-    rawRequests.value = {};
-    rawResponses.value = {};
   } catch (cause) {
     if (requestId !== inspectRequestId) return;
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
+    showError(cause);
   } finally {
     if (requestId === inspectRequestId) detailLoadingId.value = null;
   }
 }
 
-let rawRequestEpoch = 0;
 function clearDetail() {
-  rawRequestEpoch += 1;
   inspectRequestId += 1;
   detailLoadingId.value = null;
   detail.value = null;
-  rawRequests.value = {};
-  rawResponses.value = {};
+  detailReturnFocus.value = null;
 }
 
-async function loadRawRequest(attemptId: string) {
-  if (
-    detail.value === null ||
-    !session.sensitiveActive ||
-    rawRequestLoadingId.value !== null
-  )
-    return;
-  const epoch = rawRequestEpoch;
-  const executionId = detail.value.id;
-  rawRequestLoadingId.value = attemptId;
-  message.value = "";
-  messageIsError.value = false;
-  try {
-    const result = await apiRequest<{
-      attemptId: string;
-      requestHash: string | null;
-      body: string;
-    }>(
-      `/api/v1/executions/${executionId}/ai-attempts/${attemptId}/raw-request`,
-    );
-    if (
-      epoch !== rawRequestEpoch ||
-      !session.sensitiveActive ||
-      detail.value?.id !== executionId
-    )
-      return;
-    rawRequests.value = {
-      ...rawRequests.value,
-      [attemptId]: JSON.stringify(JSON.parse(result.body), null, 2),
-    };
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    rawRequestLoadingId.value = null;
-  }
+function onDialogFeedback(text: string, isError: boolean) {
+  if (!text) clear();
+  else if (isError) showError(text);
+  else showInfo(text);
 }
 
-async function copyRawRequest(attemptId: string) {
-  const body = rawRequests.value[attemptId];
-  if (!session.sensitiveActive || body === undefined) return;
-  try {
-    await navigator.clipboard.writeText(body);
-    message.value = "AI 请求原始报文已复制。";
-    messageIsError.value = false;
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  }
-}
-async function loadRawResponse(attemptId: string) {
-  if (!detail.value || !session.sensitiveActive || responseLoadingId.value)
-    return;
-  const epoch = rawRequestEpoch;
-  const executionId = detail.value.id;
-  responseLoadingId.value = attemptId;
-  try {
-    const result = await apiRequest<RawResponse>(
-      `/api/v1/executions/${executionId}/ai-attempts/${attemptId}/raw-response`,
-    );
-    if (
-      epoch !== rawRequestEpoch ||
-      !session.sensitiveActive ||
-      detail.value?.id !== executionId
-    )
-      return;
-    rawResponses.value = { ...rawResponses.value, [attemptId]: result };
-  } catch (cause) {
-    if (epoch === rawRequestEpoch && session.sensitiveActive) {
-      message.value = errorMessage(cause);
-      messageIsError.value = true;
-    }
-  } finally {
-    responseLoadingId.value = null;
-  }
-}
-async function copyRawResponse(attemptId: string) {
-  const response = rawResponses.value[attemptId];
-  if (!session.sensitiveActive || !response) return;
-  try {
-    await navigator.clipboard.writeText(response.body);
-    message.value = response.truncated
-      ? "已复制保留的响应片段（已截断）。"
-      : "原始响应已复制。";
-    messageIsError.value = false;
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  }
-}
 async function anchorExecutionEntry() {
   // Explicit section links win; query-only links should return to the list when
   // the detail closes. SectionNavigation owns scrolling and async re-anchoring.
-  if (!route.hash)
+  if (!route.hash) {
     await router.replace({ query: route.query, hash: "#executions" });
+  }
 }
+
 async function loadSelected() {
   await load(true);
   const executionId = route.query.executionId;
@@ -592,6 +162,7 @@ async function loadSelected() {
   }
   if (typeof executionId === "string") await inspect(executionId);
 }
+
 async function closeRecoveryQueue() {
   if (!session.sensitiveActive || recoveryBusy.value || !recoveryOnly.value)
     return;
@@ -602,8 +173,7 @@ async function closeRecoveryQueue() {
   )
     return;
   recoveryBusy.value = true;
-  message.value = "";
-  messageIsError.value = false;
+  clear();
   try {
     const result = await apiRequest<{ closedCount: number }>(
       "/api/v1/executions/recovery/close",
@@ -611,10 +181,11 @@ async function closeRecoveryQueue() {
     );
     clearDetail();
     const refreshed = await executionPager.first().catch(() => false);
-    message.value = `已批量关闭 ${result.closedCount} 条任务。${refreshed ? "" : "列表刷新失败，请手动刷新。"}`;
+    showInfo(
+      `已批量关闭 ${result.closedCount} 条任务。${refreshed ? "" : "列表刷新失败，请手动刷新。"}`,
+    );
   } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
+    showError(cause);
   } finally {
     recoveryBusy.value = false;
   }
@@ -636,8 +207,7 @@ async function recover(action: "retry" | "close") {
   )
     return;
   recoveryBusy.value = true;
-  message.value = "";
-  messageIsError.value = false;
+  clear();
   try {
     const result = await apiRequest<ExecutionDetail>(
       `/api/v1/executions/${detail.value.id}/${action}`,
@@ -645,16 +215,17 @@ async function recover(action: "retry" | "close") {
     );
     detail.value = result;
     if (await executionPager.refresh()) {
-      message.value =
-        action === "retry" ? "已创建并执行恢复尝试。" : "执行已人工关闭。";
+      showInfo(
+        action === "retry" ? "已创建并执行恢复尝试。" : "执行已人工关闭。",
+      );
     }
   } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
+    showError(cause);
   } finally {
     recoveryBusy.value = false;
   }
 }
+
 watch(
   () => route.query.attention,
   async () => {
@@ -673,74 +244,7 @@ watch(
     }
   },
 );
-watch(
-  () => detail.value !== null,
-  async (open) => {
-    if (open) {
-      if (
-        detailReturnFocus === null &&
-        document.activeElement instanceof HTMLElement
-      ) {
-        detailReturnFocus = document.activeElement;
-      }
-      pageOverflowBeforeDetail = document.body.style.overflow;
-      applicationRoot = document.getElementById("app");
-      applicationRootWasInert = applicationRoot?.hasAttribute("inert") ?? false;
-      applicationRoot?.setAttribute("inert", "");
-      document.body.style.overflow = "hidden";
-      await nextTick();
-      detailDialog.value?.focus({ preventScroll: true });
-      if (unknownOnly.value)
-        document
-          .getElementById("execution-outbound")
-          ?.scrollIntoView({ block: "start" });
-      return;
-    }
-    document.body.style.overflow = pageOverflowBeforeDetail;
-    if (!applicationRootWasInert) applicationRoot?.removeAttribute("inert");
-    applicationRoot = null;
-    detailReturnFocus?.focus();
-    detailReturnFocus = null;
-  },
-);
-function onKeydown(event: KeyboardEvent) {
-  if (document.querySelector("dialog[open]")) return;
-  const dialog = detail.value === null ? null : detailDialog.value;
-  if (dialog === null) return;
-  if (event.key === "Escape") {
-    if (detail.value !== null) clearDetail();
-    return;
-  }
-  if (event.key !== "Tab") return;
-  const focusable = Array.from(
-    dialog.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    ),
-  );
-  if (focusable.length === 0) {
-    event.preventDefault();
-    dialog.focus();
-    return;
-  }
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (
-    event.shiftKey &&
-    (document.activeElement === first || document.activeElement === dialog)
-  ) {
-    event.preventDefault();
-    last?.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first?.focus();
-  }
-}
-window.addEventListener("keydown", onKeydown);
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKeydown);
-  document.body.style.overflow = pageOverflowBeforeDetail;
-  if (!applicationRootWasInert) applicationRoot?.removeAttribute("inert");
-});
+
 // Keep in-flight executions current: refresh the visible page while any row
 // is still active, the tab is visible and no detail dialog is open.
 let activeRefreshTimer: number | null = null;
@@ -776,19 +280,10 @@ watch(
 watch(
   () => session.sensitiveActive,
   (active) => {
-    if (active) {
-      void changePage(resetAuditPage);
-    } else {
-      auditPager.clear();
-      rawRequestEpoch += 1;
-      rawRequests.value = {};
-      rawResponses.value = {};
-    }
+    if (active) void changePage(() => auditPager.first());
+    else auditPager.clear();
   },
 );
-function resetAuditPage(): Promise<boolean> {
-  return auditPager.first();
-}
 </script>
 
 <template>
@@ -813,7 +308,7 @@ function resetAuditPage(): Promise<boolean> {
       <DismissibleMessage
         v-if="message"
         :error="messageIsError"
-        @close="message = ''"
+        @close="clear"
         >{{ message }}</DismissibleMessage
       >
       <section id="executions" class="admin-panel">
@@ -1007,1080 +502,14 @@ function resetAuditPage(): Promise<boolean> {
       />
     </div>
   </main>
-  <Teleport to="body">
-    <div
-      v-if="detail"
-      class="execution-detail-backdrop"
-      @click.self="clearDetail"
-    >
-      <section
-        ref="detailDialog"
-        class="execution-detail-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="execution-detail-title"
-        tabindex="-1"
-      >
-        <header class="execution-detail-header">
-          <div class="execution-detail-heading">
-            <p class="card-kicker">{{ detail.correlationId }}</p>
-            <h2
-              id="execution-detail-title"
-              :title="`${detail.workflowName} · v${detail.workflowVersion}`"
-            >
-              {{ detail.workflowName }} · v{{ detail.workflowVersion }}
-            </h2>
-            <p v-if="detail.retryOfExecutionId" class="keyline">
-              恢复自 {{ detail.retryOfExecutionId }} · 第
-              {{ detail.recoveryAttempt }} 次
-            </p>
-          </div>
-          <div class="row-actions execution-detail-actions">
-            <button
-              v-if="canOperate"
-              class="button secondary"
-              :disabled="
-                !session.sensitiveActive || retryBlocked || recoveryBusy
-              "
-              :title="recoveryBusy ? '恢复请求处理中' : retryTitle"
-              @click="recover('retry')"
-            >
-              <RotateCcw :size="15" />{{
-                recoveryBusy ? "处理中…" : "人工重试"
-              }}</button
-            ><button
-              v-if="canOperate"
-              class="button danger-ghost"
-              :disabled="!session.sensitiveActive || recoveryBusy"
-              @click="recover('close')"
-            >
-              <XCircle :size="15" />{{
-                recoveryBusy ? "处理中…" : "人工关闭"
-              }}</button
-            ><button
-              class="icon-button execution-detail-close"
-              type="button"
-              title="关闭执行详情"
-              aria-label="关闭执行详情"
-              @click="clearDetail"
-            >
-              <X :size="19" />
-            </button>
-          </div>
-        </header>
-        <div class="execution-detail-body">
-          <ExecutionTriggerMessage
-            :key="detail.id"
-            :execution-id="detail.id"
-            :source-message-id="detail.sourceMessageId"
-            :scheduled="Boolean(detail.triggerEvent)"
-            :chat-name="
-              detail.chatDisplayName ?? detail.providerChatId ?? '未知聊天'
-            "
-          />
-          <ExecutionTimingSummary :timing="detail.timing" />
-          <section class="context-snapshot-card">
-            <h3>本次 Bot 角色</h3>
-            <p v-if="detail.botIdentity">
-              {{ detail.botIdentity.nickname ?? "未命名 Bot" }} · 工作流
-              {{ detail.botIdentity.workflowId }} · 配置版本
-              {{ detail.botIdentity.version }}
-            </p>
-            <p v-else>未记录角色身份</p>
-            <p v-if="!detail.triggerEvent">
-              消息触发方式：{{
-                detail.messageMatchSource === "reply"
-                  ? "回复 Bot 消息"
-                  : detail.messageMatchSource === "ordinary"
-                    ? "原条件匹配"
-                    : "未记录"
-              }}
-            </p>
-            <p v-if="detail.reconciled">
-              消息来源：BlueBubbles
-              漏推，由消息补录对账补入后触发（补录时距发送不超过 10 分钟）
-            </p>
-          </section>
-          <section v-if="detail.contextSnapshot" class="context-snapshot-card">
-            <div class="context-snapshot-heading">
-              <div>
-                <h3>上下文读取</h3>
-                <p class="keyline">
-                  本次执行固定使用的历史窗口与触发消息边界。
-                </p>
-              </div>
-            </div>
-            <dl class="context-snapshot-grid">
-              <div>
-                <dt>聊天</dt>
-                <dd>
-                  {{ contextSnapshotValue(detail.contextSnapshot, "chatId") }}
-                </dd>
-              </div>
-              <div>
-                <dt>触发消息</dt>
-                <dd>
-                  M{{
-                    contextSnapshotValue(
-                      detail.contextSnapshot,
-                      "triggerMessageIndex",
-                    )
-                  }}
-                </dd>
-              </div>
-
-              <div>
-                <dt>实际上下文</dt>
-                <dd>
-                  {{
-                    contextSnapshotValue(
-                      detail.contextSnapshot,
-                      "contextCharacters",
-                    )
-                  }}
-                  字符
-                </dd>
-              </div>
-              <div>
-                <dt>历史裁剪</dt>
-                <dd>
-                  {{
-                    contextSnapshotValue(
-                      detail.contextSnapshot,
-                      "truncatedMessageCount",
-                    )
-                  }}
-                  条
-                </dd>
-              </div>
-            </dl>
-            <details v-if="detail.contextSnapshot.authorAttributions">
-              <summary>
-                消息作者归属（未知
-                {{ detail.contextSnapshot.unknownSelfCount ?? 0 }} 条，归属冲突
-                {{ detail.contextSnapshot.attributionConflictCount ?? 0 }} 条）
-              </summary>
-              <pre>{{
-                JSON.stringify(
-                  detail.contextSnapshot.authorAttributions,
-                  null,
-                  2,
-                )
-              }}</pre>
-            </details>
-            <p v-if="detail.contextSnapshot.chatSummaryRetired">
-              聊天摘要内容已随功能移除。
-            </p>
-            <p>
-              窗口移出：{{
-                coverageRangeText(detail.contextSnapshot, "windowEvicted")
-              }}
-            </p>
-            <p>
-              配置版本：{{
-                contextSnapshotValue(detail.contextSnapshot, "settingsVersion")
-              }}
-            </p>
-            <p>
-              保留原文：{{
-                coverageRangeText(detail.contextSnapshot, "retained")
-              }}
-            </p>
-            <p>
-              字符裁剪范围：{{
-                coverageRangeText(detail.contextSnapshot, "omitted")
-              }}
-            </p>
-            <p
-              v-if="detail.contextSnapshot.contextIncomplete === true"
-              class="context-snapshot-note"
-            >
-              本次上下文不完整。
-              <span
-                v-if="
-                  Array.isArray(detail.contextSnapshot.contextIncompleteReasons)
-                "
-              >
-                {{
-                  detail.contextSnapshot.contextIncompleteReasons
-                    .map((reason: string) =>
-                      reason === "window-evicted"
-                        ? "较早原文已移出上下文窗口"
-                        : reason === "history-trimmed"
-                          ? "历史原文因字符预算被裁剪"
-                          : reason === "character-overflow"
-                            ? "内容超过字符保护边界"
-                            : reason,
-                    )
-                    .join("；")
-                }}
-              </span>
-            </p>
-          </section>
-          <section v-if="detail.startupClosure" class="context-snapshot-note">
-            <strong>启动时自动关闭</strong>
-            <p>{{ detail.startupClosure.reason }}</p>
-            <p>
-              原状态：{{ detail.startupClosure.previousStatus }} ·
-              {{ formatDateTime(detail.startupClosure.closedAt) }}
-            </p>
-          </section>
-          <section
-            v-if="detail.triggerEvent?.idle"
-            class="context-snapshot-note"
-          >
-            <strong>空闲主动交流</strong>
-            <p v-if="idleReasonText(detail.errorCode)">
-              {{ idleReasonText(detail.errorCode) }}
-            </p>
-            <p>
-              本轮没有新的用户消息；活动代次
-              {{ detail.triggerEvent.idle.activityGeneration }}，历史独占上界
-              {{ detail.triggerEvent.idle.upperMessageIndex }}。
-            </p>
-          </section>
-          <section
-            v-if="detail.triggerEvent?.scheduled"
-            class="context-snapshot-note"
-          >
-            <strong>定时提醒</strong>
-            <p>
-              任务 {{ detail.triggerEvent.scheduled.taskId }}；计划时间
-              {{
-                detail.triggerEvent.scheduled.scheduledAt
-              }}。本轮到期重新生成提醒，没有新的用户消息。
-            </p>
-          </section>
-          <p
-            v-if="detail.detailsPurgedAt"
-            class="empty-panel compact"
-            role="status"
-          >
-            节点与工具明细已按保留期清理（{{
-              formatDateTime(detail.detailsPurgedAt)
-            }}）；执行记录、出站发送和用量统计仍保留。
-          </p>
-          <div class="trace-columns">
-            <section>
-              <h3>节点轨迹</h3>
-              <article
-                v-for="node in detail.nodes"
-                :key="node.id"
-                class="trace-item"
-              >
-                <span class="trace-dot" :class="node.status"></span>
-                <div>
-                  <strong :title="node.nodeType"
-                    >{{ node.nodeId }} ·
-                    {{ enumLabel("nodeType", node.nodeType) }}</strong
-                  >
-                  <p v-if="idleReasonText(node.outputSummary)">
-                    {{ idleReasonText(node.outputSummary) }}
-                  </p>
-                  <p>
-                    attempt {{ node.attempt }} · {{ node.durationMs ?? "—" }} ms
-                    ·
-                    {{ node.errorCode || node.status }}
-                  </p>
-                  <p v-if="replyOrderWait(node.outputSummary) !== null">
-                    等待前序回复
-                    {{ waitSeconds(replyOrderWait(node.outputSummary) ?? 0) }}
-                    秒
-                  </p>
-                  <p
-                    v-if="node.nodeType === 'load-context' && node.errorSummary"
-                    role="status"
-                  >
-                    {{ node.errorSummary }}
-                  </p>
-                  <AgentBudgetDetails
-                    v-if="node.nodeType === 'ai-chat'"
-                    :summary="node.outputSummary"
-                  />
-                  <details>
-                    <summary>脱敏摘要</summary>
-                    <pre>{{
-                      JSON.stringify(
-                        {
-                          input: node.inputSummary,
-                          output: node.outputSummary,
-                        },
-                        null,
-                        2,
-                      )
-                    }}</pre>
-                  </details>
-                </div>
-              </article>
-              <div
-                v-if="!detail.nodes.length && detail.detailsPurgedAt"
-                class="empty-panel compact"
-              >
-                节点明细已按保留期清理。
-              </div>
-            </section>
-            <section>
-              <h3>AI 路由决策</h3>
-              <article
-                v-for="trace in detail.aiRouteTraces"
-                :key="trace.id"
-                class="trace-item"
-              >
-                <Route :size="17" />
-                <div>
-                  <div class="provider-attempt-heading">
-                    <strong>
-                      {{ trace.routeName || "路由不可用" }} · v{{
-                        trace.routeVersion ?? "—"
-                      }}
-                    </strong>
-                    <span class="table-status" :class="trace.terminalStatus">
-                      {{ routeTracePhaseLabel(trace.phase) }}
-                    </span>
-                  </div>
-                  <p>
-                    {{
-                      trace.requestRequirements.hasImages
-                        ? "携带图片"
-                        : "纯文本"
-                    }}
-                    ·
-                    {{
-                      trace.requestRequirements.requiresTools
-                        ? "需要工具"
-                        : "无需工具"
-                    }}
-                    · 搜索
-                    {{ trace.requestRequirements.webSearch || "未请求" }} ·
-                    {{ trace.candidateDecisions.length }} 条候选决策 ·
-                    {{ trace.durationMs }} ms
-                  </p>
-                  <details>
-                    <summary>候选选择与跳过原因</summary>
-                    <div class="route-candidate-grid">
-                      <div
-                        v-for="(candidate, index) in trace.candidateDecisions"
-                        :key="candidate.providerId + ':' + index"
-                        class="route-candidate-item"
-                      >
-                        <span>
-                          #{{ candidate.configuredPosition }}
-                          {{ candidate.providerName || candidate.providerId }}
-                          <template v-if="candidate.model">
-                            · {{ candidate.model }}
-                          </template>
-                          ·
-                          {{
-                            candidate.round === null
-                              ? "预检"
-                              : `第 ${candidate.round} 轮`
-                          }}
-                          <template
-                            v-if="candidate.imageInputConfigured !== null"
-                          >
-                            · 图片
-                            {{
-                              candidate.imageInputConfigured ? "开启" : "关闭"
-                            }}
-                            / {{ candidate.imageInputProbe || "unknown" }}
-                          </template>
-                        </span>
-                        <span
-                          class="table-status"
-                          :class="routeDecisionStatusClass(candidate)"
-                        >
-                          {{ routeDecisionLabel(candidate) }}
-                        </span>
-                      </div>
-                    </div>
-                  </details>
-                </div>
-              </article>
-              <p v-if="!detail.aiRouteTraces.length" class="keyline">
-                {{
-                  detail.detailsPurgedAt
-                    ? "路由决策明细已按保留期清理。"
-                    : "历史执行未记录路由决策，不使用当前配置反推。"
-                }}
-              </p>
-            </section>
-            <section class="provider-attempt-section">
-              <h3>AI 请求详情</h3>
-              <article
-                v-for="item in detail.aiProviderAttempts"
-                :key="item.id"
-                class="trace-item"
-              >
-                <Route :size="17" />
-                <div>
-                  <p v-if="item.diagnostics?.imageInputs">
-                    {{
-                      item.diagnostics.imageInputs.dispatched
-                        ? "已发起请求"
-                        : "未发起请求"
-                    }}
-                    · 图片 {{ item.diagnostics.imageInputs.images.length }} 张
-                    <a
-                      v-for="image in item.diagnostics.imageInputs.images"
-                      :key="image.imageInputId"
-                      :href="`#image-input-${image.imageInputId}`"
-                      @click.prevent="scrollToImage(image.imageInputId)"
-                      >查看关联图片
-                    </a>
-                  </p>
-                  <p v-else>未记录图片关联信息</p>
-                  <div class="provider-attempt-heading">
-                    <strong>{{ item.providerName }} · {{ item.model }}</strong>
-                    <span class="provider-attempt-purpose">{{
-                      providerAttemptPurpose(item)
-                    }}</span>
-                  </div>
-                  <span class="keyline"
-                    >路由 v{{ item.routeVersion }} · Provider v{{
-                      item.providerVersion
-                    }}</span
-                  >
-                  <p>
-                    Agent 第 {{ item.agentTurn }} 轮 · 路由第
-                    {{ item.round }} 轮 / 顺序 {{ item.sequence }} ·
-                    {{ routeTracePhaseLabel(item.routePhase) }} ·
-                    {{ item.durationMs }} ms · 选择时
-                    {{ providerHealthLabel(item.selectionHealthState) }} → 结果
-                    {{ providerHealthLabel(item.healthState) }}
-                  </p>
-                  <span v-if="item.errorCode" class="table-status danger">{{
-                    [item.errorCategory, item.errorCode]
-                      .filter(Boolean)
-                      .join(" · ")
-                  }}</span>
-                  <span v-if="item.status === 'failed'" class="keyline"
-                    >{{ item.retryable ? "可重试" : "不可重试" }} ·
-                    {{
-                      item.fallbackAllowed ? "允许 Fallback" : "停止 Fallback"
-                    }}</span
-                  >
-                  <p v-if="item.diagnostics" class="keyline">
-                    HTTP {{ item.diagnostics.httpStatus ?? "—" }} · 请求
-                    {{ item.diagnostics.requestMessageCount }} 条消息 /
-                    {{ item.diagnostics.requestCharacters }} 字符 · 响应
-                    {{ item.diagnostics.responseBytes ?? "—" }} B · 可见输出
-                    {{ item.diagnostics.responseContentCharacters ?? "—" }}
-                    字符
-                  </p>
-                  <p v-if="item.diagnostics" class="keyline">
-                    Token：输入 {{ item.diagnostics.promptTokens ?? "—" }} ·
-                    输出 {{ item.diagnostics.completionTokens ?? "—" }} · 推理
-                    {{ item.diagnostics.reasoningTokens ?? "—" }} · 缓存命中
-                    {{ item.diagnostics.cachedPromptTokens ?? "—" }} · 缓存写入
-                    {{ item.diagnostics.cacheWritePromptTokens ?? "—" }} ·
-                    未命中
-                    {{ item.diagnostics.cacheMissPromptTokens ?? "—" }}
-                  </p>
-                  <span
-                    v-if="item.diagnostics?.providerRequestId"
-                    class="keyline"
-                    >Provider Request ID：{{
-                      item.diagnostics.providerRequestId
-                    }}</span
-                  >
-                  <span
-                    v-if="item.diagnostics?.responseFinishReason"
-                    class="keyline"
-                  >
-                    {{
-                      item.diagnostics.responseFinishReason === "length" ||
-                      item.diagnostics.responseFinishReason.startsWith(
-                        "incomplete",
-                      )
-                        ? "模型输出未完成 · "
-                        : ""
-                    }}Finish Reason：{{ item.diagnostics.responseFinishReason }}
-                    · 推理字段
-                    {{ item.diagnostics.responseReasoningCharacters ?? 0 }}
-                    字符</span
-                  >
-                  <details v-if="item.diagnostics" class="keyline">
-                    <summary>诊断标识</summary>
-                    <code
-                      >client={{
-                        item.diagnostics.clientRequestId || "—"
-                      }}</code
-                    >
-                    <code>request={{ item.diagnostics.requestHash }}</code>
-                    <code v-if="item.diagnostics.responseBodyHash"
-                      >response={{ item.diagnostics.responseBodyHash }}</code
-                    >
-                  </details>
-                  <div class="attempt-payloads">
-                    <details
-                      v-if="item.rawResponse?.status === 'available'"
-                      class="raw-request-diagnostic response-diagnostic"
-                      @toggle="
-                        ($event.currentTarget as HTMLDetailsElement).open &&
-                        !rawResponses[item.id] &&
-                        loadRawResponse(item.id)
-                      "
-                    >
-                      <summary>
-                        <span><FileJson :size="14" /> 响应与错误详情</span>
-                      </summary>
-                      <p
-                        v-if="responseLoadingId === item.id"
-                        class="raw-request-loading"
-                      >
-                        正在读取…
-                      </p>
-                      <template v-if="rawResponses[item.id]">
-                        <dl class="response-error-fields">
-                          <div>
-                            <dt>HTTP 状态</dt>
-                            <dd>{{ rawResponses[item.id]!.httpStatus }}</dd>
-                          </div>
-                          <div
-                            v-for="(value, key) in rawResponses[item.id]!.error"
-                            :key="key"
-                          >
-                            <dt>{{ key }}</dt>
-                            <dd>{{ value }}</dd>
-                          </div>
-                          <div
-                            v-for="(value, key) in rawResponses[item.id]!
-                              .requestIds"
-                            :key="key"
-                          >
-                            <dt>{{ key }}</dt>
-                            <dd>{{ value }}</dd>
-                          </div>
-                        </dl>
-                        <div class="response-body-heading">
-                          <strong>原始响应正文</strong
-                          ><button
-                            class="button tiny secondary"
-                            @click="copyRawResponse(item.id)"
-                          >
-                            <ClipboardCopy :size="14" />复制{{
-                              rawResponses[item.id]!.truncated ? "片段" : "正文"
-                            }}
-                          </button>
-                        </div>
-                        <p
-                          v-if="rawResponses[item.id]!.truncated"
-                          class="keyline"
-                        >
-                          响应共
-                          {{ rawResponses[item.id]!.bytes }} 字节，仅保留前 64
-                          KiB 以内内容，复制结果也已截断。
-                        </p>
-                        <pre>{{
-                          rawResponses[item.id]!.body || "（空响应正文）"
-                        }}</pre>
-                      </template>
-                      <LockedHint
-                        v-else-if="!session.sensitiveActive"
-                        reason="原始响应需要敏感操作授权。"
-                      />
-                    </details>
-                    <p v-else class="keyline raw-request-unavailable">
-                      当前实例无可用原始响应：可能尚未收到完整响应、未曾保存或缓存已过期。
-                    </p>
-                    <details
-                      v-if="item.rawRequest.status === 'available'"
-                      class="raw-request-diagnostic"
-                      @toggle="
-                        ($event.currentTarget as HTMLDetailsElement).open &&
-                        rawRequests[item.id] === undefined &&
-                        loadRawRequest(item.id)
-                      "
-                    >
-                      <summary>
-                        <span><FileJson :size="14" /> 原始请求报文</span>
-                        <button
-                          v-if="rawRequests[item.id] !== undefined"
-                          class="icon-button raw-request-copy"
-                          type="button"
-                          title="复制原始请求报文"
-                          aria-label="复制原始请求报文"
-                          @click.prevent.stop="copyRawRequest(item.id)"
-                        >
-                          <ClipboardCopy :size="14" />
-                        </button>
-                      </summary>
-                      <div
-                        v-if="rawRequestLoadingId === item.id"
-                        class="raw-request-loading"
-                      >
-                        <LoaderCircle :size="14" class="spin" /> 正在读取…
-                      </div>
-                      <pre v-else-if="rawRequests[item.id] !== undefined">{{
-                        rawRequests[item.id]
-                      }}</pre>
-                      <LockedHint
-                        v-else-if="!session.sensitiveActive"
-                        reason="原始请求报文需要敏感操作授权。"
-                      />
-                    </details>
-                    <p v-else class="keyline raw-request-unavailable">
-                      当前实例未保留此原始请求报文。可能未曾保存、应用已重启、超出最近
-                      20 个执行，或由其他实例处理。
-                    </p>
-                  </div>
-                  <details
-                    v-if="item.diagnostics?.requestTrace"
-                    class="cache-diagnostic"
-                  >
-                    <summary>
-                      <span>缓存诊断</span>
-                      <span class="cache-diagnostic-verdict">{{
-                        cacheStructureLabel(item.diagnostics.requestTrace)
-                      }}</span>
-                    </summary>
-                    <div class="cache-diagnostic-grid">
-                      <div>
-                        <span>请求结构</span>
-                        <strong
-                          >{{
-                            item.diagnostics.requestTrace.previousItemCount ??
-                            "—"
-                          }}
-                          →
-                          {{ item.diagnostics.requestTrace.items.length }}
-                          项</strong
-                        >
-                      </div>
-                      <div>
-                        <span>共同前缀</span>
-                        <strong
-                          >{{
-                            item.diagnostics.requestTrace
-                              .sharedPrefixItemCount ?? "—"
-                          }}
-                          项 ·
-                          {{
-                            percent(
-                              item.diagnostics.requestTrace
-                                .sharedPrefixItemCount,
-                              item.diagnostics.requestTrace.previousItemCount,
-                            )
-                          }}</strong
-                        >
-                      </div>
-                      <div>
-                        <span>固定缓存键</span>
-                        <strong>{{
-                          item.diagnostics.requestTrace.cacheKeyHash === null
-                            ? "未启用"
-                            : item.diagnostics.requestTrace
-                                  .cacheKeyMatchesPrevious === null
-                              ? "已启用 · 待对比"
-                              : item.diagnostics.requestTrace
-                                    .cacheKeyMatchesPrevious
-                                ? "稳定"
-                                : "已变化"
-                        }}</strong>
-                      </div>
-                      <div>
-                        <span>Provider 实际命中</span>
-                        <strong
-                          >{{ item.diagnostics.cachedPromptTokens ?? "—" }} /
-                          {{ item.diagnostics.promptTokens ?? "—" }} Token ·
-                          {{
-                            percent(
-                              item.diagnostics.cachedPromptTokens,
-                              item.diagnostics.promptTokens,
-                            )
-                          }}</strong
-                        >
-                      </div>
-                    </div>
-                    <p class="cache-diagnostic-meta">
-                      接口 {{ item.diagnostics.requestTrace.apiKind }} · 配置{{
-                        item.diagnostics.requestTrace
-                          .configurationMatchesPrevious === null
-                          ? "待对比"
-                          : item.diagnostics.requestTrace
-                                .configurationMatchesPrevious
-                            ? "一致"
-                            : "变化"
-                      }}
-                      · 首个差异项：{{
-                        item.diagnostics.requestTrace.divergenceIndex === null
-                          ? "—"
-                          : item.diagnostics.requestTrace.divergenceIndex + 1
-                      }}
-                      · 区域：{{
-                        item.diagnostics.requestTrace.divergenceRegion ?? "—"
-                      }}
-                      · 原因：{{
-                        cacheDivergenceReasonLabel(
-                          item.diagnostics.requestTrace.divergenceReason,
-                        )
-                      }}
-                    </p>
-                    <details class="cache-diagnostic-details">
-                      <summary>逐项哈希与高级诊断</summary>
-                      <code
-                        >trace={{
-                          item.diagnostics.requestTrace.traceKeyHash
-                        }}</code
-                      >
-                      <code
-                        >config={{
-                          item.diagnostics.requestTrace.configurationHash
-                        }}</code
-                      >
-                      <code v-if="item.diagnostics.requestTrace.cacheKeyHash"
-                        >cache={{
-                          item.diagnostics.requestTrace.cacheKeyHash
-                        }}</code
-                      >
-                      <div class="request-trace-items">
-                        <div
-                          v-for="traceItem in item.diagnostics.requestTrace
-                            .items"
-                          :key="item.id + '-trace-' + traceItem.index"
-                          class="request-trace-item"
-                        >
-                          <strong
-                            >#{{ traceItem.index + 1 }} ·
-                            {{ traceItem.role }}</strong
-                          >
-                          <span
-                            >{{ traceItem.contentKinds.join(", ") || "text" }} ·
-                            文本 {{ traceItem.textCharacters }} 字符 · 图片
-                            {{ traceItem.imageCount }} 张 /
-                            {{ traceItem.imageBytes }} B</span
-                          >
-                          <code>item={{ traceItem.itemHash }}</code>
-                          <code>prefix={{ traceItem.prefixHash }}</code>
-                        </div>
-                      </div>
-                    </details>
-                  </details>
-                </div>
-              </article>
-              <div
-                v-if="!detail.aiProviderAttempts.length"
-                class="empty-panel compact"
-              >
-                本次执行没有 AI 调用。
-              </div>
-            </section>
-            <section>
-              <h3>AI 图片输入</h3>
-              <article
-                v-for="item in detail.aiImageInputs"
-                :id="`image-input-${item.id}`"
-                :key="item.id"
-                class="trace-item"
-              >
-                <Image :size="17" />
-                <div>
-                  <strong>{{ item.source }} · {{ item.status }}</strong>
-                  <ExecutionImageResult
-                    :execution-id="detail.id"
-                    :image-id="item.id"
-                    :diagnostic="item.diagnostics"
-                    :attempts="detail.aiProviderAttempts"
-                  />
-                  <p>
-                    {{ item.durationMs }} ms · {{ item.bytes ?? "—" }} B ·
-                    {{
-                      item.actualMimeType ||
-                      item.declaredMimeType ||
-                      "未知 MIME"
-                    }}
-                    · detail={{ item.detail }}
-                  </p>
-                  <span v-if="item.hostName" class="keyline"
-                    >主机：{{ item.hostName }}</span
-                  >
-                  <span v-if="item.errorCode" class="table-status danger">{{
-                    item.errorCode
-                  }}</span>
-                  <details class="keyline">
-                    <summary>诊断标识</summary>
-                    <code>source={{ item.sourceHash }}</code>
-                    <code>node={{ item.nodeId }}</code>
-                  </details>
-                </div>
-              </article>
-              <div
-                v-if="!detail.aiImageInputs.length"
-                class="empty-panel compact"
-              >
-                {{
-                  detail.detailsPurgedAt
-                    ? "图片输入明细已按保留期清理。"
-                    : "本次执行没有图片输入。"
-                }}
-              </div>
-            </section>
-            <section>
-              <h3>AI 工具调用</h3>
-              <article
-                v-for="item in detail.aiToolExecutions"
-                :key="item.id"
-                class="trace-item"
-              >
-                <Search :size="17" />
-                <div>
-                  <strong
-                    >{{
-                      pluginToolPresentation(item, detail.nodes)?.title ??
-                      scheduledToolName(item.toolName)
-                    }}
-                    · {{ item.status }}</strong
-                  >
-                  <p v-if="item.requestDetails?.kind === 'plugin'">
-                    插件：{{
-                      pluginToolPresentation(item, detail.nodes)?.plugin
-                    }}
-                    <span
-                      v-if="pluginToolPresentation(item, detail.nodes)?.server"
-                    >
-                      · MCP：{{
-                        pluginToolPresentation(item, detail.nodes)?.server
-                      }}
-                    </span>
-                  </p>
-                  <p
-                    v-if="
-                      (item.requestDetails?.kind === 'plugin' ||
-                        item.requestDetails?.kind === 'generated-attachment') &&
-                      pluginToolErrorLabel(item.errorCode)
-                    "
-                  >
-                    {{ pluginToolErrorLabel(item.errorCode) }}
-                  </p>
-                  <p v-if="pluginCommandErrorLabel(item.responseDetails)">
-                    {{ pluginCommandErrorLabel(item.responseDetails) }}
-                  </p>
-                  <div
-                    v-if="item.requestDetails?.kind === 'plugin'"
-                    class="muted"
-                  >
-                    <p>{{ pluginDeliveryLabel(item.responseDetails) }}</p>
-                    <div
-                      v-for="image in pluginImageRows(
-                        item.responseDetails,
-                        detail.aiProviderAttempts,
-                      )"
-                      :id="
-                        image.anchorId
-                          ? `image-input-${image.anchorId}`
-                          : undefined
-                      "
-                      :key="image.key"
-                      class="tool-image-diagnostic"
-                    >
-                      <strong>工具图片 · 第 {{ image.block }} 个内容块</strong>
-                      <p>{{ image.state }}</p>
-                      <p v-if="image.dimensions">
-                        {{ image.dimensions }} · {{ image.bytes }} 字节<span
-                          v-if="image.firstFrameOnly"
-                        >
-                          · 仅首帧</span
-                        >
-                      </p>
-                    </div>
-                    <p v-if="item.responseDetails?.diagnosticVersion === 1">
-                      本次交付
-                      {{ item.responseDetails.deliveredCharacters }} 字符 ·
-                      单次上限 {{ item.responseDetails.outputLimit }} · 剩余
-                      {{ item.responseDetails.remainingAfter }}
-                    </p>
-                    <p
-                      v-if="
-                        typeof item.responseDetails?.responseBytes === 'number'
-                      "
-                    >
-                      网络响应 {{ item.responseDetails.responseBytes }} 字节 ·
-                      整理后
-                      {{ item.responseDetails.normalizedCharacters }} 字符
-                    </p>
-                    <p v-if="item.responseDetails?.resultRef">
-                      结果引用：{{
-                        item.responseDetails.resultRef
-                      }}。正文仅运行期间暂存，结束后释放。
-                    </p>
-                    <p v-if="item.responseDetails?.parentToolCallId">
-                      来源工具调用：{{ item.responseDetails.parentToolCallId }}
-                    </p>
-                  </div>
-                  <p v-if="item.toolName === 'import_chat_attachment'">
-                    {{
-                      item.responseDetails?.outcome === "success"
-                        ? item.responseDetails?.target === "image_generator"
-                          ? "已导入生图插件，可用于改图。文件随任务清理。"
-                          : "已导入；分析结果请查看后续命令。文件随任务清理。"
-                        : "附件未完成导入。"
-                    }}
-                    <template v-if="item.responseDetails?.filename"
-                      >文件：{{ item.responseDetails.filename }}；</template
-                    >
-                    <template v-if="item.responseDetails?.sizeBytes"
-                      >大小：{{
-                        item.responseDetails.sizeBytes
-                      }}
-                      字节；</template
-                    >
-                    <template v-if="item.responseDetails?.reused"
-                      >复用本次任务已有文件。</template
-                    >
-                  </p>
-                  <p v-if="item.toolName === 'view_chat_image'">
-                    {{ imageToolLabel(item.responseDetails) }} ·
-                    {{ item.durationMs }} ms
-                    <span v-if="item.responseDetails?.image_ref">
-                      · {{ item.responseDetails.image_ref }}</span
-                    >
-                  </p>
-                  <p
-                    v-if="memoryToolLabel(item.toolName, item.responseDetails)"
-                  >
-                    {{ memoryToolLabel(item.toolName, item.responseDetails) }}
-                  </p>
-                  <p v-if="memeToolLabel(item.toolName, item.responseDetails)">
-                    {{ item.durationMs }} ms ·
-                    {{ memeToolLabel(item.toolName, item.responseDetails) }}
-                  </p>
-                  <p v-else-if="item.requestDetails?.kind === 'plugin'">
-                    {{ item.durationMs }} ms ·
-                    {{
-                      item.status === "succeeded"
-                        ? "工具执行成功"
-                        : "工具执行失败"
-                    }}
-                  </p>
-                  <p v-else>
-                    {{ item.durationMs }} ms · 结果
-                    {{ item.resultCount ?? "—" }} 条
-                  </p>
-                  <p
-                    v-if="
-                      typeof item.requestDetails?.orderingWaitMs === 'number'
-                    "
-                  >
-                    调用前等待操作顺序
-                    {{ waitSeconds(item.requestDetails.orderingWaitMs) }} 秒
-                  </p>
-                  <span v-if="item.errorCode" class="table-status danger">{{
-                    item.errorCode
-                  }}</span>
-                  <span
-                    v-else-if="item.responseDetails?.outcome === 'no_results'"
-                    class="table-status warning"
-                    title="AI_WEB_SEARCH_NO_RESULTS"
-                    >搜索无结果</span
-                  >
-                  <MemorySources
-                    v-if="
-                      typeof item.requestDetails?.retrievalId === 'string' &&
-                      Array.isArray(item.responseDetails?.sourceRefs)
-                    "
-                    :retrieval-id="item.requestDetails.retrievalId"
-                    :refs="
-                      item.responseDetails.sourceRefs.filter(
-                        (value): value is string => typeof value === 'string',
-                      )
-                    "
-                  />
-                  <details class="keyline">
-                    <summary>诊断标识</summary>
-                    <template v-if="item.requestDetails?.kind === 'plugin'">
-                      <code>tool={{ item.toolName }}</code>
-                      <code
-                        >plugin={{
-                          pluginToolPresentation(item, detail.nodes)?.id
-                        }}</code
-                      >
-                      <code
-                        >revision={{
-                          pluginToolPresentation(item, detail.nodes)?.revision
-                        }}</code
-                      >
-                    </template>
-                    <code>query={{ item.queryHash }}</code>
-                    <code>call={{ item.toolCallId }}</code>
-                  </details>
-                  <details
-                    v-if="item.requestDetails || item.responseDetails"
-                    class="keyline"
-                  >
-                    <summary>
-                      {{
-                        item.requestDetails?.kind === "plugin"
-                          ? "插件调用诊断"
-                          : "请求与返回诊断"
-                      }}
-                    </summary>
-                    <pre>{{
-                      JSON.stringify(
-                        {
-                          request: item.requestDetails,
-                          response: item.responseDetails,
-                        },
-                        null,
-                        2,
-                      )
-                    }}</pre>
-                  </details>
-                </div>
-              </article>
-              <div
-                v-if="!detail.aiToolExecutions.length"
-                class="empty-panel compact"
-              >
-                {{
-                  detail.detailsPurgedAt
-                    ? "工具调用明细已按保留期清理。"
-                    : "本次执行没有工具调用。"
-                }}
-              </div>
-            </section>
-            <section id="execution-outbound">
-              <h3>出站发送</h3>
-              <GeneratedImageDeliveries
-                :execution-id="detail.id"
-                :sensitive-active="session.sensitiveActive"
-              />
-              <MemeDeliveries
-                :execution-id="detail.id"
-                :sensitive-active="session.sensitiveActive"
-              />
-              <p
-                v-if="
-                  detail.status === 'closed' &&
-                  detail.deliveries.some((item) => item.status === 'unknown')
-                "
-                class="keyline"
-              >
-                {{
-                  detail.startupClosure
-                    ? "执行因进程中断自动关闭；发送结果仍未知，保留待核实提示，不自动重发。"
-                    : "执行已人工关闭；发送结果仍未知，不再自动重试，也不再计入待处理告警。"
-                }}
-              </p>
-              <article
-                v-for="item in detail.deliveries.filter(
-                  (delivery) => delivery.kind !== 'meme',
-                )"
-                :key="item.id"
-                class="trace-item"
-              >
-                <span class="trace-dot" :class="item.status"></span>
-                <div>
-                  <strong>{{ item.nodeId }} · {{ item.status }}</strong>
-                  <p>
-                    {{ item.attemptCount }} 次尝试 ·
-                    {{ item.errorCode || "无错误" }}
-                  </p>
-                </div>
-              </article>
-            </section>
-          </div>
-        </div>
-      </section>
-    </div>
-  </Teleport>
+  <ExecutionDetailDialog
+    :detail="detail"
+    :sensitive-active="session.sensitiveActive"
+    :recovery-busy="recoveryBusy"
+    :unknown-only="unknownOnly"
+    :return-focus-to="detailReturnFocus"
+    @close="clearDetail"
+    @recover="recover"
+    @feedback="onDialogFeedback"
+  />
 </template>

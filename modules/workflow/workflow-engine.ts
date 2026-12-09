@@ -1,7 +1,7 @@
 import { triggerType, type BackgroundWorkflowEvent } from "./workflow-event.js";
 import type { WorkflowEvent } from "./workflow-event.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
-import type { ContextMessage } from "../archive/archive-repository.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
+import type { ContextMessage } from "../archive/index.js";
 import {
   BoundedExecutionGate,
   type WorkflowGateStatus,
@@ -22,10 +22,7 @@ import type {
 } from "./workflow-repository.js";
 import { runtimeTimeZone } from "./context-time.js";
 import type { ConversationContextTrigger } from "./conversation-context-service.js";
-import type {
-  ReplyWakeDecision,
-  ReplyWakeStatus,
-} from "../ingestion/reply-wakeup.js";
+import type { ReplyWakeDecision, ReplyWakeStatus } from "../ingestion/index.js";
 import type {
   HistoryCoverage,
   ConversationContextSnapshot,

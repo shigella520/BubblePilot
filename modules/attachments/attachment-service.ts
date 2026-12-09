@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
-import { ChatImageSourceRepository } from "../ai/chat-image-source.js";
-import type { PluginSession } from "../plugins/plugin-session.js";
+import { ChatImageSourceRepository } from "../ai/index.js";
+import type { PluginSession } from "../plugins/index.js";
 import {
   AttachmentError,
   type AttachmentDownloader,
@@ -14,7 +14,7 @@ import {
   attachmentContextMessage,
   type AttachmentContextMessage,
 } from "./attachment-catalogue.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 export class AttachmentService {
   /**
    * Loads the quoted message's attachments so the directory can issue refs.

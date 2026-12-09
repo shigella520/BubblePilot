@@ -1,7 +1,4 @@
-import type {
-  AgentPluginCapability,
-  AgentPluginSession,
-} from "../ai/agent-capabilities.js";
+import type { AgentPluginCapability, AgentPluginSession } from "../ai/index.js";
 import { pluginGuidance } from "./plugin-guidance.js";
 import { PluginSession } from "./plugin-session.js";
 import type { PluginService } from "./plugin-service.js";

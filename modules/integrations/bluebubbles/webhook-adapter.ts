@@ -7,8 +7,8 @@ import {
   type MessageAttachment,
   type MessageEnvelope,
   type NormalizedInboundEvent,
-} from "../../ingestion/message-envelope.js";
-import { emptyLinkPreview } from "../../ingestion/link-preview.js";
+} from "../../ingestion/index.js";
+import { emptyLinkPreview } from "../../ingestion/index.js";
 
 const ADAPTER_VERSION = "1";
 

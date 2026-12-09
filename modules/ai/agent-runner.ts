@@ -13,7 +13,7 @@ import {
   AI_CHAT_INPUT_HARD_PAYLOAD_BYTES,
   aiChatInputPayloadBytes,
 } from "./input-payload.js";
-import { replyGuidance } from "../archive/message-revision.js";
+import { replyGuidance } from "../archive/index.js";
 import { safeBuiltinFailureCode } from "./tool-failure-code.js";
 import { restoreToolArguments } from "./tool-schema.js";
 import { chatImageProtocol } from "./chat-image-session.js";

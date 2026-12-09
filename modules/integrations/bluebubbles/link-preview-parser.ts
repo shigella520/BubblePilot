@@ -1,4 +1,4 @@
-import type { LinkPreviewItem } from "../../ingestion/link-preview.js";
+import type { LinkPreviewItem } from "../../ingestion/index.js";
 
 const maxObjects = 512;
 const maxDepth = 12;

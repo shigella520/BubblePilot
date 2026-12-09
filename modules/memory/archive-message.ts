@@ -1,9 +1,6 @@
-import type {
-  ReplyPreview,
-  RevisionState,
-} from "../archive/message-revision.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
-import type { MessageAuthor } from "../identity/bot-identity.js";
+import type { ReplyPreview, RevisionState } from "../archive/index.js";
+import type { MessageAttachment } from "../ingestion/index.js";
+import type { MessageAuthor } from "../identity/index.js";
 import {
   contentHash,
   type MemoryMessage,

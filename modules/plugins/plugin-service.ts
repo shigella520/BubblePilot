@@ -3,7 +3,7 @@ import {
   PluginToolSynchronizer,
   type ToolObservation,
 } from "./plugin-tool-synchronizer.js";
-import type { AttachmentHandling } from "../attachments/attachment-policy.js";
+import type { AttachmentHandling } from "../attachments/index.js";
 import {
   attachmentTargets,
   assertAttachmentBinding,
@@ -809,10 +809,7 @@ import {
   assertImageExportBinding,
   findImageExportTarget,
 } from "./plugin-image-exports.js";
-import {
-  type ImageReply,
-  needsFileExport,
-} from "../generated-images/image-policy.js";
+import { type ImageReply, needsFileExport } from "../generated-images/index.js";
 
 /** Keeps administrator ordering choices of tools that are still approved. */
 function orderingFor(

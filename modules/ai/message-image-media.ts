@@ -1,5 +1,5 @@
 import { sha256 } from "../shared/canonical-json.js";
-import type { ArchivedMessage } from "../archive/archive-repository.js";
+import type { ArchivedMessage } from "../archive/index.js";
 import {
   attachmentImageReference,
   isImageAttachment,

@@ -15,7 +15,8 @@ import {
 import { onMounted, reactive, ref } from "vue";
 
 import DismissibleMessage from "../components/DismissibleMessage.vue";
-import { apiRequest, errorMessage, jsonBody } from "../services/api";
+import { useAsyncFeedback } from "../composables/useAsyncFeedback";
+import { apiRequest, jsonBody } from "../services/api";
 import { useSessionStore } from "../stores/session";
 
 interface BlueBubblesSettings {
@@ -42,8 +43,7 @@ const testResult = ref<{
   code: string | null;
   message: string;
 } | null>(null);
-const message = ref("");
-const messageIsError = ref(false);
+const { message, messageIsError, run } = useAsyncFeedback();
 const current = ref<BlueBubblesSettings | null>(null);
 const form = reactive({
   serverUrl: "",
@@ -68,71 +68,58 @@ function apply(value: BlueBubblesSettings) {
   form.openGraphTimeoutMs = value.openGraphTimeoutMs;
 }
 
-async function load() {
-  if (busy.value) return;
-  busy.value = true;
-  message.value = "";
-  try {
+function load() {
+  return run(busy, async () =>
     apply(
       await apiRequest<BlueBubblesSettings>("/api/v1/integrations/bluebubbles"),
-    );
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    busy.value = false;
-  }
+    ),
+  );
 }
 
-async function save() {
-  if (!session.sensitiveActive || saveBusy.value || current.value === null)
-    return;
-  saveBusy.value = true;
-  message.value = "";
-  try {
-    const value = await apiRequest<BlueBubblesSettings>(
-      "/api/v1/integrations/bluebubbles",
-      {
-        method: "PUT",
-        body: jsonBody({
-          serverUrl: form.serverUrl,
-          ...(form.accessToken ? { accessToken: form.accessToken } : {}),
-          ...(form.webhookSecret ? { webhookSecret: form.webhookSecret } : {}),
-          sendMethod: form.sendMethod,
-          requestTimeoutMs: form.requestTimeoutMs,
-          linkPreviewEnabled: form.linkPreviewEnabled,
-          openGraphFallbackEnabled: form.openGraphFallbackEnabled,
-          openGraphTimeoutMs: form.openGraphTimeoutMs,
-          expectedVersion: current.value.version,
-        }),
-      },
-    );
-    apply(value);
-    message.value = "BlueBubbles 配置已保存并立即生效。";
-    messageIsError.value = false;
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    saveBusy.value = false;
-  }
+function save() {
+  if (!session.sensitiveActive || current.value === null) return;
+  const expectedVersion = current.value.version;
+  return run(
+    saveBusy,
+    async () =>
+      apply(
+        await apiRequest<BlueBubblesSettings>(
+          "/api/v1/integrations/bluebubbles",
+          {
+            method: "PUT",
+            body: jsonBody({
+              serverUrl: form.serverUrl,
+              ...(form.accessToken ? { accessToken: form.accessToken } : {}),
+              ...(form.webhookSecret
+                ? { webhookSecret: form.webhookSecret }
+                : {}),
+              sendMethod: form.sendMethod,
+              requestTimeoutMs: form.requestTimeoutMs,
+              linkPreviewEnabled: form.linkPreviewEnabled,
+              openGraphFallbackEnabled: form.openGraphFallbackEnabled,
+              openGraphTimeoutMs: form.openGraphTimeoutMs,
+              expectedVersion,
+            }),
+          },
+        ),
+      ),
+    { successMessage: "BlueBubbles 配置已保存并立即生效。" },
+  );
 }
 
-async function testConnection() {
-  if (!session.sensitiveActive || testBusy.value) return;
-  testBusy.value = true;
+function testConnection() {
+  if (!session.sensitiveActive) return;
   testResult.value = null;
-  try {
-    testResult.value = await apiRequest<typeof testResult.value>(
-      "/api/v1/integrations/bluebubbles/test",
-      { method: "POST" },
-    );
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    testBusy.value = false;
-  }
+  return run(
+    testBusy,
+    async () => {
+      testResult.value = await apiRequest<typeof testResult.value>(
+        "/api/v1/integrations/bluebubbles/test",
+        { method: "POST" },
+      );
+    },
+    { clearBefore: false },
+  );
 }
 
 onMounted(load);

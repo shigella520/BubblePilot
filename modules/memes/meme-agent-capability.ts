@@ -1,7 +1,4 @@
-import type {
-  AgentMemeCapability,
-  AgentMemeSession,
-} from "../ai/agent-capabilities.js";
+import type { AgentMemeCapability, AgentMemeSession } from "../ai/index.js";
 import { memeDiagnostics } from "./meme-diagnostics.js";
 import { memeProtocol } from "./meme-protocol.js";
 import { MemeToolSession } from "./meme-tools.js";

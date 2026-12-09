@@ -1,8 +1,5 @@
-import type {
-  AgentMemoryCapability,
-  AgentMemorySession,
-} from "../ai/agent-capabilities.js";
-import type { AgentToolRegistry } from "../ai/agent-tool-registry.js";
+import type { AgentMemoryCapability, AgentMemorySession } from "../ai/index.js";
+import type { AgentToolRegistry } from "../ai/index.js";
 import { chatCountDiagnostics } from "./chat-count-diagnostics.js";
 import {
   memoryTools,

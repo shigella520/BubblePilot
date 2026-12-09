@@ -2,8 +2,8 @@ import type {
   AgentAttachmentCapability,
   AgentAttachmentSession,
   AgentPluginSession,
-} from "../ai/agent-capabilities.js";
-import type { PluginSession } from "../plugins/plugin-session.js";
+} from "../ai/index.js";
+import type { PluginSession } from "../plugins/index.js";
 import {
   attachmentCatalogueGuidance,
   initialAttachmentCatalogue,

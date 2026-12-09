@@ -1,9 +1,6 @@
 import type { Pool } from "pg";
-import type {
-  AutomationOutcome,
-  ArchiveRepository,
-} from "../archive/archive-repository.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { AutomationOutcome, ArchiveRepository } from "../archive/index.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 import type { ConversationContextTrigger } from "./conversation-context-service.js";
 import type { AutomationOptions, AutomationResult } from "./workflow-engine.js";
 

@@ -1,4 +1,4 @@
-import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
+import { chatDisplayNameSql } from "../archive/index.js";
 import type { BotIdentity } from "./bot-identity.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";

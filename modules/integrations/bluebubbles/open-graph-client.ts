@@ -1,6 +1,6 @@
 import { loadBuffer } from "cheerio";
 
-import type { LinkPreviewItem } from "../../ingestion/link-preview.js";
+import type { LinkPreviewItem } from "../../ingestion/index.js";
 import {
   fetchPublicResource,
   MAX_PUBLIC_RESOURCE_BYTES,

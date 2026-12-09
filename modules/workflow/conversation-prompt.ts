@@ -1,14 +1,14 @@
-import type { ContextMessage } from "../archive/archive-repository.js";
-import { promptMessage, type PromptAttachment } from "../ai/prompt-xml.js";
-import { messageAuthor } from "../identity/bot-identity.js";
+import type { ContextMessage } from "../archive/index.js";
+import { promptMessage, type PromptAttachment } from "../ai/index.js";
+import { messageAuthor } from "../identity/index.js";
 import {
   attachmentImageReference,
   isImageAttachment,
   linkPreviewImageReference,
-} from "../ai/image-reference.js";
+} from "../ai/index.js";
 import { sha256 } from "../shared/canonical-json.js";
 import { modelTimestamp } from "./context-time.js";
-import { replyForModel } from "../archive/message-revision.js";
+import { replyForModel } from "../archive/index.js";
 
 export function conversationMessageContent(
   message: ContextMessage,

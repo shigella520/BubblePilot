@@ -1,5 +1,5 @@
-import type { LinkPreviewItem } from "../ingestion/link-preview.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { LinkPreviewItem } from "../ingestion/index.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 
 export type ImageSummarySourceType = "attachment" | "link-preview";
 export type ImageSummaryStatus =

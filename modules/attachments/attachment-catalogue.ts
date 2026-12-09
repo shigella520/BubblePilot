@@ -1,6 +1,6 @@
 import { modelTimestamp } from "../shared/local-time.js";
-import type { ContextMessage } from "../archive/archive-repository.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { ContextMessage } from "../archive/index.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 import type { AttachmentListing } from "./attachment-policy.js";
 import {
   attachmentPageSize,

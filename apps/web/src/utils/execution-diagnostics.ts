@@ -1,3 +1,209 @@
+import type { ApiSchema } from "../services/api";
+import type { ExecutionTiming } from "./execution-timing";
+
+export type AiRouteTrace = ApiSchema<"AiRouteTrace">;
+
+export interface ExecutionSummary {
+  workflowId?: string;
+  sourceMessageId?: string | null;
+  timing?: ExecutionTiming;
+  startedAt?: string | null;
+  messageMatchSource?: "ordinary" | "reply" | null;
+  /** Triggered by a message that message reconciliation added. */
+  reconciled?: boolean;
+  triggerEvent?: {
+    schemaVersion: string;
+    scheduled?: {
+      taskId: string;
+      scheduledAt: string;
+      upperMessageIndex: string;
+    };
+    idle?: {
+      triggeredAt: string;
+      activityGeneration: string;
+      upperMessageIndex: string;
+    };
+  } | null;
+  id: string;
+  providerChatId: string | null;
+  chatDisplayName: string | null;
+  workflowName: string;
+  workflowVersion: number;
+  triggerName: string;
+  status: string;
+  retryOfExecutionId: string | null;
+  recoveryAttempt: number;
+  currentNodeId: string | null;
+  startupClosure?: {
+    reason: string;
+    closedAt: string;
+    previousStatus: string;
+  } | null;
+  errorCode: string | null;
+  nextRetryAt: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  calledModels?: string[];
+  cachedPromptTokens: number | null;
+  cacheEligiblePromptTokens: number;
+  cacheHitRate: number | null;
+  contextSnapshot: Record<string, unknown> | null;
+  /** Node / tool / route / image-input details removed by retention. */
+  detailsPurgedAt?: string | null;
+  botIdentity?: {
+    workflowId: string;
+    nickname: string | null;
+    version: number;
+  } | null;
+}
+
+export interface ExecutionDetail extends ExecutionSummary {
+  correlationId: string;
+  nodes: Array<{
+    id: string;
+    nodeId: string;
+    nodeType: string;
+    attempt: number;
+    status: string;
+    durationMs: number | null;
+    errorCode: string | null;
+    inputSummary: unknown;
+    outputSummary: unknown;
+    errorSummary: string | null;
+  }>;
+  deliveries: Array<{
+    kind?: "text" | "meme" | "generated_image";
+    id: string;
+    nodeId: string;
+    status: string;
+    attemptCount: number;
+    errorCode: string | null;
+  }>;
+  aiProviderAttempts: Array<{
+    id: string;
+    purpose: "workflow-reply" | "image-summary" | "meme-summary";
+    routeTraceId: string | null;
+    routePhase: AiRouteTrace["phase"];
+    nodeId: string;
+    routeId: string;
+    routeVersion: number;
+    providerId: string;
+    providerName: string;
+    providerVersion: number;
+    model: string;
+    agentTurn: number;
+    round: number;
+    sequence: number;
+    status: string;
+    selectionHealthState: string;
+    healthState: string;
+    durationMs: number;
+    errorCategory: string | null;
+    errorCode: string | null;
+    retryable: boolean | null;
+    fallbackAllowed: boolean | null;
+    rawResponse?: { status: "available" | "unavailable" };
+    rawRequest: { status: "available" | "unavailable" };
+    diagnostics: {
+      imageInputs?: {
+        version: 1;
+        dispatched: boolean;
+        images: { imageInputId: string; contentHash: string }[];
+      } | null;
+      clientRequestId: string | null;
+      providerRequestId: string | null;
+      httpStatus: number | null;
+      requestHash: string;
+      requestMessageCount: number;
+      requestCharacters: number;
+      responseBytes: number | null;
+      responseBodyHash: string | null;
+      responseFinishReason: string | null;
+      responseContentCharacters: number | null;
+      responseReasoningCharacters: number | null;
+      promptTokens: number | null;
+      completionTokens: number | null;
+      reasoningTokens: number | null;
+      totalTokens: number | null;
+      cachedPromptTokens: number | null;
+      cacheWritePromptTokens: number | null;
+      cacheMissPromptTokens: number | null;
+      requestTrace?: {
+        traceKeyHash: string;
+        apiKind: "chat-completions" | "responses";
+        requestHash: string;
+        configurationHash: string;
+        previousRequestHash: string | null;
+        previousItemCount: number | null;
+        sharedPrefixItemCount: number | null;
+        configurationMatchesPrevious: boolean | null;
+        previousRequestIsExactPrefix: boolean | null;
+        cacheKeyHash: string | null;
+        cacheKeyMatchesPrevious: boolean | null;
+        divergenceIndex: number | null;
+        divergenceRegion: string | null;
+        divergenceReason: string | null;
+        items: Array<{
+          index: number;
+          role: string;
+          contentKinds: string[];
+          textCharacters: number;
+          imageCount: number;
+          imageBytes: number;
+          historyMessageIdHash?: string | null;
+          textHash?: string;
+          imageContentHash?: string | null;
+          linkPreviewHash?: string | null;
+          itemHash: string;
+          prefixHash: string;
+          region: string;
+        }>;
+      } | null;
+    } | null;
+  }>;
+  aiRouteTraces: AiRouteTrace[];
+  aiToolExecutions: Array<{
+    id: string;
+    nodeId: string;
+    providerId: string;
+    toolCallId: string;
+    toolName: string;
+    status: string;
+    durationMs: number;
+    resultCount: number | null;
+    queryHash: string;
+    errorCode: string | null;
+    requestDetails: Record<string, unknown> | null;
+    responseDetails: Record<string, unknown> | null;
+    createdAt: string;
+  }>;
+  aiImageInputs: Array<{
+    diagnostics?: {
+      imageRef: string;
+      messageId: string;
+      trigger: string;
+      toolCallId: string | null;
+      round: number;
+      width: number | null;
+      height: number | null;
+      contentHash: string;
+    } | null;
+    id: string;
+    nodeId: string;
+    source: "attachment" | "link-preview";
+    sourceHash: string;
+    hostName: string | null;
+    status: "succeeded" | "skipped" | "failed";
+    declaredMimeType: string | null;
+    actualMimeType: string | null;
+    bytes: number | null;
+    durationMs: number;
+    detail: "low" | "high" | "auto";
+    errorCode: string | null;
+    createdAt: string;
+  }>;
+}
+
 export interface RouteTracePhaseLike {
   phase: "standard" | "image-original" | "image-degraded";
 }

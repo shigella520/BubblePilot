@@ -3,7 +3,7 @@ import {
   replyFileTypes,
   allowedReplyFileTypes,
   type ReplyFileType,
-} from "../generated-images/image-policy.js";
+} from "../generated-images/index.js";
 import { pluginError, type InstalledPlugin } from "./plugin-types.js";
 import {
   requiredTransportTools,

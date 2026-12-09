@@ -4,8 +4,8 @@ import type { AiToolDefinition } from "./ai-types.js";
 import type { AiImageInputRecordInput } from "./ai-types.js";
 import { randomUUID } from "node:crypto";
 import { sha256 } from "../shared/canonical-json.js";
-import type { ContextMessage } from "../archive/archive-repository.js";
-import type { WorkflowEvent } from "../workflow/workflow-event.js";
+import type { ContextMessage } from "../archive/index.js";
+import type { WorkflowEvent } from "../workflow/index.js";
 import { AgentToolTimeout, type AgentToolContext } from "./agent-budget.js";
 import type {
   AgentToolRegistry,

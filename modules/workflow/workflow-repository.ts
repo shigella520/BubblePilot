@@ -3,15 +3,15 @@ import type {
   BackgroundWorkflowEvent,
   WorkflowEvent,
 } from "./workflow-event.js";
-import type { BotIdentity } from "../identity/bot-identity.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { BotIdentity } from "../identity/index.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 import type { ConversationContextTrigger } from "./conversation-context-service.js";
 import type { TriggerConditions } from "./trigger-matcher.js";
 import type {
   MessageMatchSource,
   ReplyWakeChoice,
   ReplyWakeSnapshot,
-} from "../ingestion/reply-wakeup.js";
+} from "../ingestion/index.js";
 import type {
   WorkflowDefinition,
   WorkflowNode,

@@ -3,12 +3,12 @@ import Ajv2019 from "ajv/dist/2019.js";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { ValidateFunction } from "ajv";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
-import type { AiToolDefinition } from "../ai/ai-types.js";
+import type { AiToolDefinition } from "../ai/index.js";
 import {
   compatibleToolParameters,
   strictToolParameters,
   ToolSchemaError,
-} from "../ai/tool-schema.js";
+} from "../ai/index.js";
 import { ApplicationError } from "../shared/errors.js";
 import { pluginError } from "./plugin-types.js";
 

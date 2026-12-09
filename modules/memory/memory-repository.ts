@@ -1,5 +1,5 @@
-import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
-import { executionPolicy } from "../ai/execution-policy.js";
+import { chatDisplayNameSql } from "../archive/index.js";
+import { executionPolicy } from "../ai/index.js";
 import {
   memoryMessage,
   messageColumns,

@@ -1,10 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
 import type { SettingsCipher } from "../shared/settings-cipher.js";
-import type {
-  ReplyGateway,
-  DeliveryResult,
-} from "../integrations/bluebubbles/reply-gateway.js";
+import type { ReplyGateway, DeliveryResult } from "../integrations/index.js";
 import type { MemeService } from "./meme-service.js";
 import type { SelectedMeme } from "./meme-types.js";
 interface Part {

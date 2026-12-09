@@ -7,16 +7,16 @@ import { countPageCharacters } from "./chat-count-buckets.js";
 import {
   attachmentPageSize,
   type AttachmentListing,
-} from "../attachments/attachment-policy.js";
+} from "../attachments/index.js";
 import type { ChatMessageQuery } from "./chat-query-types.js";
-import type { HistoricalImageCandidate } from "../ai/chat-image-session.js";
-import { isImageAttachment } from "../ai/image-reference.js";
+import type { HistoricalImageCandidate } from "../ai/index.js";
+import { isImageAttachment } from "../ai/index.js";
 import { sha256 } from "../shared/canonical-json.js";
-import { executionPolicy } from "../ai/execution-policy.js";
+import { executionPolicy } from "../ai/index.js";
 import {
   messageRevisionNotice,
   visibleRevisionText,
-} from "../archive/message-revision.js";
+} from "../archive/index.js";
 import { modelTimestamp } from "../shared/local-time.js";
 import { z } from "zod";
 import {
@@ -36,8 +36,8 @@ import {
   AgentToolTimeout,
   fitToolOutput,
   type AgentToolContext,
-} from "../ai/agent-budget.js";
-import { defaultAgentSettings } from "../ai/agent-settings-types.js";
+} from "../ai/index.js";
+import { defaultAgentSettings } from "../ai/index.js";
 import { hashJson } from "../shared/canonical-json.js";
 import { randomUUID } from "node:crypto";
 import { ApplicationError } from "../shared/errors.js";
@@ -82,8 +82,8 @@ import {
   type EvidenceMessage,
   type MemorySearchResult,
 } from "./memory-types.js";
-import type { AiToolDefinition } from "../ai/ai-types.js";
-import { toolArgumentIssues } from "../ai/tool-argument-errors.js";
+import type { AiToolDefinition } from "../ai/index.js";
+import { toolArgumentIssues } from "../ai/index.js";
 import { chatQueryValidationRules } from "./chat-query-types.js";
 import { memorySearchValidationRules } from "./memory-types.js";
 

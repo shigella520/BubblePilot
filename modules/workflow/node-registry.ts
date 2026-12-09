@@ -11,52 +11,52 @@ import {
   currentAttachments,
   systemTemplateData,
   promptLinkPreviewFingerprintInput,
-} from "../ai/prompt-xml.js";
-import { assemblePromptZones } from "../ai/prompt-layout.js";
-import { normalizeWebSearchPolicy } from "../ai/web-search-policy.js";
+} from "../ai/index.js";
+import { assemblePromptZones } from "../ai/index.js";
+import { normalizeWebSearchPolicy } from "../ai/index.js";
 import {
   AI_CHAT_INPUT_HARD_PAYLOAD_BYTES,
   aiChatInputPayloadBytes,
-} from "../ai/input-payload.js";
-export { aiChatInputPayloadBytes } from "../ai/input-payload.js";
-import { createAttachmentAgentCapability } from "../attachments/attachment-agent-capability.js";
-import { attachmentContextMessage } from "../attachments/attachment-catalogue.js";
-import { replyGuidance } from "../archive/message-revision.js";
-import type { TaskService } from "../scheduled-tasks/task-service.js";
+} from "../ai/index.js";
+export { aiChatInputPayloadBytes } from "../ai/index.js";
+import { createAttachmentAgentCapability } from "../attachments/index.js";
+import { attachmentContextMessage } from "../attachments/index.js";
+import { replyGuidance } from "../archive/index.js";
+import type { TaskService } from "../scheduled-tasks/index.js";
 import {
   scheduledInstruction,
   taskToolInstruction,
-} from "../scheduled-tasks/task-policy.js";
+} from "../scheduled-tasks/index.js";
 import { idleDecisionInstruction } from "./idle-defaults.js";
-import type { MemeDeliveryService } from "../memes/meme-delivery-service.js";
-import type { GeneratedImageDelivery } from "../generated-images/image-delivery.js";
+import type { MemeDeliveryService } from "../memes/index.js";
+import type { GeneratedImageDelivery } from "../generated-images/index.js";
 import { z } from "zod";
 import {
   maxReplyCharacters,
   resolveGenerationPolicy,
   generationLengthInstruction,
-} from "../ai/execution-policy.js";
+} from "../ai/index.js";
 import {
   botIdentityPrompt,
   messageAuthor,
   type BotIdentity,
-} from "../identity/bot-identity.js";
+} from "../identity/index.js";
 import { sha256 } from "../shared/canonical-json.js";
-import type { AiRoutingService } from "../ai/ai-routing-service.js";
-import { AgentRunner } from "../ai/agent-runner.js";
-import type { AiChatMessage, AiImageContentPart } from "../ai/ai-types.js";
+import type { AiRoutingService } from "../ai/index.js";
+import { AgentRunner } from "../ai/index.js";
+import type { AiChatMessage, AiImageContentPart } from "../ai/index.js";
 import type {
   NativeImageInputService,
   PreparedImageInput,
   PreparedImageInputItem,
-} from "../ai/native-image-input.js";
-import type { ImageSummaryRepository } from "../ai/image-summary-repository.js";
+} from "../ai/index.js";
+import type { ImageSummaryRepository } from "../ai/index.js";
 import type {
   ArchiveRepository,
   ChatParticipantIdentity,
   ContextMessage,
-} from "../archive/archive-repository.js";
-import type { ReplyGateway } from "../integrations/bluebubbles/reply-gateway.js";
+} from "../archive/index.js";
+import type { ReplyGateway } from "../integrations/index.js";
 import {
   backgroundMetadata,
   triggerType,

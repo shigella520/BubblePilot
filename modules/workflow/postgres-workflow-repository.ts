@@ -1,23 +1,43 @@
-import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
-import { backgroundMetadata } from "./workflow-event.js";
+import { randomUUID } from "node:crypto";
+
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import type { Pool } from "pg";
+
+import { chatDisplayNameSql } from "../archive/index.js";
+import type { BotIdentity } from "../identity/index.js";
+import {
+  linkPreviewItemSchema,
+  linkPreviewStatusSchema,
+  type MessageEnvelope,
+  type MessageMatchSource,
+  type ReplyWakeChoice,
+  type ReplyWakeDecision,
+  type ReplyWakeSnapshot,
+  type ReplyWakeStatus,
+} from "../ingestion/index.js";
+import { createKysely, type Database } from "../shared/kysely.js";
+import { createPostgresPool } from "../shared/postgres-pool.js";
+
+import type { ConversationContextTrigger } from "./conversation-context-service.js";
 import {
   executionTiming,
   type ExecutionTiming,
   type ExecutionTimingCategory,
 } from "./execution-timing.js";
-import type {
-  BackgroundWorkflowEvent,
-  WorkflowEvent,
+import {
+  parseTriggerConditions,
+  type TriggerConditions,
+} from "./trigger-matcher.js";
+import {
+  parseWorkflowDefinition,
+  type WorkflowDefinition,
+  type WorkflowNode,
+} from "./workflow-definition.js";
+import {
+  backgroundMetadata,
+  type BackgroundWorkflowEvent,
+  type WorkflowEvent,
 } from "./workflow-event.js";
-import type { BotIdentity } from "../identity/bot-identity.js";
-import { randomUUID } from "node:crypto";
-
-import type { Pool } from "pg";
-
-import { createPostgresPool } from "../shared/postgres-pool.js";
-
-import { parseTriggerConditions } from "./trigger-matcher.js";
-import { parseWorkflowDefinition } from "./workflow-definition.js";
 import type {
   ExecutionCloseResult,
   ExecutionDetail,
@@ -35,63 +55,10 @@ import type {
   WorkflowVersionRecord,
   WorkflowVersionStatus,
 } from "./workflow-repository.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
-import type { ConversationContextTrigger } from "./conversation-context-service.js";
-import type {
-  MessageMatchSource,
-  ReplyWakeChoice,
-  ReplyWakeDecision,
-  ReplyWakeSnapshot,
-  ReplyWakeStatus,
-} from "../ingestion/reply-wakeup.js";
-import {
-  linkPreviewItemSchema,
-  linkPreviewStatusSchema,
-} from "../ingestion/link-preview.js";
-import type { TriggerConditions } from "./trigger-matcher.js";
-import type {
-  WorkflowDefinition,
-  WorkflowNode,
-} from "./workflow-definition.js";
 
-interface IdentifierRow {
-  id: string;
-}
-
-interface WorkflowVersionRow {
-  id: string;
-  workflow_id: string;
-  workflow_name: string;
-  version: number;
-  status: WorkflowVersionStatus;
-  definition: unknown;
-  created_at: Date;
-  published_at: Date | null;
-}
-
-interface WorkflowRow {
-  id: string;
-  name: string;
-  status: "draft" | "active" | "inactive";
-  published_version: number | null;
-  created_at: Date;
-  updated_at: Date;
-  deleted_at: Date | null;
-}
-
-interface TriggerRow {
-  id: string;
-  name: string;
-  workflow_id: string;
-  workflow_version_id: string;
-  workflow_version: number;
-  conditions: unknown;
-  include_from_me: boolean;
-  enabled: boolean;
-  definition?: unknown;
-  created_at: Date;
-  updated_at: Date;
-}
+type DbOrTrx = Kysely<Database> | Transaction<Database>;
+type NodeExecutionRow = Selectable<Database["node_executions"]>;
+type DeliveryRow = Selectable<Database["outbound_deliveries"]>;
 
 interface ExecutionRow {
   source_message_id: string | null;
@@ -130,84 +97,39 @@ interface ExecutionRow {
   details_purged_at?: Date | null;
 }
 
-interface RecoveryEnvelopeRow {
-  provider_message_id: string;
-  sender_id: string | null;
-  sent_at: Date;
-  body: string | null;
-  content_type: MessageEnvelope["message"]["contentType"];
-  is_from_me: boolean;
-  content_hash: string;
-  attachments: unknown;
-  link_preview_status: string;
-  link_previews: unknown;
-  link_preview_error_code: string | null;
-  provider_chat_id: string;
-  chat_type: MessageEnvelope["chat"]["type"];
-  display_name: string | null;
-  payload_hash: string;
-  event_type: string;
-  trigger_name: string;
-  workflow_id: string;
-  workflow_version_id: string;
-  workflow_version: number;
-  conditions: unknown;
-  include_from_me: boolean;
-  trigger_enabled: boolean;
-  trigger_created_at: Date;
-  trigger_updated_at: Date;
-  definition: unknown;
+function selectVersions(db: DbOrTrx) {
+  return db
+    .selectFrom("workflow_versions as v")
+    .innerJoin("workflows as w", "w.id", "v.workflow_id")
+    .select([
+      "v.id",
+      "v.workflow_id",
+      "w.name as workflow_name",
+      "v.version",
+      "v.status",
+      "v.definition",
+      "v.created_at",
+      "v.published_at",
+    ]);
 }
 
-interface NodeExecutionRow {
-  id: string;
-  node_id: string;
-  node_type: string;
-  node_version: number;
-  attempt: number;
-  status: NodeExecutionRecord["status"];
-  input_summary: Record<string, unknown>;
-  output_summary: Record<string, unknown>;
-  error_code: string | null;
-  error_summary: string | null;
-  retryable: boolean | null;
-  started_at: Date;
-  completed_at: Date | null;
-  duration_ms: number | null;
+function selectTriggers(db: DbOrTrx) {
+  return db
+    .selectFrom("bot_triggers as t")
+    .innerJoin("workflow_versions as v", "v.id", "t.workflow_version_id")
+    .select([
+      "t.id",
+      "t.name",
+      "v.workflow_id",
+      "t.workflow_version_id",
+      "v.version as workflow_version",
+      "t.conditions",
+      "t.include_from_me",
+      "t.enabled",
+      "t.created_at",
+      "t.updated_at",
+    ]);
 }
-
-interface DeliveryRow {
-  kind: "text" | "meme" | "generated_image";
-  closed_at: Date | null;
-  id: string;
-  execution_id: string;
-  node_id: string;
-  idempotency_key: string;
-  provider_chat_id: string;
-  reply_to_provider_message_id: string | null;
-  body_hash: string;
-  provider_temp_guid: string;
-  provider_message_id: string | null;
-  status: OutboundDeliveryRecord["status"];
-  attempt_count: number;
-  error_code: string | null;
-  error_summary: string | null;
-  retryable: boolean | null;
-  created_at: Date;
-  updated_at: Date;
-  confirmed_at: Date | null;
-}
-
-const versionSelect = `SELECT
-  v.id, v.workflow_id, w.name AS workflow_name, v.version, v.status,
-  v.definition, v.created_at, v.published_at
-FROM workflow_versions v
-INNER JOIN workflows w ON w.id = v.workflow_id`;
-
-const triggerSelect = `SELECT
-  t.id, t.name, v.workflow_id, t.workflow_version_id,
-  v.version AS workflow_version, t.conditions, t.include_from_me, t.enabled,
-  t.created_at, t.updated_at, t.deleted_at`;
 
 const executionSelect = `SELECT
   e.id, e.trigger_event, e.bot_identity, e.startup_closure, e.message_match_source, e.provider, e.external_event_id,
@@ -241,8 +163,7 @@ LEFT JOIN messages source_message ON source_message.id = COALESCE(
 LEFT JOIN chats source_chat ON source_chat.id = COALESCE(e.target_chat_id, source_message.chat_id)
 LEFT JOIN LATERAL (
   SELECT
-    COALESCE(SUM(attempt.cached_prompt_tokens), 0)::text
-      AS cached_prompt_tokens,
+    COALESCE(SUM(attempt.cached_prompt_tokens), 0)::text AS cached_prompt_tokens,
     SUM(attempt.prompt_tokens)::text AS cache_eligible_prompt_tokens
   FROM ai_provider_attempts attempt
   WHERE attempt.execution_id = e.id
@@ -254,23 +175,42 @@ LEFT JOIN LATERAL (
       WHERE node ->> 'id' = attempt.node_id
         AND node ->> 'type' = 'ai-chat'
     )
-) cache_usage ON TRUE
-`;
+) cache_usage ON TRUE`;
 
-function versionRecord(row: WorkflowVersionRow): WorkflowVersionRecord {
+function versionRecord(row: {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  version: number;
+  status: string;
+  definition: unknown;
+  created_at: Date;
+  published_at: Date | null;
+}): WorkflowVersionRecord {
   return {
     id: row.id,
     workflowId: row.workflow_id,
     workflowName: row.workflow_name,
     version: row.version,
-    status: row.status,
+    status: row.status as WorkflowVersionStatus,
     definition: parseWorkflowDefinition(row.definition),
     createdAt: row.created_at.toISOString(),
     publishedAt: row.published_at?.toISOString() ?? null,
   };
 }
 
-function triggerRecord(row: TriggerRow): TriggerRecord {
+function triggerRecord(row: {
+  id: string;
+  name: string;
+  workflow_id: string;
+  workflow_version_id: string;
+  workflow_version: number;
+  conditions: unknown;
+  include_from_me: boolean;
+  enabled: boolean;
+  created_at: Date;
+  updated_at: Date;
+}): TriggerRecord {
   return {
     id: row.id,
     name: row.name,
@@ -339,11 +279,18 @@ function executionRecord(row: ExecutionRow): WorkflowExecutionRecord {
   };
 }
 
-function workflowRecord(row: WorkflowRow): WorkflowRecord {
+function workflowRecord(row: {
+  id: string;
+  name: string;
+  status: string;
+  published_version: number | null;
+  created_at: Date;
+  updated_at: Date;
+}): WorkflowRecord {
   return {
     id: row.id,
     name: row.name,
-    status: row.status,
+    status: row.status as WorkflowRecord["status"],
     publishedVersion: row.published_version,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -357,9 +304,9 @@ function nodeExecutionRecord(row: NodeExecutionRow): NodeExecutionRecord {
     nodeType: row.node_type,
     nodeVersion: row.node_version,
     attempt: row.attempt,
-    status: row.status,
-    inputSummary: row.input_summary,
-    outputSummary: row.output_summary,
+    status: row.status as NodeExecutionRecord["status"],
+    inputSummary: row.input_summary as Record<string, unknown>,
+    outputSummary: row.output_summary as Record<string, unknown>,
     errorCode: row.error_code,
     errorSummary: row.error_summary,
     retryable: row.retryable,
@@ -371,7 +318,7 @@ function nodeExecutionRecord(row: NodeExecutionRow): NodeExecutionRecord {
 
 function deliveryRecord(row: DeliveryRow): OutboundDeliveryRecord {
   return {
-    kind: row.kind ?? "text",
+    kind: (row.kind ?? "text") as NonNullable<OutboundDeliveryRecord["kind"]>,
     closedAt: row.closed_at?.toISOString() ?? null,
     id: row.id,
     executionId: row.execution_id,
@@ -381,7 +328,7 @@ function deliveryRecord(row: DeliveryRow): OutboundDeliveryRecord {
     replyToProviderMessageId: row.reply_to_provider_message_id,
     providerTempGuid: row.provider_temp_guid,
     providerMessageId: row.provider_message_id,
-    status: row.status,
+    status: row.status as OutboundDeliveryRecord["status"],
     attemptCount: row.attempt_count,
     errorCode: row.error_code,
     errorSummary: row.error_summary,
@@ -398,53 +345,48 @@ function summary(value: string): string {
 
 export class PostgresWorkflowRepository implements WorkflowRepository {
   private readonly pool: Pool;
+  private readonly db: Kysely<Database>;
   private readonly replyWakePool: Pool;
+  private readonly replyWakeDb: Kysely<Database>;
 
   constructor(databaseUrl: string, queryTimeoutMs?: number) {
     this.pool = createPostgresPool(databaseUrl, 10, queryTimeoutMs);
+    this.db = createKysely(this.pool);
     // A slow provenance lookup must not hold up ordinary message matching.
     this.replyWakePool = createPostgresPool(
       databaseUrl,
       3,
       Math.min(queryTimeoutMs ?? 250, 250),
     );
+    this.replyWakeDb = createKysely(this.replyWakePool);
   }
 
   async createWorkflow(
     name: string,
     definition: WorkflowDefinition,
   ): Promise<WorkflowVersionRecord> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    return this.db.transaction().execute(async (trx) => {
       const workflowId = randomUUID();
       const versionId = randomUUID();
-      await client.query(
-        `INSERT INTO workflows (id, name, status) VALUES ($1, $2, 'draft')`,
-        [workflowId, name],
-      );
-      await client.query(
-        `INSERT INTO workflow_versions (
-           id, workflow_id, version, status, definition
-         ) VALUES ($1, $2, 1, 'validated', $3::jsonb)`,
-        [versionId, workflowId, JSON.stringify(definition)],
-      );
-      const result = await client.query<WorkflowVersionRow>(
-        `${versionSelect} WHERE v.id = $1`,
-        [versionId],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
-      if (row === undefined) {
-        throw new Error("The created workflow version could not be read.");
-      }
+      await trx
+        .insertInto("workflows")
+        .values({ id: workflowId, name, status: "draft" })
+        .execute();
+      await trx
+        .insertInto("workflow_versions")
+        .values({
+          id: versionId,
+          workflow_id: workflowId,
+          version: 1,
+          status: "validated",
+          definition: sql`${JSON.stringify(definition)}::jsonb`,
+        })
+        .execute();
+      const row = await selectVersions(trx)
+        .where("v.id", "=", versionId)
+        .executeTakeFirstOrThrow();
       return versionRecord(row);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async createWorkflowVersion(
@@ -452,210 +394,225 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     definition: WorkflowDefinition,
     name?: string,
   ): Promise<WorkflowVersionRecord | null> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const workflow = await client.query<IdentifierRow>(
-        "SELECT id FROM workflows WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-        [workflowId],
-      );
-      if (workflow.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return null;
-      }
+    return this.db.transaction().execute(async (trx) => {
+      const workflow = await trx
+        .selectFrom("workflows")
+        .select("id")
+        .where("id", "=", workflowId)
+        .where("deleted_at", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (workflow === undefined) return null;
       if (name !== undefined) {
-        await client.query(
-          "UPDATE workflows SET name = $2, updated_at = NOW() WHERE id = $1",
-          [workflowId, name],
-        );
+        await trx
+          .updateTable("workflows")
+          .set({ name, updated_at: sql`NOW()` })
+          .where("id", "=", workflowId)
+          .execute();
       }
-      const next = await client.query<{ version: number }>(
-        `SELECT COALESCE(MAX(version), 0) + 1 AS version
-         FROM workflow_versions WHERE workflow_id = $1`,
-        [workflowId],
-      );
-      const version = next.rows[0]?.version;
-      if (version === undefined) {
-        throw new Error("The next workflow version could not be allocated.");
-      }
+      const next = await trx
+        .selectFrom("workflow_versions")
+        .select(sql<number>`COALESCE(MAX(version), 0) + 1`.as("version"))
+        .where("workflow_id", "=", workflowId)
+        .executeTakeFirstOrThrow();
       const versionId = randomUUID();
-      await client.query(
-        `INSERT INTO workflow_versions (
-           id, workflow_id, version, status, definition
-         ) VALUES ($1, $2, $3, 'validated', $4::jsonb)`,
-        [versionId, workflowId, version, JSON.stringify(definition)],
-      );
-      const result = await client.query<WorkflowVersionRow>(
-        `${versionSelect} WHERE v.id = $1`,
-        [versionId],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
+      await trx
+        .insertInto("workflow_versions")
+        .values({
+          id: versionId,
+          workflow_id: workflowId,
+          version: next.version,
+          status: "validated",
+          definition: sql`${JSON.stringify(definition)}::jsonb`,
+        })
+        .execute();
+      const row = await selectVersions(trx)
+        .where("v.id", "=", versionId)
+        .executeTakeFirst();
       return row === undefined ? null : versionRecord(row);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async publishWorkflowVersion(
     workflowId: string,
     version: number,
   ): Promise<WorkflowVersionRecord | null> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const selected = await client.query<IdentifierRow>(
-        `SELECT id FROM workflow_versions
-         WHERE workflow_id = $1 AND version = $2
-           AND status IN ('validated', 'published')
-           AND EXISTS (SELECT 1 FROM workflows w WHERE w.id = workflow_versions.workflow_id AND w.deleted_at IS NULL)
-         FOR UPDATE`,
-        [workflowId, version],
-      );
-      const selectedId = selected.rows[0]?.id;
-      if (selectedId === undefined) {
-        await client.query("ROLLBACK");
-        return null;
+    return this.db.transaction().execute(async (trx) => {
+      const selected = await trx
+        .selectFrom("workflow_versions")
+        .select("id")
+        .where("workflow_id", "=", workflowId)
+        .where("version", "=", version)
+        .where("status", "in", ["validated", "published"])
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("workflows as w")
+              .select(sql`1`.as("one"))
+              .whereRef("w.id", "=", "workflow_versions.workflow_id")
+              .where("w.deleted_at", "is", null),
+          ),
+        )
+        .forUpdate()
+        .executeTakeFirst();
+      if (selected === undefined) return null;
+
+      const previous = await trx
+        .selectFrom("workflow_versions")
+        .select("id")
+        .where("workflow_id", "=", workflowId)
+        .where("status", "=", "published")
+        .where("id", "<>", selected.id)
+        .forUpdate()
+        .execute();
+
+      await trx
+        .updateTable("workflow_versions")
+        .set({ status: "superseded" })
+        .where("workflow_id", "=", workflowId)
+        .where("status", "=", "published")
+        .where("id", "<>", selected.id)
+        .execute();
+      await trx
+        .updateTable("workflow_versions")
+        .set({
+          status: "published",
+          published_at: sql`COALESCE(published_at, NOW())`,
+        })
+        .where("id", "=", selected.id)
+        .execute();
+      await trx
+        .updateTable("workflows")
+        .set({
+          status: "active",
+          published_version_id: selected.id,
+          updated_at: sql`NOW()`,
+        })
+        .where("id", "=", workflowId)
+        .execute();
+      if (previous.length > 0) {
+        await trx
+          .updateTable("bot_triggers")
+          .set({ workflow_version_id: selected.id, updated_at: sql`NOW()` })
+          .where(
+            "workflow_version_id",
+            "in",
+            previous.map((row) => row.id),
+          )
+          .where("deleted_at", "is", null)
+          .execute();
       }
-      const previous = await client.query<IdentifierRow>(
-        `SELECT id FROM workflow_versions
-         WHERE workflow_id = $1 AND status = 'published' AND id <> $2
-         FOR UPDATE`,
-        [workflowId, selectedId],
-      );
-      await client.query(
-        `UPDATE workflow_versions
-         SET status = 'superseded'
-         WHERE workflow_id = $1 AND status = 'published' AND id <> $2`,
-        [workflowId, selectedId],
-      );
-      await client.query(
-        `UPDATE workflow_versions
-         SET status = 'published', published_at = COALESCE(published_at, NOW())
-         WHERE id = $1`,
-        [selectedId],
-      );
-      await client.query(
-        `UPDATE workflows
-         SET status = 'active', published_version_id = $2, updated_at = NOW()
-         WHERE id = $1`,
-        [workflowId, selectedId],
-      );
-      for (const row of previous.rows) {
-        await client.query(
-          `UPDATE bot_triggers
-           SET workflow_version_id = $2, updated_at = NOW()
-           WHERE workflow_version_id = $1 AND deleted_at IS NULL`,
-          [row.id, selectedId],
-        );
-      }
-      const result = await client.query<WorkflowVersionRow>(
-        `${versionSelect} WHERE v.id = $1`,
-        [selectedId],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
+      const row = await selectVersions(trx)
+        .where("v.id", "=", selected.id)
+        .executeTakeFirst();
       return row === undefined ? null : versionRecord(row);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async getWorkflowVersion(
     workflowId: string,
     version: number,
   ): Promise<WorkflowVersionRecord | null> {
-    const result = await this.pool.query<WorkflowVersionRow>(
-      `${versionSelect} WHERE v.workflow_id = $1 AND v.version = $2 AND w.deleted_at IS NULL`,
-      [workflowId, version],
-    );
-    const row = result.rows[0];
+    const row = await selectVersions(this.db)
+      .where("v.workflow_id", "=", workflowId)
+      .where("v.version", "=", version)
+      .where("w.deleted_at", "is", null)
+      .executeTakeFirst();
     return row === undefined ? null : versionRecord(row);
   }
 
   async listWorkflowVersions(
     workflowId: string,
   ): Promise<readonly WorkflowVersionRecord[]> {
-    const result = await this.pool.query<WorkflowVersionRow>(
-      `${versionSelect}
-       WHERE v.workflow_id = $1 AND w.deleted_at IS NULL
-       ORDER BY v.version DESC`,
-      [workflowId],
-    );
-    return result.rows.map(versionRecord);
+    const rows = await selectVersions(this.db)
+      .where("v.workflow_id", "=", workflowId)
+      .where("w.deleted_at", "is", null)
+      .orderBy("v.version", "desc")
+      .execute();
+    return rows.map(versionRecord);
   }
 
   async listWorkflows(): Promise<readonly WorkflowRecord[]> {
-    const result = await this.pool.query<WorkflowRow>(
-      `SELECT w.id, w.name, w.status, v.version AS published_version,
-              w.created_at, w.updated_at
-       FROM workflows w
-       LEFT JOIN workflow_versions v ON v.id = w.published_version_id
-       WHERE w.deleted_at IS NULL
-       ORDER BY w.updated_at DESC, w.id DESC`,
-    );
-    return result.rows.map(workflowRecord);
+    const rows = await this.db
+      .selectFrom("workflows as w")
+      .leftJoin("workflow_versions as v", "v.id", "w.published_version_id")
+      .select([
+        "w.id",
+        "w.name",
+        "w.status",
+        "v.version as published_version",
+        "w.created_at",
+        "w.updated_at",
+      ])
+      .where("w.deleted_at", "is", null)
+      .orderBy("w.updated_at", "desc")
+      .orderBy("w.id", "desc")
+      .execute();
+    return rows.map(workflowRecord);
   }
 
   async setWorkflowEnabled(
     workflowId: string,
     enabled: boolean,
   ): Promise<WorkflowRecord | null> {
-    const result = await this.pool.query<WorkflowRow>(
-      `UPDATE workflows w
-       SET status = CASE WHEN $2 THEN 'active' ELSE 'inactive' END,
-           updated_at = NOW()
-       FROM workflow_versions v
-       WHERE w.id = $1 AND w.deleted_at IS NULL AND w.published_version_id = v.id
-       RETURNING w.id, w.name, w.status, v.version AS published_version,
-                 w.created_at, w.updated_at`,
-      [workflowId, enabled],
-    );
-    const row = result.rows[0];
+    const row = await this.db
+      .updateTable("workflows as w")
+      .from("workflow_versions as v")
+      .set({
+        status: enabled ? "active" : "inactive",
+        updated_at: sql`NOW()`,
+      })
+      .where("w.id", "=", workflowId)
+      .where("w.deleted_at", "is", null)
+      .whereRef("w.published_version_id", "=", "v.id")
+      .returning([
+        "w.id",
+        "w.name",
+        "w.status",
+        "v.version as published_version",
+        "w.created_at",
+        "w.updated_at",
+      ])
+      .executeTakeFirst();
     return row === undefined ? null : workflowRecord(row);
   }
 
   async deleteWorkflow(
     workflowId: string,
   ): Promise<"deleted" | "not-found" | "referenced"> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const exists = await client.query(
-        "SELECT 1 FROM workflows WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-        [workflowId],
-      );
-      if (exists.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return "not-found";
-      }
-      await client.query(
-        `UPDATE bot_triggers t
-         SET enabled = FALSE, deleted_at = COALESCE(t.deleted_at, NOW()), updated_at = NOW()
-         FROM workflow_versions v
-         WHERE t.workflow_version_id = v.id
-           AND v.workflow_id = $1
-           AND t.deleted_at IS NULL`,
-        [workflowId],
-      );
-      await client.query(
-        "UPDATE workflows SET status = 'inactive', published_version_id = NULL, deleted_at = NOW(), updated_at = NOW() WHERE id = $1",
-        [workflowId],
-      );
-      await client.query("COMMIT");
+    return this.db.transaction().execute(async (trx) => {
+      const exists = await trx
+        .selectFrom("workflows")
+        .select("id")
+        .where("id", "=", workflowId)
+        .where("deleted_at", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (exists === undefined) return "not-found";
+      await trx
+        .updateTable("bot_triggers as t")
+        .from("workflow_versions as v")
+        .set({
+          enabled: false,
+          deleted_at: sql`COALESCE(t.deleted_at, NOW())`,
+          updated_at: sql`NOW()`,
+        })
+        .whereRef("t.workflow_version_id", "=", "v.id")
+        .where("v.workflow_id", "=", workflowId)
+        .where("t.deleted_at", "is", null)
+        .execute();
+      await trx
+        .updateTable("workflows")
+        .set({
+          status: "inactive",
+          published_version_id: null,
+          deleted_at: sql`NOW()`,
+          updated_at: sql`NOW()`,
+        })
+        .where("id", "=", workflowId)
+        .execute();
       return "deleted";
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async createTrigger(input: {
@@ -666,46 +623,58 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     includeFromMe: boolean;
     enabled: boolean;
   }): Promise<TriggerRecord | null> {
-    const result = await this.pool.query<IdentifierRow>(
-      `INSERT INTO bot_triggers (
-         id, name, workflow_version_id, conditions, include_from_me, enabled
-       )
-       SELECT $1, $2, v.id, $5::jsonb, $6, $7
-       FROM workflow_versions v
-       INNER JOIN workflows w ON w.id = v.workflow_id
-       WHERE v.workflow_id = $3 AND v.version = $4
-         AND v.status = 'published' AND w.status = 'active'
-       RETURNING id`,
-      [
-        randomUUID(),
-        input.name,
-        input.workflowId,
-        input.workflowVersion,
-        JSON.stringify(input.conditions),
-        input.includeFromMe,
-        input.enabled,
-      ],
-    );
-    const id = result.rows[0]?.id;
-    return id === undefined ? null : this.getTrigger(id);
+    const id = randomUUID();
+    const inserted = await this.db
+      .insertInto("bot_triggers")
+      .columns([
+        "id",
+        "name",
+        "workflow_version_id",
+        "conditions",
+        "include_from_me",
+        "enabled",
+      ])
+      .expression((eb) =>
+        eb
+          .selectFrom("workflow_versions as v")
+          .innerJoin("workflows as w", "w.id", "v.workflow_id")
+          .select([
+            sql<string>`${id}::uuid`.as("id"),
+            sql<string>`${input.name}`.as("name"),
+            "v.id as workflow_version_id",
+            sql`${JSON.stringify(input.conditions)}::jsonb`.as("conditions"),
+            sql<boolean>`${input.includeFromMe}`.as("include_from_me"),
+            sql<boolean>`${input.enabled}`.as("enabled"),
+          ])
+          .where("v.workflow_id", "=", input.workflowId)
+          .where("v.version", "=", input.workflowVersion)
+          .where("v.status", "=", "published")
+          .where("w.status", "=", "active"),
+      )
+      .returning("id")
+      .executeTakeFirst();
+    return inserted === undefined ? null : this.getTrigger(inserted.id);
   }
 
   async updateTriggerEnabled(
     triggerId: string,
     enabled: boolean,
   ): Promise<TriggerRecord | null> {
-    const result = await this.pool.query<IdentifierRow>(
-      `UPDATE bot_triggers t
-       SET enabled = $2, updated_at = NOW()
-       FROM workflow_versions v, workflows w
-       WHERE t.id = $1 AND t.deleted_at IS NULL AND v.id = t.workflow_version_id
-         AND w.id = v.workflow_id
-         AND ($2 = FALSE OR (v.status = 'published' AND w.status = 'active'))
-       RETURNING t.id`,
-      [triggerId, enabled],
-    );
-    const id = result.rows[0]?.id;
-    return id === undefined ? null : this.getTrigger(id);
+    const updated = await this.db
+      .updateTable("bot_triggers as t")
+      .from("workflow_versions as v")
+      .from("workflows as w")
+      .set({ enabled, updated_at: sql`NOW()` })
+      .where("t.id", "=", triggerId)
+      .where("t.deleted_at", "is", null)
+      .whereRef("v.id", "=", "t.workflow_version_id")
+      .whereRef("w.id", "=", "v.workflow_id")
+      .$if(enabled, (qb) =>
+        qb.where("v.status", "=", "published").where("w.status", "=", "active"),
+      )
+      .returning("t.id")
+      .executeTakeFirst();
+    return updated === undefined ? null : this.getTrigger(updated.id);
   }
 
   async updateTrigger(
@@ -716,56 +685,69 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       includeFromMe: boolean;
     },
   ): Promise<TriggerRecord | null> {
-    const result = await this.pool.query<IdentifierRow>(
-      `UPDATE bot_triggers SET name = $2, conditions = $3::jsonb, include_from_me = $4, updated_at = NOW()
-       WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-      [
-        triggerId,
-        input.name,
-        JSON.stringify(input.conditions),
-        input.includeFromMe,
-      ],
-    );
-    const id = result.rows[0]?.id;
-    return id === undefined ? null : this.getTrigger(id);
+    const updated = await this.db
+      .updateTable("bot_triggers")
+      .set({
+        name: input.name,
+        conditions: sql`${JSON.stringify(input.conditions)}::jsonb`,
+        include_from_me: input.includeFromMe,
+        updated_at: sql`NOW()`,
+      })
+      .where("id", "=", triggerId)
+      .where("deleted_at", "is", null)
+      .returning("id")
+      .executeTakeFirst();
+    return updated === undefined ? null : this.getTrigger(updated.id);
   }
 
   async deleteTrigger(
     triggerId: string,
   ): Promise<"deleted" | "not-found" | "referenced"> {
-    const exists = await this.pool.query(
-      "SELECT 1 FROM bot_triggers WHERE id = $1 AND deleted_at IS NULL",
-      [triggerId],
-    );
-    if (exists.rowCount === 0) return "not-found";
-    await this.pool.query(
-      "UPDATE bot_triggers SET enabled = FALSE, deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
-      [triggerId],
-    );
-    return "deleted";
+    const updated = await this.db
+      .updateTable("bot_triggers")
+      .set({ enabled: false, deleted_at: sql`NOW()`, updated_at: sql`NOW()` })
+      .where("id", "=", triggerId)
+      .where("deleted_at", "is", null)
+      .returning("id")
+      .executeTakeFirst();
+    return updated === undefined ? "not-found" : "deleted";
   }
 
   async listTriggers(): Promise<readonly TriggerRecord[]> {
-    const result = await this.pool.query<TriggerRow>(
-      `${triggerSelect}
-       FROM bot_triggers t
-       INNER JOIN workflow_versions v ON v.id = t.workflow_version_id
-       WHERE t.deleted_at IS NULL
-       ORDER BY t.updated_at DESC, t.id DESC`,
-    );
-    return result.rows.map(triggerRecord);
+    const rows = await selectTriggers(this.db)
+      .where("t.deleted_at", "is", null)
+      .orderBy("t.updated_at", "desc")
+      .orderBy("t.id", "desc")
+      .execute();
+    return rows.map(triggerRecord);
   }
 
   async listActiveTriggerBindings(): Promise<readonly TriggerBinding[]> {
-    const result = await this.pool.query<TriggerRow>(
-      `${triggerSelect}, v.definition, GREATEST(t.updated_at,w.updated_at) AS updated_at
-       FROM bot_triggers t
-       INNER JOIN workflow_versions v ON v.id = t.workflow_version_id
-       INNER JOIN workflows w ON w.id = v.workflow_id
-       WHERE t.enabled = TRUE AND t.deleted_at IS NULL AND v.status = 'published' AND w.status = 'active'
-       ORDER BY t.created_at, t.id`,
-    );
-    return result.rows.map((row) => ({
+    const rows = await this.db
+      .selectFrom("bot_triggers as t")
+      .innerJoin("workflow_versions as v", "v.id", "t.workflow_version_id")
+      .innerJoin("workflows as w", "w.id", "v.workflow_id")
+      .select([
+        "t.id",
+        "t.name",
+        "v.workflow_id",
+        "t.workflow_version_id",
+        "v.version as workflow_version",
+        "t.conditions",
+        "t.include_from_me",
+        "t.enabled",
+        "t.created_at",
+        sql<Date>`GREATEST(t.updated_at, w.updated_at)`.as("updated_at"),
+        "v.definition",
+      ])
+      .where("t.enabled", "=", true)
+      .where("t.deleted_at", "is", null)
+      .where("v.status", "=", "published")
+      .where("w.status", "=", "active")
+      .orderBy("t.created_at", "asc")
+      .orderBy("t.id", "asc")
+      .execute();
+    return rows.map((row) => ({
       ...triggerRecord(row),
       definition: parseWorkflowDefinition(row.definition),
     }));
@@ -789,44 +771,46 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       workflows: string[];
       pending: boolean;
     };
-    const values = [
-      envelope.provider,
-      envelope.eventId,
-      envelope.message.providerMessageId,
-      envelope.chat.providerChatId,
-      envelope.metadata.payloadHash,
-    ];
     const read = async () =>
       (
-        await this.replyWakePool.query<Row>(
-          `SELECT i.reply_wake_policy, i.reply_wake_status, i.reply_wake_workflow_id,
-        i.reply_wake_decision, i.reply_wake_trigger_id, i.reply_wake_workflow_version_id,
-        i.automation_outcome,
-        (m.provider_message_id=$3 AND c.provider_chat_id=$4 AND i.payload_hash=$5) AS source_matches,
-        (c.enabled AND c.deleted_at IS NULL AND m.content_redacted_at IS NULL
-          AND m.revision_state NOT IN ('retracted','unresolved')) AS eligible,
-        m.is_from_me, m.reply_target_guid,
-        ARRAY(SELECT v.workflow_id::text FROM outbound_deliveries d
-          JOIN workflow_executions e ON e.id=d.execution_id
-          JOIN workflow_versions v ON v.id=e.workflow_version_id
-          WHERE d.provider=i.provider AND d.provider_chat_id=c.provider_chat_id
-            AND d.provider_message_id=m.reply_target_guid AND d.status='confirmed'
-          ORDER BY d.id LIMIT 2) AS workflows,
-        EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.provider=i.provider
-          AND d.provider_chat_id=c.provider_chat_id AND d.status IN ('pending','sending')
-          AND d.updated_at>now()-interval '2 minutes') AS pending
-       FROM inbound_events i
-       LEFT JOIN messages m ON m.provider=i.provider AND m.provider_message_id=$3 AND m.source_event_id=i.id
-       LEFT JOIN chats c ON c.id=m.chat_id
-       WHERE i.provider=$1 AND i.external_event_id=$2`,
-          values,
-        )
+        await sql<Row>`
+          SELECT i.reply_wake_policy, i.reply_wake_status, i.reply_wake_workflow_id,
+            i.reply_wake_decision, i.reply_wake_trigger_id, i.reply_wake_workflow_version_id,
+            i.automation_outcome,
+            (m.provider_message_id = ${envelope.message.providerMessageId}
+              AND c.provider_chat_id = ${envelope.chat.providerChatId}
+              AND i.payload_hash = ${envelope.metadata.payloadHash}) AS source_matches,
+            (c.enabled AND c.deleted_at IS NULL AND m.content_redacted_at IS NULL
+              AND m.revision_state NOT IN ('retracted','unresolved')) AS eligible,
+            m.is_from_me, m.reply_target_guid,
+            ARRAY(SELECT v.workflow_id::text FROM outbound_deliveries d
+              JOIN workflow_executions e ON e.id = d.execution_id
+              JOIN workflow_versions v ON v.id = e.workflow_version_id
+              WHERE d.provider = i.provider AND d.provider_chat_id = c.provider_chat_id
+                AND d.provider_message_id = m.reply_target_guid AND d.status = 'confirmed'
+              ORDER BY d.id LIMIT 2) AS workflows,
+            EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.provider = i.provider
+              AND d.provider_chat_id = c.provider_chat_id AND d.status IN ('pending','sending')
+              AND d.updated_at > now() - interval '2 minutes') AS pending
+          FROM inbound_events i
+          LEFT JOIN messages m ON m.provider = i.provider
+            AND m.provider_message_id = ${envelope.message.providerMessageId}
+            AND m.source_event_id = i.id
+          LEFT JOIN chats c ON c.id = m.chat_id
+          WHERE i.provider = ${envelope.provider} AND i.external_event_id = ${envelope.eventId}
+        `.execute(this.replyWakeDb)
       ).rows[0];
+
     let row = await read();
-    if (!row || row.reply_wake_policy !== "v1")
+    if (!row || row.reply_wake_policy !== "v1") {
       return { status: "legacy", workflowId: null };
-    if (!row.source_matches || row.automation_outcome !== "evaluation-pending")
+    }
+    if (
+      !row.source_matches ||
+      row.automation_outcome !== "evaluation-pending"
+    ) {
       return { status: "unavailable", workflowId: null };
+    }
     const snapshot = (value: Row): ReplyWakeSnapshot => ({
       status: value.reply_wake_status!,
       workflowId: value.reply_wake_workflow_id,
@@ -853,8 +837,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         !row ||
         !row.source_matches ||
         row.automation_outcome !== "evaluation-pending"
-      )
+      ) {
         return { status: "unavailable", workflowId: null };
+      }
       if (row.reply_wake_status) return snapshot(row);
       if (!row.eligible) return { status: "unavailable", workflowId: null };
     }
@@ -869,21 +854,22 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
             : "unmatched";
     const workflowId =
       status === "resolved" ? (row.workflows[0] ?? null) : null;
-    const saved = await this.replyWakePool.query<{
-      reply_wake_status: ReplyWakeStatus;
-      reply_wake_workflow_id: string | null;
-    }>(
-      `UPDATE inbound_events SET reply_wake_status=$3,reply_wake_workflow_id=$4
-       WHERE provider=$1 AND external_event_id=$2 AND reply_wake_policy='v1'
-         AND reply_wake_status IS NULL AND automation_outcome='evaluation-pending'
-       RETURNING reply_wake_status,reply_wake_workflow_id`,
-      [envelope.provider, envelope.eventId, status, workflowId],
-    );
-    if (saved.rows[0])
+    const saved = await this.replyWakeDb
+      .updateTable("inbound_events")
+      .set({ reply_wake_status: status, reply_wake_workflow_id: workflowId })
+      .where("provider", "=", envelope.provider)
+      .where("external_event_id", "=", envelope.eventId)
+      .where("reply_wake_policy", "=", "v1")
+      .where("reply_wake_status", "is", null)
+      .where("automation_outcome", "=", "evaluation-pending")
+      .returning(["reply_wake_status", "reply_wake_workflow_id"])
+      .executeTakeFirst();
+    if (saved !== undefined) {
       return {
-        status: saved.rows[0].reply_wake_status,
-        workflowId: saved.rows[0].reply_wake_workflow_id,
+        status: saved.reply_wake_status as ReplyWakeStatus,
+        workflowId: saved.reply_wake_workflow_id,
       };
+    }
     const winner = await read();
     return winner?.reply_wake_status &&
       winner.automation_outcome === "evaluation-pending"
@@ -895,42 +881,67 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     envelope: MessageEnvelope,
     choice: ReplyWakeChoice,
   ): Promise<ReplyWakeChoice | null> {
-    type ChoiceRow = {
-      reply_wake_decision: ReplyWakeDecision;
-      reply_wake_trigger_id: string | null;
-      reply_wake_workflow_version_id: string | null;
-    };
-    const values = [
-      envelope.provider,
-      envelope.eventId,
-      choice.decision,
-      choice.triggerId,
-      choice.workflowVersionId,
-    ];
-    const saved = await this.replyWakePool.query<ChoiceRow>(
-      `UPDATE inbound_events i SET reply_wake_decision=$3,reply_wake_trigger_id=$4,reply_wake_workflow_version_id=$5
-       WHERE i.provider=$1 AND i.external_event_id=$2 AND i.reply_wake_status='resolved'
-         AND i.reply_wake_decision IS NULL AND i.automation_outcome='evaluation-pending'
-         AND ($3<>'reply' OR EXISTS(SELECT 1 FROM bot_triggers t
-           JOIN workflow_versions v ON v.id=t.workflow_version_id JOIN workflows w ON w.id=v.workflow_id
-           WHERE t.id=$4 AND v.id=$5 AND v.workflow_id=i.reply_wake_workflow_id
-             AND t.enabled AND t.deleted_at IS NULL AND v.status='published' AND w.status='active'))
-       RETURNING reply_wake_decision,reply_wake_trigger_id,reply_wake_workflow_version_id`,
-      values,
-    );
+    const saved = await this.replyWakeDb
+      .updateTable("inbound_events as i")
+      .set({
+        reply_wake_decision: choice.decision,
+        reply_wake_trigger_id: choice.triggerId,
+        reply_wake_workflow_version_id: choice.workflowVersionId,
+      })
+      .where("i.provider", "=", envelope.provider)
+      .where("i.external_event_id", "=", envelope.eventId)
+      .where("i.reply_wake_status", "=", "resolved")
+      .where("i.reply_wake_decision", "is", null)
+      .where("i.automation_outcome", "=", "evaluation-pending")
+      .$if(choice.decision === "reply", (qb) =>
+        choice.triggerId === null || choice.workflowVersionId === null
+          ? qb.where(sql<boolean>`FALSE`)
+          : qb.where((eb) =>
+              eb.exists(
+                eb
+                  .selectFrom("bot_triggers as t")
+                  .innerJoin(
+                    "workflow_versions as v",
+                    "v.id",
+                    "t.workflow_version_id",
+                  )
+                  .innerJoin("workflows as w", "w.id", "v.workflow_id")
+                  .select(sql`1`.as("one"))
+                  .where("t.id", "=", choice.triggerId!)
+                  .where("v.id", "=", choice.workflowVersionId!)
+                  .whereRef("v.workflow_id", "=", "i.reply_wake_workflow_id")
+                  .where("t.enabled", "=", true)
+                  .where("t.deleted_at", "is", null)
+                  .where("v.status", "=", "published")
+                  .where("w.status", "=", "active"),
+              ),
+            ),
+      )
+      .returning([
+        "reply_wake_decision",
+        "reply_wake_trigger_id",
+        "reply_wake_workflow_version_id",
+      ])
+      .executeTakeFirst();
+
     const row =
-      saved.rows[0] ??
-      (
-        await this.replyWakePool.query<ChoiceRow>(
-          `SELECT reply_wake_decision,reply_wake_trigger_id,reply_wake_workflow_version_id FROM inbound_events
-       WHERE provider=$1 AND external_event_id=$2 AND reply_wake_status='resolved'
-         AND reply_wake_decision IS NOT NULL AND automation_outcome='evaluation-pending'`,
-          values.slice(0, 2),
-        )
-      ).rows[0];
+      saved ??
+      (await this.replyWakeDb
+        .selectFrom("inbound_events")
+        .select([
+          "reply_wake_decision",
+          "reply_wake_trigger_id",
+          "reply_wake_workflow_version_id",
+        ])
+        .where("provider", "=", envelope.provider)
+        .where("external_event_id", "=", envelope.eventId)
+        .where("reply_wake_status", "=", "resolved")
+        .where("reply_wake_decision", "is not", null)
+        .where("automation_outcome", "=", "evaluation-pending")
+        .executeTakeFirst());
     return row
       ? {
-          decision: row.reply_wake_decision,
+          decision: row.reply_wake_decision as ReplyWakeDecision,
           triggerId: row.reply_wake_trigger_id,
           workflowVersionId: row.reply_wake_workflow_version_id,
         }
@@ -944,48 +955,50 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     messageMatchSource?: MessageMatchSource;
   }): Promise<{ execution: WorkflowExecutionRecord; created: boolean }> {
     const id = randomUUID();
-    const inserted = await this.pool.query<IdentifierRow>(
-      `INSERT INTO workflow_executions (
-         id, provider, external_event_id, source_message_id, trigger_id,
-         workflow_version_id, correlation_id, status, trigger_message_index,
-         context_snapshot,trigger_event,target_chat_id,message_match_source
-       ) VALUES (
-         $1, $2, $3,
-         COALESCE(
-           (SELECT id FROM messages WHERE provider = $2 AND provider_message_id = $4),
-           (SELECT m.id
-            FROM inbound_events i
-            INNER JOIN messages m ON m.source_event_id = i.id
-            WHERE i.provider = $2 AND i.external_event_id = $3)
-         ),
-         $5, $6, $7, 'created',
-         COALESCE($8::bigint, (SELECT message_index FROM messages
-          WHERE provider = $2 AND provider_message_id = $4)),
-         $9::jsonb,$10::jsonb,$11::uuid,$12
-       )
-       ON CONFLICT (provider, external_event_id, trigger_id, workflow_version_id)
-       DO NOTHING
-       RETURNING id`,
-      [
+    const providerMessageId = input.envelope.message?.providerMessageId ?? null;
+    const inserted = await this.db
+      .insertInto("workflow_executions")
+      .values({
         id,
-        input.envelope.provider,
-        input.envelope.eventId,
-        input.envelope.message?.providerMessageId ?? null,
-        input.trigger.id,
-        input.trigger.workflowVersionId,
-        input.envelope.correlationId,
-        input.contextTrigger?.triggerMessageIndex ?? null,
-        input.contextTrigger === undefined
-          ? null
-          : JSON.stringify(input.contextTrigger.contextSnapshot),
-        input.envelope.message === null ? JSON.stringify(input.envelope) : null,
-        input.envelope.message === null
-          ? backgroundMetadata(input.envelope).chatId
-          : null,
-        input.messageMatchSource ?? null,
-      ],
-    );
-    const persistedId = inserted.rows[0]?.id ?? id;
+        provider: input.envelope.provider,
+        external_event_id: input.envelope.eventId,
+        source_message_id: sql`COALESCE(
+          (SELECT id FROM messages WHERE provider = ${input.envelope.provider} AND provider_message_id = ${providerMessageId}),
+          (SELECT m.id FROM inbound_events i INNER JOIN messages m ON m.source_event_id = i.id WHERE i.provider = ${input.envelope.provider} AND i.external_event_id = ${input.envelope.eventId})
+        )`,
+        trigger_id: input.trigger.id,
+        workflow_version_id: input.trigger.workflowVersionId,
+        correlation_id: input.envelope.correlationId,
+        status: "created",
+        trigger_message_index: sql`COALESCE(${input.contextTrigger?.triggerMessageIndex ?? null}::bigint, (SELECT message_index FROM messages WHERE provider = ${input.envelope.provider} AND provider_message_id = ${providerMessageId}))`,
+        context_snapshot:
+          input.contextTrigger === undefined
+            ? null
+            : sql`${JSON.stringify(input.contextTrigger.contextSnapshot)}::jsonb`,
+        trigger_event:
+          input.envelope.message === null
+            ? sql`${JSON.stringify(input.envelope)}::jsonb`
+            : null,
+        target_chat_id:
+          input.envelope.message === null
+            ? backgroundMetadata(input.envelope).chatId
+            : null,
+        message_match_source: input.messageMatchSource ?? null,
+      })
+      .onConflict((oc) =>
+        oc
+          .columns([
+            "provider",
+            "external_event_id",
+            "trigger_id",
+            "workflow_version_id",
+          ])
+          .doNothing(),
+      )
+      .returning("id")
+      .executeTakeFirst();
+
+    const persistedId = inserted?.id ?? id;
     const result = await this.pool.query<ExecutionRow>(
       `${executionSelect}
        WHERE e.provider = $1 AND e.external_event_id = $2
@@ -1003,7 +1016,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     }
     return {
       execution: executionRecord(row),
-      created: inserted.rowCount === 1,
+      created: inserted !== undefined,
     };
   }
 
@@ -1012,28 +1025,20 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     correlationId: string,
     staleRetryBefore: Date,
   ): Promise<ExecutionRecoveryClaim> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const sourceResult = await client.query<ExecutionRow>(
-        `${executionSelect} WHERE e.id = $1 FOR UPDATE OF e`,
-        [executionId],
-      );
-      const sourceRow = sourceResult.rows[0];
-      if (sourceRow === undefined) {
-        await client.query("ROLLBACK");
-        return { status: "not-found" };
-      }
+    return this.db.transaction().execute(async (trx) => {
+      const sourceRow = (
+        await sql<ExecutionRow>`${sql.raw(executionSelect)} WHERE e.id = ${executionId} FOR UPDATE OF e`.execute(
+          trx,
+        )
+      ).rows[0];
+      if (sourceRow === undefined) return { status: "not-found" };
+
       const staleRetry =
         sourceRow.status === "retrying" &&
         sourceRow.next_retry_at !== null &&
         sourceRow.next_retry_at.getTime() <= staleRetryBefore.getTime();
       if (sourceRow.status === "retrying" && !staleRetry) {
-        await client.query("ROLLBACK");
-        return {
-          status: "conflict",
-          reason: "execution-retry-still-active",
-        };
+        return { status: "conflict", reason: "execution-retry-still-active" };
       }
       if (
         !(["failed", "dead-lettered"] as WorkflowExecutionStatus[]).includes(
@@ -1041,92 +1046,108 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         ) &&
         !staleRetry
       ) {
-        await client.query("ROLLBACK");
         return { status: "conflict", reason: "execution-not-recoverable" };
       }
-      const existingRecovery = await client.query<IdentifierRow>(
-        "SELECT id FROM workflow_executions WHERE retry_of_execution_id = $1",
-        [executionId],
-      );
-      if (existingRecovery.rowCount !== 0) {
-        await client.query("ROLLBACK");
+      const existingRecovery = await trx
+        .selectFrom("workflow_executions")
+        .select("id")
+        .where("retry_of_execution_id", "=", executionId)
+        .executeTakeFirst();
+      if (existingRecovery !== undefined) {
         return { status: "conflict", reason: "recovery-already-created" };
       }
-      const deliveryStates = await client.query<{ status: string }>(
-        "SELECT status FROM outbound_deliveries WHERE execution_id = $1 FOR UPDATE",
-        [executionId],
-      );
+      const deliveryStates = await trx
+        .selectFrom("outbound_deliveries")
+        .select("status")
+        .where("execution_id", "=", executionId)
+        .forUpdate()
+        .execute();
       if (
-        deliveryStates.rows.some((row) =>
+        deliveryStates.some((row) =>
           ["sending", "unknown"].includes(row.status),
         )
       ) {
-        await client.query("ROLLBACK");
         return { status: "conflict", reason: "outbound-result-unknown" };
       }
-      if (deliveryStates.rows.some((row) => row.status === "confirmed")) {
-        await client.query("ROLLBACK");
+      if (deliveryStates.some((row) => row.status === "confirmed")) {
         return { status: "conflict", reason: "outbound-already-confirmed" };
       }
-      const contextResult = await client.query<RecoveryEnvelopeRow>(
-        `SELECT
-           m.provider_message_id, m.sender_id, m.sent_at, m.body,
-           m.content_type, m.is_from_me, m.content_hash, m.attachments,
-           m.link_preview_status, m.link_previews, m.link_preview_error_code,
-           c.provider_chat_id, c.type AS chat_type, c.display_name,
-           i.payload_hash, i.event_type, t.name AS trigger_name,
-           v.workflow_id, e.workflow_version_id, v.version AS workflow_version,
-           t.conditions, t.include_from_me, t.enabled AS trigger_enabled,
-           t.created_at AS trigger_created_at, t.updated_at AS trigger_updated_at,
-           v.definition
-         FROM workflow_executions e
-         INNER JOIN messages m ON m.id = e.source_message_id
-         INNER JOIN chats c ON c.id = m.chat_id
-         INNER JOIN inbound_events i ON i.id = m.source_event_id
-         INNER JOIN bot_triggers t ON t.id = e.trigger_id
-         INNER JOIN workflow_versions v ON v.id = e.workflow_version_id
-         WHERE e.id = $1`,
-        [executionId],
-      );
-      const context = contextResult.rows[0];
+      const context = await trx
+        .selectFrom("workflow_executions as e")
+        .innerJoin("messages as m", "m.id", "e.source_message_id")
+        .innerJoin("chats as c", "c.id", "m.chat_id")
+        .innerJoin("inbound_events as i", "i.id", "m.source_event_id")
+        .innerJoin("bot_triggers as t", "t.id", "e.trigger_id")
+        .innerJoin("workflow_versions as v", "v.id", "e.workflow_version_id")
+        .select([
+          "m.provider_message_id",
+          "m.sender_id",
+          "m.sent_at",
+          "m.body",
+          "m.content_type",
+          "m.is_from_me",
+          "m.content_hash",
+          "m.attachments",
+          "m.link_preview_status",
+          "m.link_previews",
+          "m.link_preview_error_code",
+          "c.provider_chat_id",
+          "c.type as chat_type",
+          "c.display_name",
+          "i.payload_hash",
+          "i.event_type",
+          "t.name as trigger_name",
+          "v.workflow_id",
+          "e.workflow_version_id",
+          "v.version as workflow_version",
+          "t.conditions",
+          "t.include_from_me",
+          "t.enabled as trigger_enabled",
+          "t.created_at as trigger_created_at",
+          "t.updated_at as trigger_updated_at",
+          "v.definition",
+        ])
+        .where("e.id", "=", executionId)
+        .executeTakeFirst();
       if (context === undefined) {
-        await client.query("ROLLBACK");
         return { status: "conflict", reason: "source-message-unavailable" };
       }
 
       if (staleRetry) {
-        await client.query(
-          `UPDATE workflow_executions
-           SET status = 'failed', current_node_id = NULL, next_retry_at = NULL,
-               completed_at = NOW(), error_code = 'STALE_RETRY_RECOVERED',
-               error_summary = $2
-           WHERE id = $1`,
-          [
-            executionId,
-            "The expired retry was superseded by a manual recovery execution.",
-          ],
-        );
+        await trx
+          .updateTable("workflow_executions")
+          .set({
+            status: "failed",
+            current_node_id: null,
+            next_retry_at: null,
+            completed_at: sql`NOW()`,
+            error_code: "STALE_RETRY_RECOVERED",
+            error_summary:
+              "The expired retry was superseded by a manual recovery execution.",
+          })
+          .where("id", "=", executionId)
+          .execute();
       }
 
       const recoveryId = randomUUID();
       const syntheticEventId = `${sourceRow.external_event_id}:manual-retry:${recoveryId}`;
-      await client.query(
-        `INSERT INTO workflow_executions (
-           id, provider, external_event_id, source_message_id, trigger_id,
-           workflow_version_id, retry_of_execution_id, recovery_attempt,
-           correlation_id, status, trigger_message_index, context_snapshot, message_match_source
-         ) SELECT
-           $2, provider, $3, source_message_id, trigger_id,
-           workflow_version_id, id, recovery_attempt + 1, $4, 'created'
-           , trigger_message_index, context_snapshot, message_match_source
-         FROM workflow_executions WHERE id = $1`,
-        [executionId, recoveryId, syntheticEventId, correlationId],
-      );
-      const recoveryResult = await client.query<ExecutionRow>(
-        `${executionSelect} WHERE e.id = $1`,
-        [recoveryId],
-      );
-      const recoveryRow = recoveryResult.rows[0];
+      await sql`
+        INSERT INTO workflow_executions (
+          id, provider, external_event_id, source_message_id, trigger_id,
+          workflow_version_id, retry_of_execution_id, recovery_attempt,
+          correlation_id, status, trigger_message_index, context_snapshot, message_match_source
+        ) SELECT
+          ${recoveryId}, provider, ${syntheticEventId}, source_message_id, trigger_id,
+          workflow_version_id, id, recovery_attempt + 1, ${correlationId}, 'created',
+          trigger_message_index, context_snapshot, message_match_source
+        FROM workflow_executions WHERE id = ${executionId}
+      `.execute(trx);
+
+      const recoveryRow = (
+        await sql<ExecutionRow>`${sql.raw(executionSelect)} WHERE e.id = ${recoveryId}`.execute(
+          trx,
+        )
+      ).rows[0];
       if (recoveryRow === undefined) {
         throw new Error("The recovery execution could not be read.");
       }
@@ -1137,7 +1158,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         provider: "bluebubbles",
         chat: {
           providerChatId: context.provider_chat_id,
-          type: context.chat_type,
+          type: context.chat_type as MessageEnvelope["chat"]["type"],
           displayName: context.display_name,
         },
         message: {
@@ -1145,7 +1166,8 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           senderId: context.sender_id,
           sentAt: context.sent_at.toISOString(),
           text: context.body,
-          contentType: context.content_type,
+          contentType:
+            context.content_type as MessageEnvelope["message"]["contentType"],
           isFromMe: context.is_from_me,
           attachments: messageAttachments(context.attachments),
           linkPreview: {
@@ -1182,48 +1204,51 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         updatedAt: context.trigger_updated_at.toISOString(),
         definition: parseWorkflowDefinition(context.definition),
       };
-      await client.query("COMMIT");
       return {
         status: "created",
         execution: executionRecord(recoveryRow),
         trigger,
         envelope,
       };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async closeRecoveryQueue(): Promise<{ closedCount: number }> {
     // One statement closes the visible queue atomically. PostgreSQL rechecks
     // eligibility after concurrent updates; running executions are excluded.
-    const result = await this.pool.query(
-      `UPDATE workflow_executions
-       SET status = 'closed', current_node_id = NULL, next_retry_at = NULL,
-           completed_at = COALESCE(completed_at, NOW())
-       WHERE status IN ('retrying', 'failed', 'dead-lettered')`,
-    );
-    return { closedCount: result.rowCount ?? 0 };
+    const result = await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status: "closed",
+        current_node_id: null,
+        next_retry_at: null,
+        completed_at: sql`COALESCE(completed_at, NOW())`,
+      })
+      .where("status", "in", ["retrying", "failed", "dead-lettered"])
+      .executeTakeFirst();
+    return { closedCount: Number(result.numUpdatedRows) };
   }
 
   async closeExecution(executionId: string): Promise<ExecutionCloseResult> {
-    const updated = await this.pool.query<IdentifierRow>(
-      `UPDATE workflow_executions
-       SET status = 'closed', current_node_id = NULL, next_retry_at = NULL,
-           completed_at = COALESCE(completed_at, NOW())
-       WHERE id = $1 AND status IN ('retrying', 'failed', 'dead-lettered')
-       RETURNING id`,
-      [executionId],
-    );
-    if (updated.rowCount === 0) {
-      const exists = await this.pool.query<IdentifierRow>(
-        "SELECT id FROM workflow_executions WHERE id = $1",
-        [executionId],
-      );
-      return exists.rowCount === 0
+    const updated = await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status: "closed",
+        current_node_id: null,
+        next_retry_at: null,
+        completed_at: sql`COALESCE(completed_at, NOW())`,
+      })
+      .where("id", "=", executionId)
+      .where("status", "in", ["retrying", "failed", "dead-lettered"])
+      .returning("id")
+      .executeTakeFirst();
+    if (updated === undefined) {
+      const exists = await this.db
+        .selectFrom("workflow_executions")
+        .select("id")
+        .where("id", "=", executionId)
+        .executeTakeFirst();
+      return exists === undefined
         ? { status: "not-found" }
         : { status: "conflict", reason: "execution-not-closeable" };
     }
@@ -1238,26 +1263,33 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     executionId: string,
     nodeId: string,
   ): Promise<void> {
-    const updated = await this.pool.query(
-      `UPDATE workflow_executions
-       SET status = 'running', current_node_id = $2,
-           started_at = COALESCE(started_at, NOW()), next_retry_at = NULL
-       WHERE id = $1 AND startup_closure IS NULL`,
-      [executionId, nodeId],
-    );
-    if (!updated.rowCount) throw new Error("WORKFLOW_EXECUTION_CLOSED");
+    const result = await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status: "running",
+        current_node_id: nodeId,
+        started_at: sql`COALESCE(started_at, NOW())`,
+        next_retry_at: null,
+      })
+      .where("id", "=", executionId)
+      .where("startup_closure", "is", null)
+      .executeTakeFirst();
+    if (result.numUpdatedRows === 0n) {
+      throw new Error("WORKFLOW_EXECUTION_CLOSED");
+    }
   }
 
   async recordContextSnapshot(
     executionId: string,
     snapshot: Readonly<Record<string, unknown>>,
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE workflow_executions
-       SET context_snapshot = COALESCE(context_snapshot, '{}'::jsonb) || $2::jsonb
-       WHERE id = $1`,
-      [executionId, JSON.stringify(snapshot)],
-    );
+    await this.db
+      .updateTable("workflow_executions")
+      .set({
+        context_snapshot: sql`COALESCE(context_snapshot, '{}'::jsonb) || ${JSON.stringify(snapshot)}::jsonb`,
+      })
+      .where("id", "=", executionId)
+      .execute();
   }
 
   async markExecutionRetrying(
@@ -1266,13 +1298,17 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     nextRetryAt: Date,
     errorCode: string,
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE workflow_executions
-       SET status = 'retrying', current_node_id = $2, next_retry_at = $3,
-           error_code = $4
-       WHERE id = $1 AND startup_closure IS NULL`,
-      [executionId, nodeId, nextRetryAt.toISOString(), errorCode],
-    );
+    await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status: "retrying",
+        current_node_id: nodeId,
+        next_retry_at: nextRetryAt,
+        error_code: errorCode,
+      })
+      .where("id", "=", executionId)
+      .where("startup_closure", "is", null)
+      .execute();
   }
 
   async resumeExecutionRetry(
@@ -1280,16 +1316,20 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     nodeId: string,
     expectedNextRetryAt: Date,
   ): Promise<boolean> {
-    const resumed = await this.pool.query<IdentifierRow>(
-      `UPDATE workflow_executions
-       SET status = 'running', started_at = COALESCE(started_at, NOW()),
-           next_retry_at = NULL
-       WHERE id = $1 AND status = 'retrying' AND current_node_id = $2
-         AND next_retry_at = $3
-       RETURNING id`,
-      [executionId, nodeId, expectedNextRetryAt.toISOString()],
-    );
-    return resumed.rowCount === 1;
+    const resumed = await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status: "running",
+        started_at: sql`COALESCE(started_at, NOW())`,
+        next_retry_at: null,
+      })
+      .where("id", "=", executionId)
+      .where("status", "=", "retrying")
+      .where("current_node_id", "=", nodeId)
+      .where("next_retry_at", "=", expectedNextRetryAt)
+      .returning("id")
+      .executeTakeFirst();
+    return resumed !== undefined;
   }
 
   async finishExecution(
@@ -1297,13 +1337,19 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     status: "succeeded" | "skipped" | "failed" | "dead-lettered",
     error?: { code: string; summary: string },
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE workflow_executions
-       SET status = $2, current_node_id = NULL, completed_at = NOW(),
-           next_retry_at = NULL, error_code = $3, error_summary = $4
-       WHERE id = $1 AND startup_closure IS NULL`,
-      [executionId, status, error?.code ?? null, error?.summary ?? null],
-    );
+    await this.db
+      .updateTable("workflow_executions")
+      .set({
+        status,
+        current_node_id: null,
+        completed_at: sql`NOW()`,
+        next_retry_at: null,
+        error_code: error?.code ?? null,
+        error_summary: error?.summary ?? null,
+      })
+      .where("id", "=", executionId)
+      .where("startup_closure", "is", null)
+      .execute();
   }
 
   async startNodeExecution(input: {
@@ -1313,22 +1359,16 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     inputSummary: Readonly<Record<string, unknown>>;
   }): Promise<string> {
     const id = randomUUID();
-    const inserted = await this.pool.query(
-      `INSERT INTO node_executions (
-         id, execution_id, node_id, node_type, node_version, attempt, status,
-         input_summary
-       ) SELECT $1, $2, $3, $4, $5, $6, 'running', $7::jsonb FROM workflow_executions WHERE id=$2 AND startup_closure IS NULL`,
-      [
-        id,
-        input.executionId,
-        input.node.id,
-        input.node.type,
-        input.node.version,
-        input.attempt,
-        JSON.stringify(input.inputSummary),
-      ],
-    );
-    if (!inserted.rowCount) throw new Error("WORKFLOW_EXECUTION_CLOSED");
+    const inserted = await sql`
+      INSERT INTO node_executions (
+        id, execution_id, node_id, node_type, node_version, attempt, status, input_summary
+      ) SELECT ${id}, ${input.executionId}, ${input.node.id}, ${input.node.type},
+        ${input.node.version}, ${input.attempt}, 'running', ${JSON.stringify(input.inputSummary)}::jsonb
+      FROM workflow_executions WHERE id = ${input.executionId} AND startup_closure IS NULL
+    `.execute(this.db);
+    if (!inserted.numAffectedRows) {
+      throw new Error("WORKFLOW_EXECUTION_CLOSED");
+    }
     return id;
   }
 
@@ -1338,21 +1378,21 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     outputSummary?: Readonly<Record<string, unknown>>;
     error?: { code: string; summary: string; retryable: boolean };
   }): Promise<void> {
-    await this.pool.query(
-      `UPDATE node_executions
-       SET status = $2, output_summary = $3::jsonb, error_code = $4,
-           error_summary = $5, retryable = $6, completed_at = NOW(),
-           duration_ms = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)::integer)
-       WHERE id = $1 AND status='running'`,
-      [
-        input.nodeExecutionId,
-        input.status,
-        JSON.stringify(input.outputSummary ?? {}),
-        input.error?.code ?? null,
-        input.error === undefined ? null : summary(input.error.summary),
-        input.error?.retryable ?? null,
-      ],
-    );
+    await this.db
+      .updateTable("node_executions")
+      .set({
+        status: input.status,
+        output_summary: sql`${JSON.stringify(input.outputSummary ?? {})}::jsonb`,
+        error_code: input.error?.code ?? null,
+        error_summary:
+          input.error === undefined ? null : summary(input.error.summary),
+        retryable: input.error?.retryable ?? null,
+        completed_at: sql`NOW()`,
+        duration_ms: sql`GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000)::integer)`,
+      })
+      .where("id", "=", input.nodeExecutionId)
+      .where("status", "=", "running")
+      .execute();
   }
 
   async claimDelivery(input: {
@@ -1365,66 +1405,83 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
   }): Promise<{ delivery: OutboundDeliveryRecord; created: boolean }> {
     const id = randomUUID();
     const tempGuid = randomUUID();
-    const inserted = await this.pool.query<IdentifierRow>(
-      `INSERT INTO outbound_deliveries (
-         id, execution_id, node_id, idempotency_key, provider,
-         provider_chat_id, reply_to_provider_message_id, body_hash,
-         provider_temp_guid, status
-       ) SELECT $1, $2, $3, $4, 'bluebubbles', $5, $6, $7, $8, 'pending' FROM workflow_executions WHERE id=$2 AND startup_closure IS NULL
-       ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING id`,
-      [
-        id,
-        input.executionId,
-        input.nodeId,
-        input.idempotencyKey,
-        input.providerChatId,
-        input.replyToProviderMessageId,
-        input.bodyHash,
-        tempGuid,
-      ],
-    );
-    const result = await this.pool.query<DeliveryRow>(
-      "SELECT * FROM outbound_deliveries WHERE idempotency_key = $1",
-      [input.idempotencyKey],
-    );
-    const row = result.rows[0];
+    const inserted = await sql<{ id: string }>`
+      INSERT INTO outbound_deliveries (
+        id, execution_id, node_id, idempotency_key, provider,
+        provider_chat_id, reply_to_provider_message_id, body_hash,
+        provider_temp_guid, status
+      ) SELECT ${id}, ${input.executionId}, ${input.nodeId}, ${input.idempotencyKey},
+        'bluebubbles', ${input.providerChatId}, ${input.replyToProviderMessageId},
+        ${input.bodyHash}, ${tempGuid}, 'pending'
+      FROM workflow_executions WHERE id = ${input.executionId} AND startup_closure IS NULL
+      ON CONFLICT (idempotency_key) DO NOTHING
+      RETURNING id
+    `.execute(this.db);
+    const row = await this.db
+      .selectFrom("outbound_deliveries")
+      .selectAll()
+      .where("idempotency_key", "=", input.idempotencyKey)
+      .executeTakeFirst();
     if (row === undefined) {
       throw new Error("The outbound delivery could not be read.");
     }
-    if (row.body_hash !== undefined && row.body_hash !== input.bodyHash) {
+    if (row.body_hash !== input.bodyHash) {
       throw new Error(
         "The outbound idempotency key was reused with different content.",
       );
     }
-    return { delivery: deliveryRecord(row), created: inserted.rowCount === 1 };
+    return {
+      delivery: deliveryRecord(row),
+      created: inserted.rows.length === 1,
+    };
   }
 
   async markDeliverySending(deliveryId: string): Promise<void> {
-    const updated = await this.pool.query(
-      `UPDATE outbound_deliveries
-       SET status = 'sending', attempt_count = attempt_count + 1,
-           error_code = NULL, error_summary = NULL, retryable = NULL,
-           updated_at = NOW()
-       WHERE id = $1 AND status IN ('pending', 'failed') AND closed_at IS NULL
-         AND EXISTS(SELECT 1 FROM workflow_executions e WHERE e.id=outbound_deliveries.execution_id AND e.startup_closure IS NULL)`,
-      [deliveryId],
-    );
-    if (!updated.rowCount) throw new Error("OUTBOUND_DELIVERY_NOT_SENDABLE");
+    const result = await this.db
+      .updateTable("outbound_deliveries")
+      .set({
+        status: "sending",
+        attempt_count: sql`attempt_count + 1`,
+        error_code: null,
+        error_summary: null,
+        retryable: null,
+        updated_at: sql`NOW()`,
+      })
+      .where("id", "=", deliveryId)
+      .where("status", "in", ["pending", "failed"])
+      .where("closed_at", "is", null)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("workflow_executions as e")
+            .select(sql`1`.as("one"))
+            .whereRef("e.id", "=", "outbound_deliveries.execution_id")
+            .where("e.startup_closure", "is", null),
+        ),
+      )
+      .executeTakeFirst();
+    if (result.numUpdatedRows === 0n) {
+      throw new Error("OUTBOUND_DELIVERY_NOT_SENDABLE");
+    }
   }
 
   async confirmDelivery(
     deliveryId: string,
     providerMessageId: string | null,
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE outbound_deliveries
-       SET status = 'confirmed', provider_message_id = $2, confirmed_at = NOW(),
-           updated_at = NOW(), error_code = NULL, error_summary = NULL,
-           retryable = NULL
-       WHERE id = $1`,
-      [deliveryId, providerMessageId],
-    );
+    await this.db
+      .updateTable("outbound_deliveries")
+      .set({
+        status: "confirmed",
+        provider_message_id: providerMessageId,
+        confirmed_at: sql`NOW()`,
+        updated_at: sql`NOW()`,
+        error_code: null,
+        error_summary: null,
+        retryable: null,
+      })
+      .where("id", "=", deliveryId)
+      .execute();
   }
 
   async failDelivery(
@@ -1432,13 +1489,17 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     status: "failed" | "unknown",
     error: { code: string; summary: string; retryable: boolean },
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE outbound_deliveries
-       SET status = $2, error_code = $3, error_summary = $4,
-           retryable = $5, updated_at = NOW()
-       WHERE id = $1`,
-      [deliveryId, status, error.code, summary(error.summary), error.retryable],
-    );
+    await this.db
+      .updateTable("outbound_deliveries")
+      .set({
+        status,
+        error_code: error.code,
+        error_summary: summary(error.summary),
+        retryable: error.retryable,
+        updated_at: sql`NOW()`,
+      })
+      .where("id", "=", deliveryId)
+      .execute();
   }
 
   async listExecutions(options: {
@@ -1485,18 +1546,22 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     if (!records.length) return models;
     // Read snapshots from attempts, not mutable provider configuration. Include
     // failed calls and deduplicate the same model across providers and retries.
-    const result = await this.pool.query<{
-      execution_id: string;
-      model: string;
-    }>(
-      `SELECT execution_id, model
-       FROM ai_provider_attempts
-       WHERE execution_id=ANY($1::uuid[]) AND BTRIM(model)<>''
-       GROUP BY execution_id, model
-       ORDER BY execution_id, MIN(created_at), model COLLATE "C"`,
-      [records.map((record) => record.id)],
-    );
-    for (const row of result.rows) {
+    const rows = await this.db
+      .selectFrom("ai_provider_attempts")
+      .select(["execution_id", "model"])
+      .where(
+        "execution_id",
+        "in",
+        records.map((record) => record.id),
+      )
+      .where(sql<boolean>`BTRIM(model) <> ''`)
+      .groupBy(["execution_id", "model"])
+      .orderBy("execution_id", "asc")
+      .orderBy(sql`MIN(created_at)`, "asc")
+      .orderBy(sql`model COLLATE "C"`, "asc")
+      .execute();
+    for (const row of rows) {
+      if (row.execution_id === null) continue;
       const values = models.get(row.execution_id) ?? [];
       values.push(row.model);
       models.set(row.execution_id, values);
@@ -1510,6 +1575,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     const timings = new Map<string, ExecutionTiming>();
     if (!records.length) return timings;
     const observedAt = new Date();
+    const ids = records.map((record) => record.id);
     // Aggregate only this page's executions, without multiplying rows by joining
     // provider attempts, tool calls, and nodes together. No raw payloads are read.
     const result = await this.pool.query<{
@@ -1523,34 +1589,35 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         COUNT(*)::int AS count, COUNT(duration_ms)::int AS recorded_count
        FROM (
          SELECT execution_id, 'model' AS category, duration_ms
-         FROM ai_provider_attempts WHERE execution_id=ANY($1::uuid[])
+         FROM ai_provider_attempts WHERE execution_id = ANY($1::uuid[])
          UNION ALL
          SELECT execution_id, 'tools' AS category, duration_ms
-         FROM ai_tool_executions WHERE execution_id=ANY($1::uuid[])
+         FROM ai_tool_executions WHERE execution_id = ANY($1::uuid[])
          UNION ALL
          SELECT execution_id,
-           CASE WHEN node_type='reply' THEN 'delivery' ELSE 'otherNodes' END AS category,
-           CASE WHEN status<>'running' AND duration_ms>=0
+           CASE WHEN node_type = 'reply' THEN 'delivery' ELSE 'otherNodes' END AS category,
+           CASE WHEN status <> 'running' AND duration_ms >= 0
              AND error_code IS DISTINCT FROM 'WORKFLOW_PROCESS_INTERRUPTED'
              AND NOT EXISTS (
                SELECT 1 FROM workflow_executions closed
-               WHERE closed.id=n.execution_id AND closed.startup_closure IS NOT NULL
-                 AND n.completed_at=(closed.startup_closure->>'closedAt')::timestamptz
+               WHERE closed.id = n.execution_id AND closed.startup_closure IS NOT NULL
+                 AND n.completed_at = (closed.startup_closure->>'closedAt')::timestamptz
              ) THEN duration_ms END AS duration_ms
-         FROM node_executions n WHERE execution_id=ANY($1::uuid[]) AND node_type<>'ai-chat'
-       ) trace GROUP BY execution_id,category`,
-      [records.map((record) => record.id)],
+         FROM node_executions n WHERE execution_id = ANY($1::uuid[]) AND node_type <> 'ai-chat'
+       ) trace GROUP BY execution_id, category`,
+      [ids],
     );
     for (const record of records) {
       const categories: Partial<ExecutionTiming["categories"]> = {};
       for (const row of result.rows.filter(
         (row) => row.execution_id === record.id,
-      ))
+      )) {
         categories[row.category] = {
           durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
           count: row.count,
           recordedCount: row.recorded_count,
         };
+      }
       timings.set(record.id, executionTiming(record, categories, observedAt));
     }
     return timings;
@@ -1564,8 +1631,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       `${executionSelect}
        -- Start from the few requested messages and follow two indexed paths:
        -- source_message_id (0082 index) and, for legacy rows without it, the
-       -- inbound event → (provider, external_event_id) unique index. Avoids
-       -- evaluating a fallback subquery for every execution row.
+       -- inbound event -> (provider, external_event_id) unique index.
        WHERE e.id IN (
          WITH target AS (
            SELECT m.id, m.source_event_id FROM messages m
@@ -1601,28 +1667,31 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       this.pool.query<ExecutionRow>(`${executionSelect} WHERE e.id = $1`, [
         executionId,
       ]),
-      this.pool.query<NodeExecutionRow>(
-        `SELECT * FROM node_executions
-         WHERE execution_id = $1 ORDER BY started_at, id`,
-        [executionId],
-      ),
-      this.pool.query<DeliveryRow>(
-        `SELECT * FROM outbound_deliveries
-         WHERE execution_id = $1 ORDER BY created_at, id`,
-        [executionId],
-      ),
+      this.db
+        .selectFrom("node_executions")
+        .selectAll()
+        .where("execution_id", "=", executionId)
+        .orderBy("started_at", "asc")
+        .orderBy("id", "asc")
+        .execute(),
+      this.db
+        .selectFrom("outbound_deliveries")
+        .selectAll()
+        .where("execution_id", "=", executionId)
+        .orderBy("created_at", "asc")
+        .orderBy("id", "asc")
+        .execute(),
     ]);
     const row = execution.rows[0];
-    const record = row === undefined ? null : executionRecord(row);
-    const timings = await this.loadExecutionTimings(record ? [record] : []);
-    return row === undefined
-      ? null
-      : {
-          ...record!,
-          timing: timings.get(row.id)!,
-          nodes: nodes.rows.map(nodeExecutionRecord),
-          deliveries: deliveries.rows.map(deliveryRecord),
-        };
+    if (row === undefined) return null;
+    const record = executionRecord(row);
+    const timings = await this.loadExecutionTimings([record]);
+    return {
+      ...record,
+      timing: timings.get(row.id)!,
+      nodes: nodes.map(nodeExecutionRecord),
+      deliveries: deliveries.map(deliveryRecord),
+    };
   }
 
   async getRuntimeSummary(
@@ -1640,9 +1709,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         oldest_dead_letter_at: Date | null;
       }>(
         // One index range per status on workflow_executions_status_idx
-        // (status, created_at DESC) instead of a sequential scan of every
-        // execution row. Terminal totals stay exact: their counts are
-        // index-only scans, and the oldest dead letter is the index endpoint.
+        // (status, created_at DESC) instead of a sequential scan.
         `SELECT
            (SELECT COUNT(*) FROM workflow_executions WHERE status = 'created') AS created,
            (SELECT COUNT(*) FROM workflow_executions WHERE status = 'running') AS running,
@@ -1662,7 +1729,6 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
            COUNT(*) FILTER (WHERE d.status = 'unknown' AND d.closed_at IS NULL AND d.kind IN ('text','generated_image') AND (e.status IS DISTINCT FROM 'closed' OR e.startup_closure IS NOT NULL)) AS unknown
          FROM outbound_deliveries d
          LEFT JOIN workflow_executions e ON e.id = d.execution_id
-         -- Both counters only see these statuses (outbound_deliveries_attention_idx).
          WHERE d.status IN ('sending', 'unknown')`,
       ),
     ]);
@@ -1689,30 +1755,26 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
 
   async isReady(): Promise<boolean> {
     try {
-      const result = await this.pool.query<{ ready: boolean }>(
-        `SELECT EXISTS (
-           SELECT 1 FROM schema_migrations WHERE name = '0006_execution_recovery.sql'
-         ) AS ready`,
-      );
-      return result.rows[0]?.ready === true;
+      const row = await this.db
+        .selectFrom("schema_migrations")
+        .select("name")
+        .where("name", "=", "0006_execution_recovery.sql")
+        .executeTakeFirst();
+      return row !== undefined;
     } catch {
       return false;
     }
   }
 
   async close(): Promise<void> {
-    await Promise.all([this.pool.end(), this.replyWakePool.end()]);
+    await Promise.all([this.db.destroy(), this.replyWakeDb.destroy()]);
   }
 
   private async getTrigger(triggerId: string): Promise<TriggerRecord | null> {
-    const result = await this.pool.query<TriggerRow>(
-      `${triggerSelect}
-       FROM bot_triggers t
-       INNER JOIN workflow_versions v ON v.id = t.workflow_version_id
-       WHERE t.id = $1 AND t.deleted_at IS NULL`,
-      [triggerId],
-    );
-    const row = result.rows[0];
+    const row = await selectTriggers(this.db)
+      .where("t.id", "=", triggerId)
+      .where("t.deleted_at", "is", null)
+      .executeTakeFirst();
     return row === undefined ? null : triggerRecord(row);
   }
 }

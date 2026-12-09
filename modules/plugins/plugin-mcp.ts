@@ -6,8 +6,8 @@ import {
   generatedFileLimits,
   generatedImageLimits,
   GeneratedImageError,
-} from "../generated-images/image-policy.js";
-import { attachmentProtocol } from "../attachments/attachment-policy.js";
+} from "../generated-images/index.js";
+import { attachmentProtocol } from "../attachments/index.js";
 import { boundedClose } from "./bounded-close.js";
 import {
   parseTransportCapability,

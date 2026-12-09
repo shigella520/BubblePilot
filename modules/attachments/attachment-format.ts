@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 import { AttachmentError } from "./attachment-policy.js";
 const textTypes: Record<string, string[]> = {
   txt: ["text/plain"],

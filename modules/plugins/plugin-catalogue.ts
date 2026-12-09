@@ -1,4 +1,4 @@
-import { AgentToolRegistry } from "../ai/agent-tool-registry.js";
+import { AgentToolRegistry } from "../ai/index.js";
 import { PluginSession } from "./plugin-session.js";
 import type { PluginService } from "./plugin-service.js";
 import type { InstalledPlugin } from "./plugin-types.js";

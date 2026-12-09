@@ -2,9 +2,9 @@ import type {
   LinkPreviewBundle,
   LinkPreviewDiagnostic,
   LinkPreviewItem,
-} from "../../ingestion/link-preview.js";
-import { emptyLinkPreview } from "../../ingestion/link-preview.js";
-import type { MessageEnvelope } from "../../ingestion/message-envelope.js";
+} from "../../ingestion/index.js";
+import { emptyLinkPreview } from "../../ingestion/index.js";
+import type { MessageEnvelope } from "../../ingestion/index.js";
 import { parseBlueBubblesLinkPreviews } from "./link-preview-parser.js";
 import { OpenGraphClient, OpenGraphFetchError } from "./open-graph-client.js";
 import type { BlueBubblesSettingsService } from "./settings-service.js";
