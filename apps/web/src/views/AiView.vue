@@ -1199,14 +1199,14 @@ onMounted(async () => {
                         :aria-label="`上移 ${providerNames.get(id) || id}`"
                         @click="moveRouteProvider(id, -1)"
                       >
-                        ↑</button
+                        <ChevronUp :size="14" aria-hidden="true" /></button
                       ><button
                         type="button"
                         :disabled="index === routeForm.providerIds.length - 1"
                         :aria-label="`下移 ${providerNames.get(id) || id}`"
                         @click="moveRouteProvider(id, 1)"
                       >
-                        ↓
+                        <ChevronDown :size="14" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
