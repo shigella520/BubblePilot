@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 
 const weekdays = [
   "monday",

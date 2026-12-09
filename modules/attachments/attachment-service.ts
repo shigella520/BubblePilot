@@ -1,9 +1,10 @@
 import type { Pool } from "pg";
-import type { BlueBubblesSettingsService } from "../integrations/bluebubbles/settings-service.js";
-import { BlueBubblesAttachmentDownloader } from "../integrations/bluebubbles/attachment-download.js";
-import { ChatImageSourceRepository } from "../ai/chat-image-source.js";
-import type { PluginSession } from "../plugins/plugin-session.js";
-import { AttachmentError } from "./attachment-policy.js";
+import { ChatImageSourceRepository } from "../ai/index.js";
+import type { PluginSession } from "../plugins/index.js";
+import {
+  AttachmentError,
+  type AttachmentDownloader,
+} from "./attachment-policy.js";
 import {
   AttachmentSession,
   type AttachmentRunInput,
@@ -13,7 +14,7 @@ import {
   attachmentContextMessage,
   type AttachmentContextMessage,
 } from "./attachment-catalogue.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 export class AttachmentService {
   /**
    * Loads the quoted message's attachments so the directory can issue refs.
@@ -59,14 +60,12 @@ export class AttachmentService {
     );
   }
   readonly sources;
-  readonly downloader;
   constructor(
     private readonly pool: Pool,
-    settings: BlueBubblesSettingsService,
+    readonly downloader: AttachmentDownloader,
     readonly storage: AttachmentStore,
   ) {
     this.sources = new ChatImageSourceRepository(pool);
-    this.downloader = new BlueBubblesAttachmentDownloader(settings);
   }
   async create(input: AttachmentRunInput, plugins: PluginSession) {
     // Never grant file access for a fabricated/idle/scheduled or Bot trigger.

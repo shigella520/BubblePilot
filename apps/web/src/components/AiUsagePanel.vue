@@ -2,46 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RefreshCw } from "@lucide/vue";
 import AiUsageChart from "./AiUsageChart.vue";
-import { apiRequest, errorMessage } from "../services/api";
+import { apiRequest, errorMessage, type ApiSchema } from "../services/api";
 import { useSessionStore } from "../stores/session";
 import { formatDateTime } from "../utils/format";
 
 /** AI usage and cache statistics (moved here from the executions page). */
 const session = useSessionStore();
-interface AiUsageMetrics {
-  requestCount: number;
-  succeededRequestCount: number;
-  failedRequestCount: number;
-  promptTokens: number;
-  completionTokens: number;
-  reasoningTokens: number;
-  totalTokens: number;
-  cachedPromptTokens: number | null;
-  cacheEligiblePromptTokens: number;
-  cacheHitRate: number | null;
-  cacheDataCoverage: number | null;
-}
-
-interface AiUsagePeriodRow {
-  providerId: string;
-  providerName: string;
-  today: AiUsageMetrics;
-  week: AiUsageMetrics;
-  month: AiUsageMetrics;
-}
-
-interface AiUsageReport {
-  generatedAt: string;
-  timeZone: string;
-  hours: 1 | 6 | 12 | 24 | 48;
-  bucketMinutes: 1 | 5 | 15 | 30;
-  providers: Array<{ id: string; name: string }>;
-  periods: AiUsagePeriodRow[];
-  series: Array<{
-    bucketStart: string;
-    providers: Array<{ providerId: string } & AiUsageMetrics>;
-  }>;
-}
+type AiUsageMetrics = ApiSchema<"AiUsageMetrics">;
+type AiUsageReport = ApiSchema<"AiUsageReport">;
+type AiUsagePeriodRow = AiUsageReport["periods"][number];
 
 const usage = ref<AiUsageReport | null>(null);
 const usageHours = ref<AiUsageReport["hours"]>(24);

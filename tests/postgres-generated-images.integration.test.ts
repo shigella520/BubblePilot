@@ -6,7 +6,7 @@ import { afterAll, describe, it, expect, vi } from "vitest";
 import sharp from "sharp";
 import { GeneratedImageStore } from "../modules/generated-images/image-store.js";
 import { GeneratedImageDelivery } from "../modules/generated-images/image-delivery.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
 import { PostgresArchiveRepository } from "../modules/archive/postgres-archive-repository.js";
 import { parseWorkflowDefinition } from "../modules/workflow/workflow-definition.js";

@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import { executionPolicy } from "./execution-policy.js";
 import type { AgentToolContext } from "./agent-budget.js";
 import type { AiImageContentPart } from "./ai-types.js";

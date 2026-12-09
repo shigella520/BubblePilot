@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
-import { sha256 } from "../../app/canonical-json.js";
-import { verifyPassword } from "../../app/security.js";
+import { sha256 } from "../shared/canonical-json.js";
+import { verifyPassword } from "../shared/security.js";
 import type { AuthRepository } from "./auth-repository.js";
 import type {
   AdminSessionView,

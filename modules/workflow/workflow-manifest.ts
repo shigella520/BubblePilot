@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { z, type ZodError } from "zod";
 
-import { hashJson } from "../../app/canonical-json.js";
+import { hashJson } from "../shared/canonical-json.js";
 import type { WorkflowDefinition } from "./workflow-definition.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
 import { validateWorkflowGraph } from "./workflow-graph.js";

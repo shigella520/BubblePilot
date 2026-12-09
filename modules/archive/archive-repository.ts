@@ -1,19 +1,16 @@
 import type { ReplyPreview, RevisionState } from "./message-revision.js";
-import type { MessageAuthor } from "../identity/bot-identity.js";
+import type { MessageAuthor } from "../identity/index.js";
 import type {
   IgnoredInboundEvent,
   MessageAttachment,
   MessageEnvelope,
-} from "../ingestion/message-envelope.js";
+} from "../ingestion/index.js";
 import type {
   LinkPreviewBundle,
   LinkPreviewDiagnostic,
-} from "../ingestion/link-preview.js";
-import type { MessageImageSummary } from "../ai/image-summary-types.js";
-import type {
-  ReplyWakeDecision,
-  ReplyWakeStatus,
-} from "../ingestion/reply-wakeup.js";
+} from "../ingestion/index.js";
+import type { MessageImageSummary } from "../ai/index.js";
+import type { ReplyWakeDecision, ReplyWakeStatus } from "../ingestion/index.js";
 
 export type IngestionStatus = "archived" | "ignored" | "duplicate";
 
@@ -135,6 +132,15 @@ export interface PageOptions {
   } | null;
 }
 
+export interface ChatMonitoringPageOptions {
+  limit: number;
+  cursor: {
+    enabled: boolean;
+    timestamp: Date;
+    id: string;
+  } | null;
+}
+
 export interface ContextMessage {
   revisionState?: RevisionState;
   editedAt?: string | null;
@@ -208,7 +214,9 @@ export interface ArchiveRepository {
     since: Date,
   ): Promise<{ reconciled: number; late: number }>;
   listChats(options: PageOptions): Promise<readonly ChatSummary[]>;
-  listChatMonitoring(options: PageOptions): Promise<readonly ChatSummary[]>;
+  listChatMonitoring(
+    options: ChatMonitoringPageOptions,
+  ): Promise<readonly ChatSummary[]>;
   getChatMonitoringState(providerChatId: string): Promise<boolean | null>;
   setChatMonitoring(input: {
     chatId: string;

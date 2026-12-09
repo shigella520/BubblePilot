@@ -1,7 +1,7 @@
 import { MemeDeliveryService } from "../modules/memes/meme-delivery-service.js";
 import { PostgresMemeRepository } from "../modules/memes/postgres-meme-repository.js";
 import type { MemeService } from "../modules/memes/meme-service.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import type { IdleTriggerConfig } from "../modules/workflow/idle-policy.js";
 import {
   ConversationContextService,

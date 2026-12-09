@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import type { MessageDetailClient } from "../integrations/bluebubbles/message-detail.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { MessageDetailClient } from "../integrations/index.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 import type { IngestionResult } from "./archive-repository.js";
 import {
   revisionLimits,

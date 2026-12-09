@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/format";
 import { onMounted, reactive, ref } from "vue";
-import { apiRequest, errorMessage, jsonBody } from "../services/api";
+import { useAsyncFeedback } from "../composables/useAsyncFeedback";
+import { apiRequest, jsonBody, type ApiSchema } from "../services/api";
+import { formatDateTime } from "../utils/format";
 import DismissibleMessage from "./DismissibleMessage.vue";
-interface Settings {
-  maxToolCalls: number;
-  maxToolOutputCharacters: number;
-  maxToolDurationMs: number;
-  source: "defaults" | "database";
-  version: number;
-  updatedAt: string | null;
-}
+
+type Settings = ApiSchema<"AgentSettingsView">;
 const defaults = {
   maxToolCalls: 10,
   maxToolOutputCharacters: 64000,
@@ -19,8 +14,8 @@ const defaults = {
 const form = reactive({ ...defaults });
 const settings = ref<Settings | null>(null);
 const busy = ref(false);
-const error = ref("");
-const message = ref("");
+const { message, messageIsError, clear, showInfo, run } = useAsyncFeedback();
+
 function apply(value: Settings) {
   settings.value = value;
   Object.assign(form, {
@@ -29,45 +24,34 @@ function apply(value: Settings) {
     seconds: value.maxToolDurationMs / 1000,
   });
 }
-async function load() {
-  message.value = "";
-  busy.value = true;
-  error.value = "";
-  try {
-    apply(await apiRequest<Settings>("/api/v1/ai/agent/settings"));
-  } catch (cause) {
-    error.value = errorMessage(cause);
-  } finally {
-    busy.value = false;
-  }
+function load() {
+  return run(busy, async () =>
+    apply(await apiRequest<Settings>("/api/v1/ai/agent/settings")),
+  );
 }
-async function save() {
-  if (!settings.value || busy.value) return;
-  busy.value = true;
-  error.value = "";
-  message.value = "";
-  try {
-    apply(
-      await apiRequest<Settings>("/api/v1/ai/agent/settings", {
-        method: "PUT",
-        body: jsonBody({
-          maxToolCalls: form.maxToolCalls,
-          maxToolOutputCharacters: form.maxToolOutputCharacters,
-          maxToolDurationMs: form.seconds * 1000,
-          expectedVersion: settings.value.version,
+function save() {
+  if (!settings.value) return;
+  const expectedVersion = settings.value.version;
+  return run(
+    busy,
+    async () =>
+      apply(
+        await apiRequest<Settings>("/api/v1/ai/agent/settings", {
+          method: "PUT",
+          body: jsonBody({
+            maxToolCalls: form.maxToolCalls,
+            maxToolOutputCharacters: form.maxToolOutputCharacters,
+            maxToolDurationMs: form.seconds * 1000,
+            expectedVersion,
+          }),
         }),
-      }),
-    );
-    message.value = "已保存，对后续 Agent 运行生效。";
-  } catch (cause) {
-    error.value = errorMessage(cause);
-  } finally {
-    busy.value = false;
-  }
+      ),
+    { successMessage: "已保存，对后续 Agent 运行生效。" },
+  );
 }
 function restore() {
   Object.assign(form, defaults);
-  message.value = "已恢复默认值，保存后生效。";
+  showInfo("已恢复默认值，保存后生效。");
 }
 onMounted(load);
 </script>
@@ -78,10 +62,7 @@ onMounted(load);
       全部应用侧工具共用单次 Agent
       运行预算，不是每日额度。证据足够时模型可以提前回答，无须用满预算。增加预算可能增加等待时间和模型用量，不保证答案一定正确。
     </p>
-    <DismissibleMessage v-if="error" error @close="error = ''">{{
-      error
-    }}</DismissibleMessage>
-    <DismissibleMessage v-if="message" @close="message = ''">{{
+    <DismissibleMessage v-if="message" :error="messageIsError" @close="clear">{{
       message
     }}</DismissibleMessage>
     <p v-if="settings" class="muted">

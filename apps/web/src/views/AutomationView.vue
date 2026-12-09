@@ -35,6 +35,7 @@ import {
   errorMessage,
   jsonBody,
   parseJsonObject,
+  type ApiSchema,
 } from "../services/api";
 
 interface Workflow {
@@ -42,6 +43,7 @@ interface Workflow {
   name: string;
   status: string;
   publishedVersion: number | null;
+  botNickname?: string | null;
   updatedAt: string;
 }
 interface WorkflowVersion {
@@ -52,15 +54,7 @@ interface WorkflowVersion {
   status: string;
   definition: unknown;
 }
-interface Trigger {
-  id: string;
-  name: string;
-  workflowId: string;
-  workflowVersion: number;
-  conditions: unknown;
-  enabled: boolean;
-  conflictingTriggerIds: string[];
-}
+type Trigger = ApiSchema<"TriggerView">;
 interface AiRoute {
   id: string;
   name: string;
@@ -99,14 +93,8 @@ async function deleteWorkflow(workflow: Workflow) {
   }
 }
 const workflows = ref<Workflow[]>([]);
-const roleStatus = ref<{
-  workflows: Array<{ workflowId: string; nickname: string | null }>;
-} | null>(null);
-function roleNickname(id: string) {
-  return (
-    roleStatus.value?.workflows.find((w) => w.workflowId === id)?.nickname ??
-    "未配置角色"
-  );
+function roleNickname(workflow: Workflow) {
+  return workflow.botNickname ?? "未配置角色";
 }
 const versions = ref<WorkflowVersion[]>([]);
 const triggers = ref<Trigger[]>([]);
@@ -389,10 +377,6 @@ async function load() {
         apiAllPages<{ providerChatId: string; displayName: string }>(
           "/api/v1/chats?limit=100",
         ),
-      roleStatus: () =>
-        apiRequest<{
-          workflows: Array<{ workflowId: string; nickname: string | null }>;
-        }>("/api/v1/bot-attributions"),
     });
     workflowsFailed.value = !values.workflows;
     if (values.workflows) workflows.value = values.workflows;
@@ -400,7 +384,6 @@ async function load() {
     if (values.aiRoutes) aiRoutes.value = values.aiRoutes;
     if (values.actionBlocks) actionBlocks.value = values.actionBlocks;
     if (values.chats) chats.value = values.chats;
-    if (values.roleStatus) roleStatus.value = values.roleStatus;
     if (failed.length) {
       message.value = partialFailureMessage(
         failed,
@@ -410,7 +393,6 @@ async function load() {
           aiRoutes: "AI 路由",
           actionBlocks: "动作块",
           chats: "聊天列表",
-          roleStatus: "角色信息",
         },
         errorMessage,
       );
@@ -643,9 +625,7 @@ onMounted(load);
                 <td>
                   <strong>{{ workflow.name }}</strong
                   ><span class="keyline"
-                    >角色：{{
-                      roleStatus ? roleNickname(workflow.id) : "未读取"
-                    }}</span
+                    >角色：{{ roleNickname(workflow) }}</span
                   ><span class="keyline"
                     >ID <CopyableId :value="workflow.id"
                   /></span>

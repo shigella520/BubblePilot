@@ -1,4 +1,4 @@
-import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
+import { chatDisplayNameSql } from "../archive/index.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
 import { parseTriggerConditions } from "./trigger-matcher.js";
 import { DEFAULT_CONTEXT_SETTINGS } from "./context-settings-types.js";

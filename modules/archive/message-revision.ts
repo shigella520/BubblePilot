@@ -1,5 +1,5 @@
 import { modelTimestamp } from "../shared/local-time.js";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 
 export type RevisionState = "active" | "retracted" | "partial" | "unresolved";
 export interface ReplyReference {

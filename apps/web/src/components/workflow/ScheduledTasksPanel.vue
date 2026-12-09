@@ -915,10 +915,6 @@ footer {
   flex-wrap: wrap;
 }
 .task-filters label,
-.task-editor label {
-  display: grid;
-  gap: 8px;
-}
 .task-filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
@@ -967,19 +963,6 @@ footer {
   justify-content: flex-end;
 }
 
-.task-editor {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid #e5e7eb;
-  border-radius: 16px;
-}
-.task-editor pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 400px;
-  overflow: auto;
-}
 input,
 select,
 textarea {

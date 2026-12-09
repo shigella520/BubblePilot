@@ -1,6 +1,8 @@
+import { sql, type Kysely } from "kysely";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
+import { createKysely, type Database } from "../shared/kysely.js";
 
 export const minExecutionDetailDays = 7;
 export const maxExecutionDetailDays = 3650;
@@ -25,16 +27,18 @@ export interface DataRetentionView {
 
 /** Retention of execution details, enforced by DataHousekeeping. */
 export class DataRetentionSettingsRepository {
-  constructor(private readonly pool: Pick<Pool, "query">) {}
+  private readonly db: Kysely<Database>;
+
+  constructor(pool: Pool) {
+    this.db = createKysely(pool);
+  }
 
   async view(): Promise<DataRetentionView> {
-    const row = (
-      await this.pool.query<{
-        execution_detail_days: number;
-        version: number;
-        updated_at: Date;
-      }>("SELECT * FROM data_retention_settings WHERE id = 1")
-    ).rows[0];
+    const row = await this.db
+      .selectFrom("data_retention_settings")
+      .select(["execution_detail_days", "version", "updated_at"])
+      .where("id", "=", 1)
+      .executeTakeFirst();
     return {
       executionDetailDays:
         row?.execution_detail_days ?? defaultExecutionDetailDays,
@@ -46,13 +50,17 @@ export class DataRetentionSettingsRepository {
   async update(input: unknown): Promise<DataRetentionView> {
     const body = dataRetentionUpdateSchema.parse(input);
     // The migration creates the single row, so a save always updates it.
-    const updated = await this.pool.query(
-      `UPDATE data_retention_settings SET execution_detail_days = $1,
-         version = version + 1, updated_at = now()
-       WHERE id = 1 AND version = $2`,
-      [body.executionDetailDays, body.expectedVersion],
-    );
-    if (!updated.rowCount)
+    const updated = await this.db
+      .updateTable("data_retention_settings")
+      .set({
+        execution_detail_days: body.executionDetailDays,
+        version: sql`version + 1`,
+        updated_at: sql`now()`,
+      })
+      .where("id", "=", 1)
+      .where("version", "=", body.expectedVersion)
+      .executeTakeFirst();
+    if (!updated.numUpdatedRows)
       throw new ApplicationError(
         "DATA_RETENTION_VERSION_CONFLICT",
         "Refresh data retention settings before saving.",

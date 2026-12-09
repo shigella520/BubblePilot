@@ -1,12 +1,12 @@
 import { create } from "xmlbuilder2";
-import type { MessageAuthor } from "../identity/bot-identity.js";
+import type { MessageAuthor } from "../identity/index.js";
 import {
   messageRevisionNotice,
   visibleRevisionText,
   type ReplyPreview,
   type RevisionState,
-} from "../archive/message-revision.js";
-import type { LinkPreviewBundle } from "../ingestion/link-preview.js";
+} from "../archive/index.js";
+import type { LinkPreviewBundle } from "../ingestion/index.js";
 
 // Only this module owns XML structure. Callers supply data, never XML nodes.
 // The pinned dependency patch preserves literal entities and CR on object conversion

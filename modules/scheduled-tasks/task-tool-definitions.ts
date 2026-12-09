@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AiToolDefinition } from "../ai/ai-types.js";
+import type { AiToolDefinition } from "../ai/index.js";
 import {
   cancelTaskSchema,
   createTaskSchema,

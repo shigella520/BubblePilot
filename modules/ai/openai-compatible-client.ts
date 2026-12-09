@@ -6,7 +6,7 @@ import {
 } from "./tool-schema.js";
 import { z } from "zod";
 
-import { hashJson, sha256 } from "../../app/canonical-json.js";
+import { hashJson, sha256 } from "../shared/canonical-json.js";
 import type {
   AiAssistantReasoningState,
   AiCallDiagnostics,

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import type { AutomationOutcome } from "../../archive/archive-repository.js";
-import type { IngestionOutcome } from "../../ingestion/ingestion-service.js";
-import type { PendingAutomation } from "../../workflow/inbound-automation.js";
-import type { MessageEnvelope } from "../../ingestion/message-envelope.js";
+import type { AutomationOutcome } from "../../archive/index.js";
+import type { IngestionOutcome } from "../../ingestion/index.js";
+import type { PendingAutomation } from "../../workflow/index.js";
+import type { MessageEnvelope } from "../../ingestion/index.js";
 
 /**
  * Message reconciliation with BlueBubbles (doc/迭代需求-消息补录对账.md).

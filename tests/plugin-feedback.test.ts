@@ -5,7 +5,7 @@ import {
   canInspectPlugin,
 } from "../apps/web/src/utils/plugin-feedback.js";
 import { pluginImportErrorCode } from "../modules/plugins/plugin-import-error.js";
-import { ApplicationError } from "../app/errors.js";
+import { ApplicationError } from "../modules/shared/errors.js";
 
 describe("plugin import diagnostics", () => {
   it("only asks to unlock when the server requires sensitive verification", () => {

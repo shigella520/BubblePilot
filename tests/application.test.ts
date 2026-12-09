@@ -568,6 +568,99 @@ describe("BubblePilot application", () => {
     expect(restored?.enabled).toBe(false);
   });
 
+  it("orders enabled chats before newer disabled chats and paginates across the boundary", async () => {
+    const enabledGuid = "iMessage;-;enabled-priority-chat";
+    const disabledGuid = "iMessage;-;disabled-newer-chat";
+
+    await application.inject({
+      method: "POST",
+      url: "/api/v1/webhooks/bluebubbles",
+      headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+      payload: newMessageWebhook({
+        messageGuid: "fake-priority-enabled-1",
+        chatGuid: enabledGuid,
+        text: "Earlier message in enabled chat",
+      }),
+    });
+
+    const initial = await application.inject({
+      method: "GET",
+      url: "/api/v1/chat-monitoring",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    const enabledChat = initial
+      .json<{
+        data: Array<{ id: string; providerChatId: string; version: number }>;
+      }>()
+      .data.find((item) => item.providerChatId === enabledGuid);
+    expect(enabledChat).toBeDefined();
+
+    await application.inject({
+      method: "PATCH",
+      url: `/api/v1/chat-monitoring/${enabledChat?.id}`,
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+      payload: { enabled: true, expectedVersion: enabledChat?.version },
+    });
+
+    // Ensure the disabled chat has a strictly newer updatedAt than the enabled chat.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    await application.inject({
+      method: "POST",
+      url: "/api/v1/webhooks/bluebubbles",
+      headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+      payload: newMessageWebhook({
+        messageGuid: "fake-priority-disabled-1",
+        chatGuid: disabledGuid,
+        text: "Newer alert in unmonitored chat",
+      }),
+    });
+
+    const fullList = await application.inject({
+      method: "GET",
+      url: "/api/v1/chat-monitoring",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(fullList.statusCode).toBe(200);
+    expect(
+      fullList
+        .json<{ data: Array<{ providerChatId: string; enabled: boolean }> }>()
+        .data.map((item) => ({
+          providerChatId: item.providerChatId,
+          enabled: item.enabled,
+        })),
+    ).toEqual([
+      { providerChatId: enabledGuid, enabled: true },
+      { providerChatId: disabledGuid, enabled: false },
+    ]);
+
+    const page1 = await application.inject({
+      method: "GET",
+      url: "/api/v1/chat-monitoring?limit=1",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    const page1Body = page1.json<{
+      data: Array<{ providerChatId: string; enabled: boolean }>;
+      page: { nextCursor: string | null };
+    }>();
+    expect(page1Body.data).toHaveLength(1);
+    expect(page1Body.data[0]?.providerChatId).toBe(enabledGuid);
+    expect(page1Body.page.nextCursor).not.toBeNull();
+
+    const page2 = await application.inject({
+      method: "GET",
+      url: `/api/v1/chat-monitoring?limit=1&cursor=${encodeURIComponent(page1Body.page.nextCursor ?? "")}`,
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    const page2Body = page2.json<{
+      data: Array<{ providerChatId: string; enabled: boolean }>;
+      page: { nextCursor: string | null };
+    }>();
+    expect(page2Body.data).toHaveLength(1);
+    expect(page2Body.data[0]?.providerChatId).toBe(disabledGuid);
+    expect(page2Body.page.nextCursor).toBeNull();
+  });
+
   it("rejects deleting an enabled chat or using a stale version", async () => {
     const chatGuid = "iMessage;-;enabled-delete-fictional-chat";
     await application.inject({

@@ -1,7 +1,7 @@
 import { normalizeWebSearchPolicy } from "./web-search-policy.js";
 import { randomUUID } from "node:crypto";
 
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { AiRepository } from "./ai-repository.js";
 import type {
   AiCallFailure,

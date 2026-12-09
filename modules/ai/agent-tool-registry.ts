@@ -1,5 +1,5 @@
 import type { ToolMedia } from "./tool-image-session.js";
-import { canonicalJson } from "../../app/canonical-json.js";
+import { canonicalJson } from "../shared/canonical-json.js";
 import type { AgentToolContext } from "./agent-budget.js";
 import type { AiToolDefinition } from "./ai-types.js";
 export interface MultimodalToolResult {

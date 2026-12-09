@@ -1,10 +1,10 @@
 import type { PreparedImageInput } from "./native-image-input.js";
-import type { AttachmentContext } from "../attachments/attachment-catalogue.js";
-import type { AttachmentRunInput } from "../attachments/attachment-session.js";
+import type { AttachmentContext } from "../attachments/index.js";
+import type { AttachmentRunInput } from "../attachments/index.js";
 import type { RegisteredAgentTool } from "./agent-tool-registry.js";
 import type { ChatImageSession } from "./chat-image-session.js";
 import type { ChatImageScope } from "./chat-image-source.js";
-import type { SelectedMeme } from "../memes/meme-types.js";
+import type { SelectedMeme } from "../memes/index.js";
 import type { AgentBudgetSnapshot } from "./agent-settings-types.js";
 import { z } from "zod";
 
@@ -771,5 +771,5 @@ export interface AiImageInputView extends AiImageInputRecordInput {
 export function normalizeAiBaseUrl(value: string): string {
   return value.replace(/\/+$/u, "");
 }
-import type { ImageReplyInput } from "../generated-images/image-session.js";
-import type { GeneratedImageRef } from "../generated-images/image-policy.js";
+import type { ImageReplyInput } from "../generated-images/index.js";
+import type { GeneratedImageRef } from "../generated-images/index.js";

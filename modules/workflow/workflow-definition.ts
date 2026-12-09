@@ -1,13 +1,13 @@
-import { attachmentHandlingSchema } from "../attachments/attachment-policy.js";
+import { attachmentHandlingSchema } from "../attachments/index.js";
 import {
   imageGenerationSchema,
   imageReplySchema,
   replyAttachmentsEnabled,
-} from "../generated-images/image-policy.js";
-import { scheduledTriggerSchema } from "../scheduled-tasks/task-policy.js";
+} from "../generated-images/index.js";
+import { scheduledTriggerSchema } from "../scheduled-tasks/index.js";
 import { idleTriggerSchema } from "./idle-policy.js";
 import { validateIdlePaths } from "./idle-workflow-validation.js";
-import { executionPolicy } from "../ai/execution-policy.js";
+import { executionPolicy } from "../ai/index.js";
 import { z } from "zod";
 
 import { actionBlockDefinitions } from "./action-blocks.js";

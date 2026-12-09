@@ -3,7 +3,7 @@ import {
   PluginToolSynchronizer,
   type ToolObservation,
 } from "./plugin-tool-synchronizer.js";
-import type { AttachmentHandling } from "../attachments/attachment-policy.js";
+import type { AttachmentHandling } from "../attachments/index.js";
 import {
   attachmentTargets,
   assertAttachmentBinding,
@@ -11,13 +11,15 @@ import {
 } from "./plugin-attachments.js";
 import { requiredTransportTools } from "./plugin-transport.js";
 import { toolContractHash } from "./plugin-tool-sync.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import { pluginCatalogueUsage } from "./plugin-catalogue.js";
 import type { TrustedHostsProvider } from "../shared/network-settings.js";
 import { pluginImportErrorCode } from "./plugin-import-error.js";
 import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
 import { Pool } from "pg";
-import { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
+import { createKysely, type Database } from "../shared/kysely.js";
+import { SettingsCipher } from "../shared/settings-cipher.js";
 import type { PluginStorage } from "./plugin-storage.js";
 import { importGit, unpackZip } from "./plugin-storage.js";
 import { packageDirectories, parsePluginPackage } from "./plugin-package.js";
@@ -54,6 +56,7 @@ interface PluginListRow {
 }
 export class PluginService {
   readonly pool: Pool;
+  private readonly db: Kysely<Database>;
   private readonly jobs = new Set<Promise<void>>();
   readonly cipher: SettingsCipher;
   private cleanupTimer: ReturnType<typeof setInterval> | undefined;
@@ -64,6 +67,7 @@ export class PluginService {
     readonly trustedHosts: TrustedHostsProvider = () => Promise.resolve([]),
   ) {
     this.pool = new Pool({ connectionString: databaseUrl });
+    this.db = createKysely(this.pool);
     this.cipher = new SettingsCipher(key);
   }
   private syncTimer: ReturnType<typeof setInterval> | undefined;
@@ -78,10 +82,23 @@ export class PluginService {
   async syncDueTools() {
     if (this.syncJob) return this.syncJob;
     this.syncJob = (async () => {
-      const rows = await this.pool.query<{ id: string }>(
-        `SELECT p.id FROM plugins p JOIN plugin_versions v ON v.plugin_id=p.id AND v.hash=p.revision WHERE p.enabled AND (v.metadata->>'toolSyncLastCheck' IS NULL OR (v.metadata->>'toolSyncLastCheck')::timestamptz < now()-interval '1 hour')`,
-      );
-      for (const row of rows.rows)
+      const rows = await this.db
+        .selectFrom("plugins as p")
+        .innerJoin("plugin_versions as v", (join) =>
+          join
+            .onRef("v.plugin_id", "=", "p.id")
+            .onRef("v.hash", "=", "p.revision"),
+        )
+        .select("p.id")
+        .where("p.enabled", "=", true)
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`v.metadata->>'toolSyncLastCheck' IS NULL`,
+            sql<boolean>`(v.metadata->>'toolSyncLastCheck')::timestamptz < now() - interval '1 hour'`,
+          ]),
+        )
+        .execute();
+      for (const row of rows)
         await this.syncTools(row.id, "scheduled").catch(() => undefined);
     })();
     try {
@@ -93,9 +110,11 @@ export class PluginService {
   async init() {
     await this.storage.init();
     await this.storage.cleanup();
-    await this.pool.query(
-      "UPDATE plugin_imports SET state='failed',error_code='INTERRUPTED' WHERE state='loading'",
-    );
+    await this.db
+      .updateTable("plugin_imports")
+      .set({ state: "failed", error_code: "INTERRUPTED" })
+      .where("state", "=", "loading")
+      .execute();
     await this.collect();
     this.cleanupTimer = setInterval(() => {
       void this.collect().catch(() => undefined);
@@ -107,10 +126,18 @@ export class PluginService {
     this.syncTimer.unref();
   }
   async collect() {
-    const rows = await this.pool.query<{ hash: string }>(
-      "SELECT hash FROM plugin_versions UNION SELECT package_hash AS hash FROM plugin_imports WHERE package_hash IS NOT NULL AND created_at > now()-interval '24 hours'",
-    );
-    await this.storage.collect(new Set(rows.rows.map((r) => r.hash)));
+    const rows = await this.db
+      .selectFrom("plugin_versions")
+      .select("hash")
+      .union(
+        this.db
+          .selectFrom("plugin_imports")
+          .select(sql<string>`package_hash`.as("hash"))
+          .where("package_hash", "is not", null)
+          .where(sql<boolean>`created_at > now() - interval '24 hours'`),
+      )
+      .execute();
+    await this.storage.collect(new Set(rows.map((r) => r.hash)));
     await this.storage.cleanup();
   }
   async close() {
@@ -118,15 +145,15 @@ export class PluginService {
     if (this.syncTimer) clearInterval(this.syncTimer);
     await this.syncJob;
     await Promise.allSettled([...this.jobs]);
-    await this.pool.end();
+    await this.db.destroy();
   }
   async stage(source: Record<string, unknown>, bytes?: Buffer) {
     if (this.jobs.size >= 4) pluginError("IMPORT_BUSY", 429);
     const id = randomUUID();
-    await this.pool.query(
-      "INSERT INTO plugin_imports(id,state,source) VALUES($1,'loading',$2)",
-      [id, source],
-    );
+    await this.db
+      .insertInto("plugin_imports")
+      .values({ id, state: "loading", source: JSON.stringify(source) })
+      .execute();
     const job = (async () => {
       try {
         const data = bytes
@@ -157,24 +184,26 @@ export class PluginService {
           Object.entries(pkg.files).sort(([a], [b]) => a.localeCompare(b)),
         );
         await this.storage.save(pkg);
-        await this.pool.query(
-          "UPDATE plugin_imports SET state='staged',directories=$2,package_hash=$3,source=$4 WHERE id=$1",
-          [
-            id,
-            JSON.stringify(directories),
-            pkg.hash,
-            {
+        await this.db
+          .updateTable("plugin_imports")
+          .set({
+            state: "staged",
+            directories: JSON.stringify(directories),
+            package_hash: pkg.hash,
+            source: JSON.stringify({
               ...source,
               ...("resolvedSource" in data ? data.resolvedSource : {}),
               sha: data.sha,
-            },
-          ],
-        );
+            }),
+          })
+          .where("id", "=", id)
+          .execute();
       } catch (error) {
-        await this.pool.query(
-          "UPDATE plugin_imports SET state='failed',error_code=$2 WHERE id=$1",
-          [id, pluginImportErrorCode(error)],
-        );
+        await this.db
+          .updateTable("plugin_imports")
+          .set({ state: "failed", error_code: pluginImportErrorCode(error) })
+          .where("id", "=", id)
+          .execute();
       }
     })();
     this.jobs.add(job);
@@ -182,12 +211,21 @@ export class PluginService {
     return this.importView(id);
   }
   async importView(id: string) {
-    const r = await this.pool.query(
-      "SELECT id,state,source,directories,package_hash,error_code,installed_plugin_id FROM plugin_imports WHERE id=$1",
-      [id],
-    );
-    if (!r.rows[0]) pluginError("IMPORT_NOT_FOUND", 404);
-    return r.rows[0] as Record<string, unknown>;
+    const row = await this.db
+      .selectFrom("plugin_imports")
+      .select([
+        "id",
+        "state",
+        "source",
+        "directories",
+        "package_hash",
+        "error_code",
+        "installed_plugin_id",
+      ])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    if (!row) pluginError("IMPORT_NOT_FOUND", 404);
+    return row as Record<string, unknown>;
   }
   async inspect(id: string, directory: string) {
     const task = await this.importView(id);
@@ -196,20 +234,37 @@ export class PluginService {
     return parsePluginPackage(staged.files, directory);
   }
   async list() {
-    const r = await this.pool.query<PluginListRow>(
-      `SELECT p.*,v.package_version,v.metadata,v.source,v.encrypted_config,
-        v.metadata->'pendingReview' AS pending_review,
-        (SELECT count(*)::int FROM workflows w
+    const rows = (await this.db
+      .selectFrom("plugins as p")
+      .innerJoin("plugin_versions as v", (join) =>
+        join
+          .onRef("v.plugin_id", "=", "p.id")
+          .onRef("v.hash", "=", "p.revision"),
+      )
+      .select([
+        "p.id",
+        "p.name",
+        "p.enabled",
+        "p.version",
+        "p.revision",
+        "p.created_at",
+        "p.updated_at",
+        "v.package_version",
+        "v.metadata",
+        "v.source",
+        "v.encrypted_config",
+        sql<string[] | null>`v.metadata->'pendingReview'`.as("pending_review"),
+        sql<number>`(SELECT count(*)::int FROM workflows w
          JOIN workflow_versions wv ON wv.id=w.published_version_id
          WHERE w.status='active' AND w.deleted_at IS NULL AND EXISTS (
            SELECT 1 FROM jsonb_array_elements(wv.definition->'nodes') node
            WHERE node->>'type'='ai-chat'
              AND (node->'config'->'pluginIds') @> jsonb_build_array(p.id::text)
-         )) AS active_workflow_count
-       FROM plugins p JOIN plugin_versions v ON v.plugin_id=p.id AND v.hash=p.revision
-       ORDER BY p.name`,
-    );
-    return r.rows.map((row) => {
+         ))`.as("active_workflow_count"),
+      ])
+      .orderBy("p.name")
+      .execute()) as unknown as PluginListRow[];
+    return rows.map((row) => {
       // Only computed counts leave the server; never return decrypted connections
       // or the encrypted configuration in the list response.
       const { encrypted_config, active_workflow_count, ...item } = row;
@@ -242,20 +297,33 @@ export class PluginService {
     });
   }
   private async installedByName(name: string): Promise<InstalledPlugin | null> {
-    const row = (
-      await this.pool.query<{ id: string }>(
-        "SELECT id FROM plugins WHERE name=$1",
-        [name],
-      )
-    ).rows[0];
+    const row = await this.db
+      .selectFrom("plugins")
+      .select("id")
+      .where("name", "=", name)
+      .executeTakeFirst();
     return row ? this.get(row.id) : null;
   }
   async get(id: string, revision?: string): Promise<InstalledPlugin> {
-    const r = await this.pool.query(
-      "SELECT p.*,v.encrypted_config,v.hash,v.metadata FROM plugins p JOIN plugin_versions v ON v.plugin_id=p.id AND v.hash=COALESCE($2,p.revision) WHERE p.id=$1",
-      [id, revision ?? null],
-    );
-    const p = r.rows[0] as
+    const p = (await this.db
+      .selectFrom("plugins as p")
+      .innerJoin("plugin_versions as v", (join) =>
+        join
+          .onRef("v.plugin_id", "=", "p.id")
+          .on(sql<boolean>`v.hash = COALESCE(${revision ?? null}, p.revision)`),
+      )
+      .select([
+        "p.id",
+        "p.name",
+        "p.enabled",
+        "p.version",
+        "p.revision",
+        "v.encrypted_config",
+        "v.hash",
+        "v.metadata",
+      ])
+      .where("p.id", "=", id)
+      .executeTakeFirst()) as
       | {
           id: string;
           name: string;
@@ -289,10 +357,17 @@ export class PluginService {
   }
   async detail(id: string) {
     const p = await this.get(id);
-    const versions = await this.pool.query(
-      "SELECT hash,package_version,source,created_at FROM plugin_versions WHERE plugin_id=$1 ORDER BY created_at DESC",
-      [id],
-    );
+    const versions = await this.db
+      .selectFrom("plugin_versions")
+      .select(["hash", "package_version", "source", "created_at"])
+      .where("plugin_id", "=", id)
+      .orderBy("created_at", "desc")
+      .execute();
+    const references = await this.db
+      .selectFrom("workflow_versions")
+      .select(["workflow_id", "version"])
+      .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
+      .execute();
     return {
       ...p,
       package: { ...p.package, files: undefined },
@@ -305,13 +380,8 @@ export class PluginService {
           ]),
         ),
       },
-      versions: versions.rows as Record<string, unknown>[],
-      references: (
-        await this.pool.query(
-          "SELECT workflow_id,version FROM workflow_versions WHERE definition::text LIKE $1",
-          [`%${id}%`],
-        )
-      ).rows as { workflow_id: string; version: number }[],
+      versions: versions as Record<string, unknown>[],
+      references,
     };
   }
   async markToolReview(
@@ -320,12 +390,11 @@ export class PluginService {
     tool: string,
     expectedVersion?: number,
   ) {
-    await this.pool.query(
-      `UPDATE plugin_versions SET metadata=jsonb_set(metadata,'{pendingReview}',
-        COALESCE(metadata->'pendingReview','[]'::jsonb) || to_jsonb($3::text))
-       WHERE plugin_id=$1 AND hash=$2 AND NOT COALESCE(metadata->'pendingReview','[]'::jsonb) ? $3
-       AND ($4::integer IS NULL OR EXISTS(SELECT 1 FROM plugins WHERE id=$1 AND version=$4 AND revision=$2))`,
-      [id, revision, tool, expectedVersion ?? null],
+    await sql`UPDATE plugin_versions SET metadata=jsonb_set(metadata,'{pendingReview}',
+        COALESCE(metadata->'pendingReview','[]'::jsonb) || to_jsonb(${tool}::text))
+       WHERE plugin_id=${id} AND hash=${revision} AND NOT COALESCE(metadata->'pendingReview','[]'::jsonb) ? ${tool}
+       AND (${expectedVersion ?? null}::integer IS NULL OR EXISTS(SELECT 1 FROM plugins WHERE id=${id} AND version=${expectedVersion ?? null} AND revision=${revision}))`.execute(
+      this.db,
     );
   }
   async discover(connections: Record<string, Connection>) {
@@ -399,82 +468,82 @@ export class PluginService {
       ...orderingFor(tools, previous?.config.toolOrdering),
     };
     await this.storage.save(pkg);
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-        pkg.name,
-      ]);
-      const installed = (
-        await client.query(
-          "SELECT installed_plugin_id FROM plugin_imports WHERE id=$1 FOR UPDATE",
-          [taskId],
-        )
-      ).rows[0] as { installed_plugin_id: string | null } | undefined;
-      if (installed?.installed_plugin_id) {
-        await client.query("COMMIT");
-        return this.detail(installed.installed_plugin_id);
-      }
-      const old = (
-        await client.query("SELECT * FROM plugins WHERE name=$1 FOR UPDATE", [
-          pkg.name,
-        ])
-      ).rows[0] as { id: string; version: number } | undefined;
+    const installedId = await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${pkg.name}))`.execute(
+        trx,
+      );
+      const installed = await trx
+        .selectFrom("plugin_imports")
+        .select("installed_plugin_id")
+        .where("id", "=", taskId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (installed?.installed_plugin_id) return installed.installed_plugin_id;
+      const old = await trx
+        .selectFrom("plugins")
+        .select(["id", "version"])
+        .where("name", "=", pkg.name)
+        .forUpdate()
+        .executeTakeFirst();
       if (old && old.version !== expectedVersion) pluginError("CONFLICT", 409);
       const id = old?.id ?? randomUUID();
-      const existing = (
-        await client.query(
-          "SELECT hash FROM plugin_versions WHERE plugin_id=$1 AND package_version=$2",
-          [id, pkg.version],
-        )
-      ).rows[0] as { hash: string } | undefined;
+      const existing = await trx
+        .selectFrom("plugin_versions")
+        .select("hash")
+        .where("plugin_id", "=", id)
+        .where("package_version", "=", pkg.version)
+        .executeTakeFirst();
       if (existing && existing.hash !== pkg.hash)
         pluginError("VERSION_CONTENT_CONFLICT", 409);
       if (existing) {
-        await client.query(
-          "UPDATE plugin_imports SET state='installed',installed_plugin_id=$2 WHERE id=$1",
-          [taskId, id],
-        );
-        await client.query("COMMIT");
-        return this.detail(id);
+        await trx
+          .updateTable("plugin_imports")
+          .set({ state: "installed", installed_plugin_id: id })
+          .where("id", "=", taskId)
+          .execute();
+        return id;
       }
-      if (!old)
-        await client.query(
-          "INSERT INTO plugins(id,name,revision) VALUES($1,$2,$3)",
-          [id, pkg.name, pkg.hash],
-        );
-      await client.query(
-        "INSERT INTO plugin_versions(plugin_id,hash,package_version,source,metadata,encrypted_config) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
-        [
-          id,
-          pkg.hash,
-          pkg.version,
-          task?.source ?? {},
-          {
+      if (!old) {
+        await trx
+          .insertInto("plugins")
+          .values({ id, name: pkg.name, revision: pkg.hash })
+          .execute();
+      }
+      await trx
+        .insertInto("plugin_versions")
+        .values({
+          plugin_id: id,
+          hash: pkg.hash,
+          package_version: pkg.version,
+          source: JSON.stringify(task?.source ?? {}),
+          metadata: JSON.stringify({
             description: pkg.description,
             skills: pkg.skills.length,
             servers: pkg.servers.length,
-          },
-          this.cipher.encrypt(JSON.stringify(config)),
-        ],
-      );
-      if (old)
-        await client.query(
-          "UPDATE plugins SET revision=$2,version=version+1,updated_at=now() WHERE id=$1",
-          [id, pkg.hash],
-        );
-      await client.query(
-        "UPDATE plugin_imports SET state='installed',installed_plugin_id=$2 WHERE id=$1",
-        [taskId, id],
-      );
-      await client.query("COMMIT");
-      return this.detail(id);
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+          }),
+          encrypted_config: this.cipher.encrypt(JSON.stringify(config)),
+        })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+      if (old) {
+        await trx
+          .updateTable("plugins")
+          .set({
+            revision: pkg.hash,
+            version: sql`version + 1`,
+            updated_at: sql`now()`,
+          })
+          .where("id", "=", id)
+          .execute();
+      }
+      await trx
+        .updateTable("plugin_imports")
+        .set({ state: "installed", installed_plugin_id: id })
+        .where("id", "=", taskId)
+        .execute();
+      return id;
+    });
+    return this.detail(installedId);
   }
   checkConnections(pkg: PluginPackage, c: Record<string, Connection>) {
     if (
@@ -492,33 +561,38 @@ export class PluginService {
       config?: PluginConfiguration;
     },
   ) {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const row = (
-        await client.query(
-          "SELECT version,revision FROM plugins WHERE id=$1 FOR UPDATE",
-          [id],
-        )
-      ).rows[0] as { version: number; revision: string } | undefined;
+    await this.db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom("plugins")
+        .select(["version", "revision"])
+        .where("id", "=", id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!row || row.version !== expectedVersion) pluginError("CONFLICT", 409);
       if (input.revision) await this.get(id, input.revision);
-      if (input.config)
-        await client.query(
-          "UPDATE plugin_versions SET encrypted_config=$3,metadata=metadata-'pendingReview' WHERE plugin_id=$1 AND hash=$2",
-          [id, row.revision, this.cipher.encrypt(JSON.stringify(input.config))],
-        );
-      await client.query(
-        "UPDATE plugins SET enabled=COALESCE($3,enabled),revision=COALESCE($4,revision),version=version+1,updated_at=now() WHERE id=$1 AND version=$2",
-        [id, expectedVersion, input.enabled ?? null, input.revision ?? null],
-      );
-      await client.query("COMMIT");
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+      if (input.config) {
+        await trx
+          .updateTable("plugin_versions")
+          .set({
+            encrypted_config: this.cipher.encrypt(JSON.stringify(input.config)),
+            metadata: sql`metadata - 'pendingReview'`,
+          })
+          .where("plugin_id", "=", id)
+          .where("hash", "=", row.revision)
+          .execute();
+      }
+      await trx
+        .updateTable("plugins")
+        .set({
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.revision !== undefined ? { revision: input.revision } : {}),
+          version: sql`version + 1`,
+          updated_at: sql`now()`,
+        })
+        .where("id", "=", id)
+        .where("version", "=", expectedVersion)
+        .execute();
+    });
     return this.detail(id);
   }
   async configure(
@@ -572,27 +646,23 @@ export class PluginService {
    * an AI node. Inactive workflows count: reactivating them must not fail.
    */
   private async inUse(id: string) {
-    const result = await this.pool.query<{ used: boolean }>(
-      `SELECT EXISTS (
+    const result = await sql<{ used: boolean }>`SELECT EXISTS (
          SELECT 1 FROM workflows w
          JOIN workflow_versions wv ON wv.id = w.published_version_id
          WHERE w.deleted_at IS NULL AND EXISTS (
            SELECT 1 FROM jsonb_array_elements(wv.definition->'nodes') node
            WHERE node->>'type' = 'ai-chat'
-             AND (node->'config'->'pluginIds') @> jsonb_build_array($1::text)
+             AND (node->'config'->'pluginIds') @> jsonb_build_array(${id}::text)
          )
-       ) AS used`,
-      [id],
-    );
+       ) AS used`.execute(this.db);
     return result.rows[0]?.used ?? false;
   }
   async runtimeSettings() {
-    const result = await this.pool.query<{
-      catalogue_characters: number;
-      version: number;
-      updated_at: Date;
-    }>("SELECT * FROM plugin_runtime_settings WHERE id=1");
-    const row = result.rows[0];
+    const row = await this.db
+      .selectFrom("plugin_runtime_settings")
+      .select(["catalogue_characters", "version", "updated_at"])
+      .where("id", "=", 1)
+      .executeTakeFirst();
     if (!row) pluginError("SETTINGS_UNAVAILABLE", 503);
     return {
       catalogueCharacters: row.catalogue_characters,
@@ -604,15 +674,17 @@ export class PluginService {
     catalogueCharacters: number;
     expectedVersion: number;
   }) {
-    const result = await this.pool.query<{
-      catalogue_characters: number;
-      version: number;
-      updated_at: Date;
-    }>(
-      "UPDATE plugin_runtime_settings SET catalogue_characters=$1,version=version+1,updated_at=now() WHERE id=1 AND version=$2 RETURNING *",
-      [input.catalogueCharacters, input.expectedVersion],
-    );
-    const row = result.rows[0];
+    const row = await this.db
+      .updateTable("plugin_runtime_settings")
+      .set({
+        catalogue_characters: input.catalogueCharacters,
+        version: sql`version + 1`,
+        updated_at: sql`now()`,
+      })
+      .where("id", "=", 1)
+      .where("version", "=", input.expectedVersion)
+      .returning(["catalogue_characters", "version", "updated_at"])
+      .executeTakeFirst();
     if (!row) pluginError("CONFLICT", 409);
     return {
       catalogueCharacters: row.catalogue_characters,
@@ -620,30 +692,24 @@ export class PluginService {
       updatedAt: row.updated_at.toISOString(),
     };
   }
+  private async enabledPlugins(): Promise<InstalledPlugin[]> {
+    const rows = await this.db
+      .selectFrom("plugins")
+      .select("id")
+      .where("enabled", "=", true)
+      .orderBy("name")
+      .orderBy("id")
+      .execute();
+    return Promise.all(rows.map((row) => this.get(row.id)));
+  }
   async runtimeUsage() {
-    const rows = await this.pool.query<{ id: string }>(
-      "SELECT id FROM plugins WHERE enabled=true ORDER BY name,id",
-    );
-    return pluginCatalogueUsage(
-      this,
-      await Promise.all(rows.rows.map((row) => this.get(row.id))),
-    );
+    return pluginCatalogueUsage(this, await this.enabledPlugins());
   }
   async attachmentTargets() {
-    const rows = await this.pool.query<{ id: string }>(
-      "SELECT id FROM plugins WHERE enabled=true ORDER BY name,id",
-    );
-    return attachmentTargets(
-      await Promise.all(rows.rows.map((r) => this.get(r.id))),
-    );
+    return attachmentTargets(await this.enabledPlugins());
   }
   async imageExportTargets() {
-    const rows = await this.pool.query<{ id: string }>(
-      "SELECT id FROM plugins WHERE enabled=true ORDER BY name,id",
-    );
-    return imageExportTargets(
-      await Promise.all(rows.rows.map((r) => this.get(r.id))),
-    );
+    return imageExportTargets(await this.enabledPlugins());
   }
   async assertImageExportAvailable(ids: string[], config: ImageReply) {
     const plugins = await Promise.all(ids.map((id) => this.get(id)));
@@ -771,37 +837,32 @@ export class PluginService {
       );
   }
   async remove(id: string, version: number) {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("LOCK TABLE workflow_versions IN SHARE MODE");
-      const refs = await client.query(
-        "SELECT workflow_id,version FROM workflow_versions WHERE definition::text LIKE $1",
-        [`%${id}%`],
-      );
-      if (refs.rows.length) pluginError("WORKFLOW_REFERENCES_EXIST", 409);
-      const p = (
-        await client.query(
-          "SELECT version FROM plugins WHERE id=$1 FOR UPDATE",
-          [id],
-        )
-      ).rows[0] as { version: number } | undefined;
+    await this.db.transaction().execute(async (trx) => {
+      await sql`LOCK TABLE workflow_versions IN SHARE MODE`.execute(trx);
+      const refs = await trx
+        .selectFrom("workflow_versions")
+        .select(["workflow_id", "version"])
+        .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
+        .execute();
+      if (refs.length) pluginError("WORKFLOW_REFERENCES_EXIST", 409);
+      const p = await trx
+        .selectFrom("plugins")
+        .select("version")
+        .where("id", "=", id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!p || p.version !== version) pluginError("CONFLICT", 409);
-      await client.query(
-        "UPDATE plugin_imports SET installed_plugin_id=NULL WHERE installed_plugin_id=$1",
-        [id],
-      );
-      await client.query("DELETE FROM plugin_versions WHERE plugin_id=$1", [
-        id,
-      ]);
-      await client.query("DELETE FROM plugins WHERE id=$1", [id]);
-      await client.query("COMMIT");
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+      await trx
+        .updateTable("plugin_imports")
+        .set({ installed_plugin_id: null })
+        .where("installed_plugin_id", "=", id)
+        .execute();
+      await trx
+        .deleteFrom("plugin_versions")
+        .where("plugin_id", "=", id)
+        .execute();
+      await trx.deleteFrom("plugins").where("id", "=", id).execute();
+    });
   }
 }
 import {
@@ -809,10 +870,7 @@ import {
   assertImageExportBinding,
   findImageExportTarget,
 } from "./plugin-image-exports.js";
-import {
-  type ImageReply,
-  needsFileExport,
-} from "../generated-images/image-policy.js";
+import { type ImageReply, needsFileExport } from "../generated-images/index.js";
 
 /** Keeps administrator ordering choices of tools that are still approved. */
 function orderingFor(

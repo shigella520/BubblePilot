@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
 import { CalendarClock, Pencil, RefreshCw, Save } from "@lucide/vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
-import { apiRequest, errorMessage, jsonBody } from "../services/api";
-import { useSessionStore } from "../stores/session";
+import { useSettingsDialog } from "../composables/useSettingsDialog";
+
 interface Settings {
   paused: boolean;
   pending_limit: number;
@@ -13,74 +12,29 @@ interface Settings {
   retention_days: number;
   version: number;
 }
-const session = useSessionStore();
-const current = ref<Settings | null>(null);
-const draft = ref<Settings | null>(null);
-const busy = ref(false);
-const saving = ref(false);
-const message = ref("");
-const failed = ref(false);
-let generation = 0;
-async function load() {
-  if (busy.value || saving.value || draft.value) return;
-  const ticket = ++generation;
-  busy.value = true;
-  message.value = "";
-  try {
-    const value = await apiRequest<Settings>(
-      "/api/v1/settings/scheduled-tasks",
-    );
-    if (ticket === generation) current.value = value;
-  } catch (cause) {
-    if (ticket === generation) {
-      failed.value = true;
-      message.value = errorMessage(cause);
-    }
-  } finally {
-    if (ticket === generation) busy.value = false;
-  }
-}
-function edit() {
-  if (!current.value || busy.value || saving.value) return;
-  draft.value = { ...current.value };
-  message.value = "";
-}
-async function save() {
-  if (!draft.value || saving.value || !session.sensitiveActive) return;
-  const ticket = ++generation;
-  saving.value = true;
-  message.value = "";
-  const value = draft.value;
-  try {
-    const saved = await apiRequest<Settings>(
-      "/api/v1/settings/scheduled-tasks",
-      {
-        method: "PUT",
-        body: jsonBody({
-          paused: value.paused,
-          pendingLimit: value.pending_limit,
-          catchupMinutes: value.catchup_minutes,
-          retentionDays: value.retention_days,
-          expectedVersion: value.version,
-        }),
-      },
-    );
-    if (ticket !== generation) return;
-    current.value = saved;
-    draft.value = null;
-    failed.value = false;
-    message.value = "定时任务设置已保存，新的保留期限从下一次清理检查生效。";
-  } catch (cause) {
-    if (ticket === generation) {
-      failed.value = true;
-      message.value = errorMessage(cause);
-    }
-  } finally {
-    if (ticket === generation) saving.value = false;
-  }
-}
-onMounted(load);
-onBeforeUnmount(() => generation++);
+
+const {
+  session,
+  current,
+  draft,
+  busy,
+  saving,
+  message,
+  failed,
+  load,
+  edit,
+  save,
+} = useSettingsDialog<Settings>({
+  url: "/api/v1/settings/scheduled-tasks",
+  toPayload: (value) => ({
+    paused: value.paused,
+    pendingLimit: value.pending_limit,
+    catchupMinutes: value.catchup_minutes,
+    retentionDays: value.retention_days,
+    expectedVersion: value.version,
+  }),
+  savedMessage: "定时任务设置已保存，新的保留期限从下一次清理检查生效。",
+});
 </script>
 <template>
   <section
@@ -234,32 +188,6 @@ onBeforeUnmount(() => generation++);
   </section>
 </template>
 <style scoped>
-.settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.settings-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 16px;
-  margin: 20px 0;
-}
-.settings-summary div {
-  min-width: 0;
-  padding: 16px;
-  border-radius: 16px;
-  background: var(--bubblepilot-surface, rgba(255, 255, 255, 0.65));
-}
-dt {
-  color: var(--bubblepilot-muted);
-  font-size: 13px;
-}
-dd {
-  margin: 8px 0 0;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
 .schedule-toggle {
   display: flex;
   align-items: center;
@@ -268,19 +196,5 @@ dd {
 }
 .schedule-toggle > div {
   min-width: 0;
-}
-.retention-warning {
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: #fff5e6;
-  color: #724211;
-}
-@media (max-width: 680px) {
-  .settings-actions {
-    width: 100%;
-  }
-  .settings-actions .button {
-    flex: 1 1 auto;
-  }
 }
 </style>

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/unbound-method -- Repository methods are Vitest spies. */
 import type { AiRepository } from "../modules/ai/ai-repository.js";
 import { it, expect, vi } from "vitest";
+import { createMemeAgentCapability } from "../modules/memes/meme-agent-capability.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
 import type { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import type {
@@ -113,8 +114,7 @@ it("registers meme tools without web/history, shares calls, commits selection on
       undefined,
       undefined,
       undefined,
-      undefined,
-      repo,
+      { memes: createMemeAgentCapability(repo) },
     ).run(request);
     expect(result.agentBudget?.toolCalls).toBe(2);
     if (fail) {
@@ -191,8 +191,7 @@ it("injects guidance only when enabled and records distinct accepted outcomes", 
       undefined,
       undefined,
       undefined,
-      undefined,
-      library,
+      { memes: createMemeAgentCapability(library) },
     ).run({ ...request, allowMemes: enabled });
     if (enabled) {
       expect(result.agentBudget?.toolCalls).toBe(5);
@@ -286,8 +285,7 @@ it("records budget skips and isolates late selection from diagnostics and final 
         maxToolDurationMs: 5000,
       },
       undefined,
-      undefined,
-      library,
+      { memes: createMemeAgentCapability(library) },
     ).run(request);
     await vi.advanceTimersByTimeAsync(5001);
     const result = await run;

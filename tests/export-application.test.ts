@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
-import { hashPassword } from "../app/security.js";
+import { hashPassword } from "../modules/shared/security.js";
 import { AuthService } from "../modules/auth/auth-service.js";
 import { DataExportService } from "../modules/export/export-service.js";
 import { InMemoryArchiveRepository } from "./support/in-memory-archive-repository.js";

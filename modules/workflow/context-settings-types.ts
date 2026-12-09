@@ -1,18 +1,10 @@
 import { z } from "zod";
+import type { ContextRuntimeSettings } from "../shared/context-settings.js";
 
-export interface ContextRuntimeSettings {
-  includeFromMe: boolean;
-  baseMessageWindow: number;
-  characterLimit: number;
-  redundancyMessageWindow: number;
-}
-
-export const DEFAULT_CONTEXT_SETTINGS: ContextRuntimeSettings = {
-  includeFromMe: true,
-  baseMessageWindow: 10,
-  characterLimit: 6000,
-  redundancyMessageWindow: 10,
-};
+export {
+  DEFAULT_CONTEXT_SETTINGS,
+  type ContextRuntimeSettings,
+} from "../shared/context-settings.js";
 
 export interface ContextSettingsView extends ContextRuntimeSettings {
   source: "defaults" | "database";

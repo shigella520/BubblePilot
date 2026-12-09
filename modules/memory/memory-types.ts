@@ -1,10 +1,7 @@
-import type {
-  ReplyPreview,
-  RevisionState,
-} from "../archive/message-revision.js";
-import type { AttachmentListing } from "../attachments/attachment-policy.js";
-import type { MessageAuthor } from "../identity/bot-identity.js";
-import { executionPolicy } from "../ai/execution-policy.js";
+import type { ReplyPreview, RevisionState } from "../archive/index.js";
+import type { AttachmentListing } from "../attachments/index.js";
+import type { MessageAuthor } from "../identity/index.js";
+import { executionPolicy } from "../ai/index.js";
 import { z } from "zod";
 import {
   embeddingConfigShape,

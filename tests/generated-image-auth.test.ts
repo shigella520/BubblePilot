@@ -2,7 +2,7 @@ import { it, expect, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { buildApplication } from "../app/application.js";
 import { loadConfig } from "../app/config.js";
-import { hashPassword } from "../app/security.js";
+import { hashPassword } from "../modules/shared/security.js";
 import { AuthService } from "../modules/auth/auth-service.js";
 import type { GeneratedImageDelivery } from "../modules/generated-images/image-delivery.js";
 import { InMemoryAuthRepository } from "./support/in-memory-auth-repository.js";

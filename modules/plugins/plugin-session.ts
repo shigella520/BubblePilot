@@ -1,4 +1,4 @@
-import { prepareToolImages, type ToolMedia } from "../ai/tool-image-session.js";
+import { prepareToolImages, type ToolMedia } from "../ai/index.js";
 import {
   assertImageExportBinding,
   findImageExportTarget,
@@ -7,10 +7,10 @@ import {
 import {
   type ImageReply,
   allowedReplyFileTypes,
-} from "../generated-images/image-policy.js";
-import type { RunImageSession } from "../ai/run-image-session.js";
+} from "../generated-images/index.js";
+import type { RunImageSession } from "../ai/index.js";
 import { compareTools, toolContractHash } from "./plugin-tool-sync.js";
-import type { AttachmentHandling } from "../attachments/attachment-policy.js";
+import type { AttachmentHandling } from "../attachments/index.js";
 import {
   findAttachmentTarget,
   type AttachmentTarget,
@@ -31,11 +31,8 @@ import {
   pluginErrorGuidance,
   pluginFailureDetails,
 } from "./plugin-guidance.js";
-import type {
-  AgentToolRegistry,
-  MultimodalToolResult,
-} from "../ai/agent-tool-registry.js";
-import type { AgentToolContext } from "../ai/agent-budget.js";
+import type { AgentToolRegistry, MultimodalToolResult } from "../ai/index.js";
+import type { AgentToolContext } from "../ai/index.js";
 import type { PluginService } from "./plugin-service.js";
 import { PluginMcp } from "./plugin-mcp.js";
 import { digest } from "./plugin-package.js";

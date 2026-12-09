@@ -3,15 +3,15 @@ import type {
   BackgroundWorkflowEvent,
   WorkflowEvent,
 } from "./workflow-event.js";
-import type { BotIdentity } from "../identity/bot-identity.js";
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { BotIdentity } from "../identity/index.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 import type { ConversationContextTrigger } from "./conversation-context-service.js";
 import type { TriggerConditions } from "./trigger-matcher.js";
 import type {
   MessageMatchSource,
   ReplyWakeChoice,
   ReplyWakeSnapshot,
-} from "../ingestion/reply-wakeup.js";
+} from "../ingestion/index.js";
 import type {
   WorkflowDefinition,
   WorkflowNode,
@@ -46,6 +46,7 @@ export interface WorkflowRecord {
   name: string;
   status: "draft" | "active" | "inactive";
   publishedVersion: number | null;
+  botNickname?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -176,6 +177,7 @@ export interface WorkflowRuntimeSummary {
     deadLettered: number;
     closed: number;
     staleRetrying: number;
+    last24h: number;
   };
   outbound: {
     sending: number;
@@ -340,7 +342,10 @@ export interface WorkflowRepository {
     providerMessageIds: readonly string[],
   ): Promise<readonly MessageExecutionLink[]>;
   getExecution(executionId: string): Promise<ExecutionDetail | null>;
-  getRuntimeSummary(staleRetryBefore: Date): Promise<WorkflowRuntimeSummary>;
+  getRuntimeSummary(
+    staleRetryBefore: Date,
+    last24hSince?: Date,
+  ): Promise<WorkflowRuntimeSummary>;
   isReady(): Promise<boolean>;
   close(): Promise<void>;
 }

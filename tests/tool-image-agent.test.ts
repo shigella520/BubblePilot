@@ -1,6 +1,7 @@
 import type { AiRouteRequest } from "../modules/ai/ai-types.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import { OpenAiCompatibleClient } from "../modules/ai/openai-compatible-client.js";
@@ -215,9 +216,7 @@ it.each(["chat-completions", "responses"] as const)(
       undefined,
       undefined,
       undefined,
-      undefined,
-      undefined,
-      service,
+      { plugins: createPluginAgentCapability(service) },
     );
     const result = await runner.run({
       executionId: randomUUID(),

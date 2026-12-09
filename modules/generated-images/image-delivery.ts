@@ -1,10 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
-import type { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
-import type {
-  ReplyGateway,
-  DeliveryResult,
-} from "../integrations/bluebubbles/reply-gateway.js";
+import type { SettingsCipher } from "../shared/settings-cipher.js";
+import type { ReplyGateway, DeliveryResult } from "../integrations/index.js";
 import { GeneratedImageError, type GeneratedImageRef } from "./image-policy.js";
 import type { GeneratedImageStore, ImageArtifact } from "./image-store.js";
 interface Plan {

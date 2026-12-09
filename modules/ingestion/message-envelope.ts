@@ -2,7 +2,7 @@ import type {
   ReplyReference,
   ReplyPreview,
   RevisionNotification,
-} from "../archive/message-revision.js";
+} from "../archive/index.js";
 import type { LinkPreviewBundle } from "./link-preview.js";
 
 export const MESSAGE_ENVELOPE_SCHEMA_VERSION = "3" as const;

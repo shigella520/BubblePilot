@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { Pool, PoolClient } from "pg";
-import { ApplicationError } from "../../app/errors.js";
+import {
+  sql,
+  type Expression,
+  type ExpressionBuilder,
+  type Kysely,
+  type SqlBool,
+} from "kysely";
+import type { Pool } from "pg";
+import { ApplicationError } from "../shared/errors.js";
+import { createKysely, type Database } from "../shared/kysely.js";
 import {
   collectionLimits,
   type MemeFilter,
@@ -9,113 +17,167 @@ import {
   type MemeSelectionItem,
   type MemeBatchResult,
 } from "./meme-collection-types.js";
-export const membershipLock =
-  "SELECT pg_advisory_xact_lock(hashtext('meme-collections'))";
+
+export async function acquireMembershipLock(
+  trx: Kysely<Database>,
+): Promise<void> {
+  await sql`SELECT pg_advisory_xact_lock(hashtext('meme-collections'))`.execute(
+    trx,
+  );
+}
+
 export async function validateCollection(
-  client: PoolClient,
+  trx: Kysely<Database>,
   id: string | null | undefined,
-) {
-  if (
-    id &&
-    !(await client.query("SELECT id FROM meme_collections WHERE id=$1", [id]))
-      .rowCount
-  )
+): Promise<void> {
+  if (!id) return;
+  const row = await trx
+    .selectFrom("meme_collections")
+    .select("id")
+    .where("id", "=", id)
+    .executeTakeFirst();
+  if (!row)
     throw new ApplicationError(
       "MEME_COLLECTION_NOT_FOUND",
       "合集不存在，请刷新后重试。",
       404,
     );
 }
-export function memeWhere(input: MemeFilter) {
-  const values = [
-    input.query ?? "",
-    input.enabled ?? null,
-    input.status ?? null,
-    input.collection ?? "all",
-  ];
-  return {
-    values,
-    where: `deleted_at IS NULL AND ($1='' OR position(lower($1) in lower(name || ' ' || tags::text))>0) AND ($2::boolean IS NULL OR enabled=$2) AND ($3::text IS NULL OR summary_status=$3) AND ($4='all' OR ($4='unclassified' AND collection_id IS NULL) OR collection_id::text=$4)`,
-  };
-}
-const collectionColumns = `c.id,c.name,c.description,c.cover_meme_id AS "coverMemeId",c.version,c.created_at::text AS "createdAt",c.updated_at::text AS "updatedAt",(SELECT count(*)::int FROM meme_assets WHERE collection_id=c.id AND deleted_at IS NULL) AS count,coalesce((SELECT id FROM meme_assets WHERE id=c.cover_meme_id AND collection_id=c.id AND deleted_at IS NULL),(SELECT id FROM meme_assets WHERE collection_id=c.id AND deleted_at IS NULL ORDER BY collection_joined_at,id LIMIT 1)) AS "effectiveCoverMemeId"`;
-export class PostgresMemeCollections implements MemeCollectionRepository {
-  constructor(readonly pool: Pool) {}
-  async listCollections() {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const items = (
-        await client.query<MemeCollection>(
-          `SELECT ${collectionColumns} FROM meme_collections c ORDER BY c.name,c.id`,
-        )
-      ).rows;
-      const counts = (
-        await client.query<{ total: number; unclassified: number }>(
-          `SELECT count(*)::int AS total,count(*) FILTER(WHERE collection_id IS NULL)::int AS unclassified FROM meme_assets WHERE deleted_at IS NULL`,
-        )
-      ).rows[0]!;
-      await client.query("COMMIT");
-      return { items, ...counts };
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+
+export function applyMemeFilter(
+  eb: ExpressionBuilder<Database, "meme_assets">,
+  input: MemeFilter,
+) {
+  const conditions: Expression<SqlBool>[] = [eb("deleted_at", "is", null)];
+  const q = input.query ?? "";
+  if (q) {
+    conditions.push(
+      sql<boolean>`position(lower(${q}) in lower(name || ' ' || tags::text)) > 0`,
+    );
   }
+  if (input.enabled !== undefined) {
+    conditions.push(eb("enabled", "=", input.enabled));
+  }
+  if (input.status !== undefined) {
+    conditions.push(eb("summary_status", "=", input.status));
+  }
+  const collection = input.collection ?? "all";
+  if (collection === "unclassified") {
+    conditions.push(eb("collection_id", "is", null));
+  } else if (collection !== "all") {
+    conditions.push(sql<boolean>`collection_id::text = ${collection}`);
+  }
+  return eb.and(conditions);
+}
+
+function selectCollectionsQuery(db: Kysely<Database>) {
+  return db
+    .selectFrom("meme_collections as c")
+    .select([
+      "c.id",
+      "c.name",
+      "c.description",
+      "c.cover_meme_id as coverMemeId",
+      "c.version",
+      sql<string>`c.created_at::text`.as("createdAt"),
+      sql<string>`c.updated_at::text`.as("updatedAt"),
+      sql<number>`(SELECT count(*)::int FROM meme_assets WHERE collection_id=c.id AND deleted_at IS NULL)`.as(
+        "count",
+      ),
+      sql<
+        string | null
+      >`coalesce((SELECT id FROM meme_assets WHERE id=c.cover_meme_id AND collection_id=c.id AND deleted_at IS NULL),(SELECT id FROM meme_assets WHERE collection_id=c.id AND deleted_at IS NULL ORDER BY collection_joined_at,id LIMIT 1))`.as(
+        "effectiveCoverMemeId",
+      ),
+    ]);
+}
+
+export class PostgresMemeCollections implements MemeCollectionRepository {
+  protected readonly db: Kysely<Database>;
+
+  constructor(readonly pool: Pool) {
+    this.db = createKysely(pool);
+  }
+
+  async listCollections() {
+    return this.db
+      .transaction()
+      .setIsolationLevel("repeatable read")
+      .setAccessMode("read only")
+      .execute(async (trx) => {
+        const items: MemeCollection[] = await selectCollectionsQuery(trx)
+          .orderBy("c.name")
+          .orderBy("c.id")
+          .execute();
+        const counts = await trx
+          .selectFrom("meme_assets")
+          .select([
+            sql<number>`count(*)::int`.as("total"),
+            sql<number>`count(*) FILTER(WHERE collection_id IS NULL)::int`.as(
+              "unclassified",
+            ),
+          ])
+          .where("deleted_at", "is", null)
+          .executeTakeFirstOrThrow();
+        return { items, ...counts };
+      });
+  }
+
   private async changeCollection(
     id: string,
     input: Parameters<MemeCollectionRepository["createCollection"]>[0],
     version?: number,
-  ) {
-    const client = await this.pool.connect();
+  ): Promise<MemeCollection | null> {
     try {
-      await client.query("BEGIN");
-      await client.query(membershipLock);
-      if (
-        input.coverMemeId &&
-        !(
-          await client.query(
-            "SELECT id FROM meme_assets WHERE id=$1 AND collection_id=$2 AND deleted_at IS NULL",
-            [input.coverMemeId, id],
-          )
-        ).rowCount
-      )
-        throw new ApplicationError(
-          "MEME_COLLECTION_COVER_INVALID",
-          "封面必须是当前合集内的素材。",
-          400,
-        );
-      const result =
-        version === undefined
-          ? await client.query(
-              "INSERT INTO meme_collections(id,name,description) VALUES($1,$2,$3) RETURNING id",
-              [id, input.name, input.description],
-            )
-          : await client.query(
-              `UPDATE meme_collections SET name=$3,description=$4,cover_meme_id=CASE WHEN $5 THEN $6::uuid ELSE cover_meme_id END,version=version+1,updated_at=now() WHERE id=$1 AND version=$2 RETURNING id`,
-              [
-                id,
-                version,
-                input.name,
-                input.description,
-                input.coverMemeId !== undefined,
-                input.coverMemeId ?? null,
-              ],
+      return await this.db.transaction().execute(async (trx) => {
+        await acquireMembershipLock(trx);
+        if (input.coverMemeId) {
+          const validCover = await trx
+            .selectFrom("meme_assets")
+            .select("id")
+            .where("id", "=", input.coverMemeId)
+            .where("collection_id", "=", id)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst();
+          if (!validCover)
+            throw new ApplicationError(
+              "MEME_COLLECTION_COVER_INVALID",
+              "封面必须是当前合集内的素材。",
+              400,
             );
-      const out = result.rowCount
-        ? (
-            await client.query<MemeCollection>(
-              `SELECT ${collectionColumns} FROM meme_collections c WHERE c.id=$1`,
-              [id],
-            )
-          ).rows[0]!
-        : null;
-      await client.query("COMMIT");
-      return out;
+        }
+        const changed =
+          version === undefined
+            ? await trx
+                .insertInto("meme_collections")
+                .values({
+                  id,
+                  name: input.name,
+                  description: input.description,
+                })
+                .returning("id")
+                .executeTakeFirst()
+            : await trx
+                .updateTable("meme_collections")
+                .set({
+                  name: input.name,
+                  description: input.description,
+                  ...(input.coverMemeId !== undefined
+                    ? { cover_meme_id: input.coverMemeId }
+                    : {}),
+                  version: sql`version + 1`,
+                  updated_at: sql`now()`,
+                })
+                .where("id", "=", id)
+                .where("version", "=", version)
+                .returning("id")
+                .executeTakeFirst();
+        if (!changed) return null;
+        return await selectCollectionsQuery(trx)
+          .where("c.id", "=", id)
+          .executeTakeFirstOrThrow();
+      });
     } catch (e) {
-      await client.query("ROLLBACK");
       if ((e as { code?: string }).code === "23505")
         throw new ApplicationError(
           "MEME_COLLECTION_NAME_EXISTS",
@@ -123,59 +185,57 @@ export class PostgresMemeCollections implements MemeCollectionRepository {
           409,
         );
       throw e;
-    } finally {
-      client.release();
     }
   }
+
   async createCollection(
     input: Parameters<MemeCollectionRepository["createCollection"]>[0],
   ) {
     return (await this.changeCollection(randomUUID(), input))!;
   }
+
   async editCollection(
     id: string,
     input: Parameters<MemeCollectionRepository["editCollection"]>[1],
   ) {
     return this.changeCollection(id, input, input.expectedVersion);
   }
+
   async removeCollection(id: string, version: number) {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(membershipLock);
-      if (
-        !(
-          await client.query(
-            "SELECT id FROM meme_collections WHERE id=$1 AND version=$2 FOR UPDATE",
-            [id, version],
-          )
-        ).rowCount
-      ) {
-        await client.query("ROLLBACK");
-        return false;
-      }
-      await client.query(
-        "UPDATE meme_assets SET collection_id=NULL,collection_joined_at=NULL,version=version+1,updated_at=now() WHERE collection_id=$1",
-        [id],
-      );
-      await client.query("DELETE FROM meme_collections WHERE id=$1", [id]);
-      await client.query("COMMIT");
+    return this.db.transaction().execute(async (trx) => {
+      await acquireMembershipLock(trx);
+      const locked = await trx
+        .selectFrom("meme_collections")
+        .select("id")
+        .where("id", "=", id)
+        .where("version", "=", version)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!locked) return false;
+      await trx
+        .updateTable("meme_assets")
+        .set({
+          collection_id: null,
+          collection_joined_at: null,
+          version: sql`version + 1`,
+          updated_at: sql`now()`,
+        })
+        .where("collection_id", "=", id)
+        .execute();
+      await trx.deleteFrom("meme_collections").where("id", "=", id).execute();
       return true;
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+    });
   }
-  async selection(input: MemeFilter) {
-    const { values, where } = memeWhere(input);
-    const rows = (
-      await this.pool.query<MemeSelectionItem>(
-        `SELECT id,version AS "expectedVersion" FROM meme_assets WHERE ${where} ORDER BY created_at DESC,id LIMIT $5`,
-        [...values, collectionLimits.selection + 1],
-      )
-    ).rows;
+
+  async selection(input: MemeFilter): Promise<MemeSelectionItem[]> {
+    const rows = await this.db
+      .selectFrom("meme_assets")
+      .select(["id", "version as expectedVersion"])
+      .where((eb) => applyMemeFilter(eb, input))
+      .orderBy("created_at", "desc")
+      .orderBy("id")
+      .limit(collectionLimits.selection + 1)
+      .execute();
     if (rows.length > collectionLimits.selection)
       throw new ApplicationError(
         "MEME_SELECTION_LIMIT",
@@ -184,24 +244,26 @@ export class PostgresMemeCollections implements MemeCollectionRepository {
       );
     return rows;
   }
-  async batch(input: Parameters<MemeCollectionRepository["batch"]>[0]) {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(membershipLock);
+
+  async batch(
+    input: Parameters<MemeCollectionRepository["batch"]>[0],
+  ): Promise<MemeBatchResult[]> {
+    return this.db.transaction().execute(async (trx) => {
+      await acquireMembershipLock(trx);
       if (input.action.type === "move")
-        await validateCollection(client, input.action.collectionId);
+        await validateCollection(trx, input.action.collectionId);
       const results: MemeBatchResult[] = [];
       // Stable lock order for overlapping batches; response preserves requested order.
       for (const item of [...input.items].sort((a, b) =>
         a.id.localeCompare(b.id),
       )) {
-        const row = (
-          await client.query<{ version: number }>(
-            "SELECT version FROM meme_assets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-            [item.id],
-          )
-        ).rows[0];
+        const row = await trx
+          .selectFrom("meme_assets")
+          .select("version")
+          .where("id", "=", item.id)
+          .where("deleted_at", "is", null)
+          .forUpdate()
+          .executeTakeFirst();
         if (!row) {
           results.push({ id: item.id, status: "missing" });
           continue;
@@ -211,34 +273,46 @@ export class PostgresMemeCollections implements MemeCollectionRepository {
           continue;
         }
         const action = input.action;
-        if (action.type === "move")
-          await client.query(
-            `UPDATE meme_assets SET collection_joined_at=CASE WHEN collection_id IS NOT DISTINCT FROM $2::uuid THEN collection_joined_at WHEN $2::uuid IS NULL THEN NULL ELSE now() END,collection_id=$2,version=version+1,updated_at=now() WHERE id=$1`,
-            [item.id, action.collectionId],
-          );
-        else if (action.type === "enable")
-          await client.query(
-            "UPDATE meme_assets SET enabled=$2,version=version+1,updated_at=now() WHERE id=$1",
-            [item.id, action.enabled],
-          );
-        else
-          await client.query(
-            "UPDATE meme_assets SET deleted_at=now(),enabled=false,version=version+1,updated_at=now() WHERE id=$1",
-            [item.id],
-          );
+        if (action.type === "move") {
+          await trx
+            .updateTable("meme_assets")
+            .set({
+              collection_joined_at: sql`CASE WHEN collection_id IS NOT DISTINCT FROM ${action.collectionId}::uuid THEN collection_joined_at WHEN ${action.collectionId}::uuid IS NULL THEN NULL ELSE now() END`,
+              collection_id: action.collectionId,
+              version: sql`version + 1`,
+              updated_at: sql`now()`,
+            })
+            .where("id", "=", item.id)
+            .execute();
+        } else if (action.type === "enable") {
+          await trx
+            .updateTable("meme_assets")
+            .set({
+              enabled: action.enabled,
+              version: sql`version + 1`,
+              updated_at: sql`now()`,
+            })
+            .where("id", "=", item.id)
+            .execute();
+        } else {
+          await trx
+            .updateTable("meme_assets")
+            .set({
+              deleted_at: sql`now()`,
+              enabled: false,
+              version: sql`version + 1`,
+              updated_at: sql`now()`,
+            })
+            .where("id", "=", item.id)
+            .execute();
+        }
         results.push({
           id: item.id,
           status: "succeeded",
           version: row.version + 1,
         });
       }
-      await client.query("COMMIT");
       return input.items.map((i) => results.find((r) => r.id === i.id)!);
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
+    });
   }
 }

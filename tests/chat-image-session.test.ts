@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { sha256 } from "../app/canonical-json.js";
+import { sha256 } from "../modules/shared/canonical-json.js";
 import { exifImage, tileValues } from "./support/exif-image.js";
 import { imageInputProcessingVersion } from "../modules/ai/image-input-processing.js";
 import { randomUUID } from "node:crypto";

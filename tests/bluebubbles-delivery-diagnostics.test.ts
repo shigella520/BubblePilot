@@ -4,7 +4,7 @@ import { BlueBubblesRestReplyGateway } from "../modules/integrations/bluebubbles
 import type { DeliveryDiagnosticSink } from "../modules/integrations/bluebubbles/delivery-diagnostics.js";
 import { ManagedBlueBubblesReplyGateway } from "../modules/integrations/bluebubbles/managed-reply-gateway.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 
 const command = {
   providerChatId: "fictional-private-chat",

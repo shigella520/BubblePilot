@@ -1,4 +1,4 @@
-import type { AttachmentHandling } from "../attachments/attachment-policy.js";
+import type { AttachmentHandling } from "../attachments/index.js";
 import { pluginError, type InstalledPlugin } from "./plugin-types.js";
 import {
   requiredTransportTools,

@@ -1,4 +1,4 @@
-import type { ConcurrentRequest } from "../workflow/execution-lane.js";
+import type { ConcurrentRequest } from "../shared/execution-lane.js";
 import { promptText } from "./prompt-xml.js";
 import type {
   AgentBudgetReason,

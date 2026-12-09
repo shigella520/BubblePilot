@@ -56,6 +56,7 @@ const legacyRuntimeSql = `SELECT
    COUNT(*) FILTER (WHERE status = 'dead-lettered') AS dead_lettered,
    COUNT(*) FILTER (WHERE status = 'closed') AS closed,
    COUNT(*) FILTER (WHERE status = 'retrying' AND next_retry_at <= $1) AS stale_retrying,
+   COUNT(*) FILTER (WHERE created_at >= $2) AS last_24h,
    MIN(created_at) FILTER (WHERE status = 'dead-lettered') AS oldest_dead_letter_at
  FROM workflow_executions`;
 const legacyOutboundSql = `SELECT
@@ -433,6 +434,7 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     for (const status of ["closed", "dead-lettered", "retrying", "failed"])
       await execution({ status });
     const staleBefore = new Date(Date.now() + 60_000);
+    const last24hSince = new Date(Date.now() - 24 * 60 * 60 * 1_000);
     const legacy = async () => {
       const [executions, outbound] = await sameSnapshot(
         async (client) =>
@@ -440,7 +442,7 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
             (
               await client.query<Record<string, string | null>>(
                 legacyRuntimeSql,
-                [staleBefore.toISOString()],
+                [staleBefore.toISOString(), last24hSince.toISOString()],
               )
             ).rows[0]!,
             (await client.query<Record<string, string>>(legacyOutboundSql))
@@ -456,6 +458,7 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
           deadLettered: Number(executions.dead_lettered),
           closed: Number(executions.closed),
           staleRetrying: Number(executions.stale_retrying),
+          last24h: Number(executions.last_24h),
         },
         outbound: {
           sending: Number(outbound.sending),
@@ -471,12 +474,16 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     // result is unchanged before and after the new query.
     for (let attempt = 0; ; attempt++) {
       const before = await legacy();
-      const summary = await workflow.getRuntimeSummary(staleBefore);
+      const summary = await workflow.getRuntimeSummary(
+        staleBefore,
+        last24hSince,
+      );
       const after = await legacy();
       if (JSON.stringify(before) !== JSON.stringify(after) && attempt < 20)
         continue;
       expect(summary).toEqual(before);
       expect(summary.executions.deadLettered).toBeGreaterThan(0);
+      expect(summary.executions.last24h).toBeGreaterThanOrEqual(4);
       break;
     }
   });
@@ -572,5 +579,38 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     expect(one?.today.requestCount).toBe(1);
     expect(one?.week.requestCount).toBe(2);
     expect(one?.month.requestCount).toBe(1);
+    // Series buckets over the last 24h (11-30T10:00Z .. 12-01T10:00Z) cover
+    // times 1, 2, 3, 4, 5 (provider 0: times 2 & 4 = 2 requests; provider 1:
+    // times 1, 3, 5 = 3 requests; idle provider: 0).
+    const seriesTotals = (providerId: string) =>
+      report.series.reduce(
+        (sum, bucket) =>
+          sum +
+          (bucket.providers.find((p) => p.providerId === providerId)
+            ?.requestCount ?? 0),
+        0,
+      );
+    expect(seriesTotals(providers[0]!.id)).toBe(2);
+    expect(seriesTotals(providers[1]!.id)).toBe(3);
+    expect(seriesTotals(providers[2]!.id)).toBe(0);
+  });
+
+  it("omits heavy contextSnapshot from listExecutions while retaining it on getExecution", async () => {
+    const execution = await executionFixture();
+    const id = await execution({ status: "succeeded" });
+    await db.query(
+      "UPDATE workflow_executions SET context_snapshot = $2::jsonb WHERE id = $1",
+      [id, JSON.stringify({ contract: "raw-context-v2", count: 12 })],
+    );
+    const listed = (
+      await workflow.listExecutions({ limit: 50, cursor: null })
+    ).find((item) => item.id === id);
+    const detail = await workflow.getExecution(id);
+    expect(listed).toBeDefined();
+    expect(listed?.contextSnapshot).toBeNull();
+    expect(detail?.contextSnapshot).toMatchObject({
+      contract: "raw-context-v2",
+      count: 12,
+    });
   });
 });

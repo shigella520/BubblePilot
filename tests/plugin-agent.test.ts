@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import { EnvironmentSecretResolver } from "../modules/ai/secret-resolver.js";
@@ -182,9 +183,7 @@ describe.each(["responses", "chat-completions"] as const)(
           undefined,
           undefined,
           undefined,
-          undefined,
-          undefined,
-          service,
+          { plugins: createPluginAgentCapability(service) },
         );
         const executionId = randomUUID();
         const result = await runner.run({

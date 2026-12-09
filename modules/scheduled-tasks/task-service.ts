@@ -1,15 +1,12 @@
 import { modelTimestamp } from "../shared/local-time.js";
-import { chatDisplayNameSql } from "../archive/chat-display-name-sql.js";
+import { chatDisplayNameSql } from "../archive/index.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { z } from "zod";
-import type { RegisteredAgentTool } from "../ai/agent-tool-registry.js";
-import type { AgentToolContext } from "../ai/agent-budget.js";
-import { toolArgumentIssues } from "../ai/tool-argument-errors.js";
-import type {
-  WorkflowRepository,
-  TriggerBinding,
-} from "../workflow/workflow-repository.js";
+import type { RegisteredAgentTool } from "../ai/index.js";
+import type { AgentToolContext } from "../ai/index.js";
+import { toolArgumentIssues } from "../ai/index.js";
+import type { WorkflowRepository, TriggerBinding } from "../workflow/index.js";
 import {
   taskSettingsSchema,
   taskValidationRules,

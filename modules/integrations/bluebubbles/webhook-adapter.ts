@@ -1,14 +1,14 @@
 import { z } from "zod";
 
-import { hashJson, sha256 } from "../../../app/canonical-json.js";
-import { InvalidWebhookError } from "../../../app/errors.js";
+import { hashJson, sha256 } from "../../shared/canonical-json.js";
+import { InvalidWebhookError } from "../../shared/errors.js";
 import {
   MESSAGE_ENVELOPE_SCHEMA_VERSION,
   type MessageAttachment,
   type MessageEnvelope,
   type NormalizedInboundEvent,
-} from "../../ingestion/message-envelope.js";
-import { emptyLinkPreview } from "../../ingestion/link-preview.js";
+} from "../../ingestion/index.js";
+import { emptyLinkPreview } from "../../ingestion/index.js";
 
 const ADAPTER_VERSION = "1";
 

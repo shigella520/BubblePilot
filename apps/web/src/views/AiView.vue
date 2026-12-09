@@ -6,8 +6,11 @@ import { formatDateTime } from "../utils/format";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
 import AgentSettingsPanel from "../components/AgentSettingsPanel.vue";
-import MemorySettingsPanel from "../components/MemorySettingsPanel.vue";
+import ContextSettingsPanel from "../components/ContextSettingsPanel.vue";
+import ImageInputSettingsPanel from "../components/ImageInputSettingsPanel.vue";
 import MemoryJobsPanel from "../components/MemoryJobsPanel.vue";
+import MemorySettingsPanel from "../components/MemorySettingsPanel.vue";
+import WebSearchSettingsPanel from "../components/WebSearchSettingsPanel.vue";
 import {
   Activity,
   Bot,
@@ -87,53 +90,6 @@ interface AiRoute {
   enabled: boolean;
   version: number;
 }
-interface WebSearchSettings {
-  maxAttempts: number;
-  attemptTimeoutMs: number;
-  retryDelayMs: number;
-  maxResults: number;
-  failurePolicy: "mode-default" | "fail" | "continue";
-  source: "defaults" | "database";
-  version: number;
-  updatedAt: string | null;
-}
-interface ImageInputSettings {
-  enabled: boolean;
-  includeAttachments: boolean;
-  includeLinkPreviewImages: boolean;
-  trustedLinkPreviewHosts: string[];
-  maxCurrentAttachments: number;
-  maxHistoryImages: number;
-  maxTotalImages: number;
-  maxImageBytes: number;
-  maxTotalBytes: number;
-  fetchTimeoutMs: number;
-  detail: "low" | "high" | "auto";
-  source: "defaults" | "database";
-  version: number;
-  updatedAt: string | null;
-}
-interface ContextSettings {
-  includeFromMe: boolean;
-  baseMessageWindow: number;
-  characterLimit: number;
-  redundancyMessageWindow: number;
-  source: "defaults" | "database";
-  version: number;
-  updatedAt: string | null;
-}
-type ImageInputSettingsForm = Omit<
-  ImageInputSettings,
-  "source" | "version" | "updatedAt" | "trustedLinkPreviewHosts"
->;
-type WebSearchSettingsForm = Pick<
-  WebSearchSettings,
-  | "maxAttempts"
-  | "attemptTimeoutMs"
-  | "retryDelayMs"
-  | "maxResults"
-  | "failurePolicy"
->;
 interface ProviderForm {
   id: string;
   expectedVersion: number;
@@ -165,38 +121,6 @@ function probeLabel(value: "verified" | "failed" | "unknown") {
 }
 const providers = ref<Provider[]>([]);
 const routes = ref<AiRoute[]>([]);
-const searchStatus = ref({ enabled: false, backend: "searxng", ready: false });
-const searchSettings = ref<WebSearchSettings | null>(null);
-const searchSettingsBusy = ref(false);
-const imageInputSettings = ref<ImageInputSettings | null>(null);
-const imageInputSettingsBusy = ref(false);
-const contextSettings = ref<ContextSettings | null>(null);
-const contextSettingsBusy = ref(false);
-const contextSettingsForm = reactive({
-  includeFromMe: true,
-  baseMessageWindow: 10,
-  characterLimit: 6000,
-  redundancyMessageWindow: 10,
-});
-const imageInputSettingsForm = reactive<ImageInputSettingsForm>({
-  enabled: false,
-  includeAttachments: true,
-  includeLinkPreviewImages: true,
-  maxCurrentAttachments: 4,
-  maxHistoryImages: 2,
-  maxTotalImages: 6,
-  maxImageBytes: 10 * 1024 * 1024,
-  maxTotalBytes: 20 * 1024 * 1024,
-  fetchTimeoutMs: 15000,
-  detail: "high",
-});
-const searchSettingsForm = reactive<WebSearchSettingsForm>({
-  maxAttempts: 2,
-  attemptTimeoutMs: 8000,
-  retryDelayMs: 300,
-  maxResults: 5,
-  failurePolicy: "mode-default",
-});
 const message = ref("");
 const messageIsError = ref(false);
 // A cleared message also clears the error tone, so a later success message
@@ -261,42 +185,6 @@ function healthLabel(state: string) {
   return healthLabels[state] ?? state;
 }
 
-function applySearchSettings(value: WebSearchSettings) {
-  searchSettings.value = value;
-  Object.assign(searchSettingsForm, {
-    maxAttempts: value.maxAttempts,
-    attemptTimeoutMs: value.attemptTimeoutMs,
-    retryDelayMs: value.retryDelayMs,
-    maxResults: value.maxResults,
-    failurePolicy: value.failurePolicy,
-  });
-}
-function applyContextSettings(value: ContextSettings) {
-  contextSettings.value = value;
-  Object.assign(contextSettingsForm, {
-    includeFromMe: value.includeFromMe,
-    baseMessageWindow: value.baseMessageWindow,
-    redundancyMessageWindow: value.redundancyMessageWindow,
-    characterLimit: value.characterLimit,
-  });
-}
-
-function applyImageInputSettings(value: ImageInputSettings) {
-  imageInputSettings.value = value;
-  Object.assign(imageInputSettingsForm, {
-    enabled: value.enabled,
-    includeAttachments: value.includeAttachments,
-    includeLinkPreviewImages: value.includeLinkPreviewImages,
-    maxCurrentAttachments: value.maxCurrentAttachments,
-    maxHistoryImages: value.maxHistoryImages,
-    maxTotalImages: value.maxTotalImages,
-    maxImageBytes: value.maxImageBytes,
-    maxTotalBytes: value.maxTotalBytes,
-    fetchTimeoutMs: value.fetchTimeoutMs,
-    detail: value.detail,
-  });
-}
-
 function routeToggleLabel(item: AiRoute) {
   if (routeToggleBusyIds.has(item.id)) {
     return item.enabled ? "停用中…" : "启用中…";
@@ -330,33 +218,15 @@ async function load() {
     const { values, failed } = await settleAll({
       providers: () => apiRequest<Provider[]>("/api/v1/ai/providers"),
       routes: () => apiRequest<AiRoute[]>("/api/v1/ai/routes"),
-      searchStatus: () =>
-        apiRequest<{ enabled: boolean; backend: string; ready: boolean }>(
-          "/api/v1/ai/search/status",
-        ),
-      searchSettings: () =>
-        apiRequest<WebSearchSettings>("/api/v1/ai/search/settings"),
-      imageSettings: () =>
-        apiRequest<ImageInputSettings>("/api/v1/ai/image-input/settings"),
-      contextSettings: () =>
-        apiRequest<ContextSettings>("/api/v1/ai/context/settings"),
     });
     if (values.providers) providers.value = values.providers;
     if (values.routes) routes.value = values.routes;
-    if (values.searchStatus) searchStatus.value = values.searchStatus;
-    if (values.searchSettings) applySearchSettings(values.searchSettings);
-    if (values.imageSettings) applyImageInputSettings(values.imageSettings);
-    if (values.contextSettings) applyContextSettings(values.contextSettings);
     if (failed.length) {
       message.value = partialFailureMessage(
         failed,
         {
           providers: "Provider 列表",
           routes: "路由",
-          searchStatus: "联网搜索状态",
-          searchSettings: "联网搜索设置",
-          imageSettings: "图片输入设置",
-          contextSettings: "聊天上下文设置",
         },
         errorMessage,
       );
@@ -367,81 +237,6 @@ async function load() {
     messageIsError.value = true;
   } finally {
     busy.value = false;
-  }
-}
-async function saveContextSettings() {
-  if (contextSettingsBusy.value || contextSettings.value === null) return;
-  contextSettingsBusy.value = true;
-  try {
-    const saved = await apiRequest<ContextSettings>(
-      "/api/v1/ai/context/settings",
-      {
-        method: "PUT",
-        body: jsonBody({
-          ...contextSettingsForm,
-          expectedVersion: contextSettings.value.version,
-        }),
-      },
-    );
-    applyContextSettings(saved);
-    message.value = "聊天上下文配置已保存，将用于后续执行。";
-    messageIsError.value = false;
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    contextSettingsBusy.value = false;
-  }
-}
-async function saveImageInputSettings() {
-  if (imageInputSettingsBusy.value || imageInputSettings.value === null) return;
-  imageInputSettingsBusy.value = true;
-  message.value = "";
-  messageIsError.value = false;
-  try {
-    const saved = await apiRequest<ImageInputSettings>(
-      "/api/v1/ai/image-input/settings",
-      {
-        method: "PUT",
-        body: jsonBody({
-          ...imageInputSettingsForm,
-          expectedVersion: imageInputSettings.value.version,
-        }),
-      },
-    );
-    applyImageInputSettings(saved);
-    message.value = "原生图片输入全局配置已保存并立即生效。";
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    imageInputSettingsBusy.value = false;
-  }
-}
-
-async function saveSearchSettings() {
-  if (searchSettingsBusy.value || searchSettings.value === null) return;
-  searchSettingsBusy.value = true;
-  message.value = "";
-  messageIsError.value = false;
-  try {
-    const saved = await apiRequest<WebSearchSettings>(
-      "/api/v1/ai/search/settings",
-      {
-        method: "PUT",
-        body: jsonBody({
-          ...searchSettingsForm,
-          expectedVersion: searchSettings.value.version,
-        }),
-      },
-    );
-    applySearchSettings(saved);
-    message.value = "联网搜索全局配置已保存并立即生效。";
-  } catch (cause) {
-    message.value = errorMessage(cause);
-    messageIsError.value = true;
-  } finally {
-    searchSettingsBusy.value = false;
   }
 }
 function resetProvider() {
@@ -884,331 +679,9 @@ onMounted(async () => {
       <AgentSettingsPanel />
       <MemorySettingsPanel />
       <MemoryJobsPanel id="memory-jobs" embedded />
-      <section id="search-settings" class="admin-panel">
-        <div class="panel-head">
-          <div>
-            <p class="card-kicker">联网搜索</p>
-            <h2>联网搜索全局配置</h2>
-          </div>
-          <button class="button secondary" :disabled="busy" @click="load">
-            <RefreshCw :size="16" />刷新
-          </button>
-        </div>
-        <p class="panel-description">
-          统一控制所有工作流的 SearXNG HTTP
-          重试、超时、结果数量和失败兜底；保存后立即生效，无需重新部署容器。
-        </p>
-        <p class="keyline">
-          搜索后端：{{ searchStatus.backend }} ·
-          {{
-            !searchStatus.enabled
-              ? "实例安全开关已关闭"
-              : searchStatus.ready
-                ? "可用"
-                : "不可用"
-          }}
-          <span v-if="searchSettings">
-            · 配置来源：{{
-              searchSettings.source === "database" ? "数据库" : "系统默认"
-            }}
-            · 版本 {{ searchSettings.version }}
-          </span>
-        </p>
-        <form
-          v-if="searchSettings"
-          class="settings-form boxed-form"
-          @submit.prevent="saveSearchSettings"
-        >
-          <h3><Search :size="18" />工具执行参数</h3>
-          <div class="field-grid">
-            <label
-              ><span>单个查询尝试次数</span
-              ><input
-                v-model.number="searchSettingsForm.maxAttempts"
-                type="number"
-                min="1"
-                max="5"
-                required
-            /></label>
-            <label
-              ><span>最大结果数</span
-              ><input
-                v-model.number="searchSettingsForm.maxResults"
-                type="number"
-                min="1"
-                max="20"
-                required
-            /></label>
-            <label
-              ><span>单次请求超时（毫秒）</span
-              ><input
-                v-model.number="searchSettingsForm.attemptTimeoutMs"
-                type="number"
-                min="1000"
-                max="60000"
-                step="500"
-                required
-            /></label>
-            <label
-              ><span>重试基础退避（毫秒）</span
-              ><input
-                v-model.number="searchSettingsForm.retryDelayMs"
-                type="number"
-                min="0"
-                max="5000"
-                step="50"
-                required
-            /></label>
-            <label
-              ><span>搜索失败处理</span
-              ><select v-model="searchSettingsForm.failurePolicy">
-                <option value="mode-default">
-                  默认：搜索失败后继续回答（推荐）
-                </option>
-                <option value="continue">搜索失败后继续回答</option>
-                <option value="fail">首次搜索失败时终止 AI 节点</option>
-              </select></label
-            >
-          </div>
-          <p class="panel-description">
-            内部 HTTP 重试不占用 Agent 工具调用次数。只重试超时、连接失败和 HTTP
-            429/502/503/504。每次 HTTP 尝试都独立使用上述单次超时。
-          </p>
-          <div class="form-actions">
-            <button
-              class="button secondary"
-              type="submit"
-              :disabled="searchSettingsBusy"
-            >
-              <Save :size="16" />{{
-                searchSettingsBusy ? "保存中…" : "保存全局配置"
-              }}
-            </button>
-          </div>
-        </form>
-      </section>
-      <section id="context-settings" class="admin-panel">
-        <div class="panel-head">
-          <div>
-            <p class="card-kicker">上下文</p>
-            <h2>聊天上下文配置</h2>
-          </div>
-          <span class="state-badge">全局配置</span>
-        </div>
-        <p class="panel-description">
-          历史原文达到基础窗口与缓冲窗口之和时，批量移出最早的缓冲窗口消息，回到基础窗口。当前触发消息单独追加。字符保护可能让实际保留条数少于基础窗口；移出上下文不会删除归档或索引。稳定前缀有助于缓存复用，实际命中取决于模型服务。
-        </p>
-        <form
-          v-if="contextSettings"
-          class="settings-form boxed-form"
-          @submit.prevent="saveContextSettings"
-        >
-          <div class="field-grid">
-            <label
-              ><span>包含本账号消息</span
-              ><input
-                v-model="contextSettingsForm.includeFromMe"
-                type="checkbox"
-            /></label>
-            <label
-              ><span>基础消息窗口</span
-              ><input
-                v-model.number="contextSettingsForm.baseMessageWindow"
-                type="number"
-                min="1"
-                max="50"
-                required
-            /></label>
-            <label
-              ><span>历史上下文字符保护值</span
-              ><input
-                v-model.number="contextSettingsForm.characterLimit"
-                type="number"
-                min="100"
-                max="60000"
-                required
-            /></label>
-            <label
-              ><span>缓冲消息窗口</span
-              ><input
-                v-model.number="contextSettingsForm.redundancyMessageWindow"
-                type="number"
-                min="1"
-                max="50"
-                required
-            /></label>
-          </div>
-          <p class="panel-description">
-            来源：{{
-              contextSettings.source === "database" ? "已保存配置" : "默认值"
-            }}
-            · 版本 {{ contextSettings.version }} · 更新于
-            {{
-              contextSettings.updatedAt
-                ? formatDateTime(contextSettings.updatedAt)
-                : "尚未保存"
-            }}
-          </p>
-          <div class="form-actions">
-            <button
-              class="button secondary"
-              type="button"
-              :disabled="contextSettingsBusy"
-              @click="
-                Object.assign(contextSettingsForm, {
-                  includeFromMe: true,
-                  baseMessageWindow: 10,
-                  redundancyMessageWindow: 10,
-                  characterLimit: 6000,
-                })
-              "
-            >
-              恢复默认值（保存后生效）
-            </button>
-            <button
-              class="button secondary"
-              type="submit"
-              :disabled="contextSettingsBusy"
-            >
-              <Save :size="16" />{{
-                contextSettingsBusy ? "保存中…" : "保存上下文配置"
-              }}
-            </button>
-          </div>
-        </form>
-      </section>
-      <section id="image-input-settings" class="admin-panel">
-        <div class="panel-head">
-          <div>
-            <p class="card-kicker">图片输入</p>
-            <h2>原生图片输入</h2>
-          </div>
-          <span class="state-badge">全局配置</span>
-        </div>
-        <p class="panel-description">
-          启用后，AI
-          对话可按下方来源设置携带聊天图片，也可接收已授权工具返回的图片。
-          两类图片共用总数量和体积额度；工具图片需要支持视觉的模型，失败时明确说明，不能静默去图后声称已看图。
-        </p>
-        <form
-          v-if="imageInputSettings"
-          class="settings-form boxed-form"
-          @submit.prevent="saveImageInputSettings"
-        >
-          <h3><Image :size="18" />图片来源与质量</h3>
-          <div class="field-grid">
-            <label class="checkbox-field"
-              ><input
-                v-model="imageInputSettingsForm.enabled"
-                type="checkbox"
-              /><span>启用原生图片输入</span></label
-            >
-            <label class="checkbox-field"
-              ><input
-                v-model="imageInputSettingsForm.includeAttachments"
-                type="checkbox"
-              /><span>包含图片附件</span></label
-            >
-            <label class="checkbox-field"
-              ><input
-                v-model="imageInputSettingsForm.includeLinkPreviewImages"
-                type="checkbox"
-              /><span>包含链接卡片主图</span></label
-            >
-            <label
-              ><span>图片细节等级</span
-              ><select v-model="imageInputSettingsForm.detail">
-                <option value="high">high（推荐）</option>
-                <option value="low">low（低成本）</option>
-                <option value="auto">auto（由 Provider 决定）</option>
-              </select></label
-            >
-          </div>
-          <p class="panel-description">
-            图片与插件共用可信 Fake-IP 域名，请前往
-            <RouterLink :to="{ path: '/settings', hash: '#network' }"
-              >系统设置 → 外部网络</RouterLink
-            >
-            管理。
-          </p>
-          <details class="advanced-settings">
-            <summary>高级限制（通常无需修改）</summary>
-            <p class="panel-description">
-              用于限制图片数量、内存占用和下载等待时间。默认值适合大多数部署。
-            </p>
-            <div class="field-grid">
-              <label
-                ><span>当前消息最多附件</span
-                ><input
-                  v-model.number="imageInputSettingsForm.maxCurrentAttachments"
-                  type="number"
-                  min="1"
-                  max="10"
-                  required
-              /></label>
-              <label
-                ><span>最近历史图片数</span
-                ><input
-                  v-model.number="imageInputSettingsForm.maxHistoryImages"
-                  type="number"
-                  min="0"
-                  max="10"
-                  required
-              /></label>
-              <label
-                ><span>单次最多图片</span
-                ><input
-                  v-model.number="imageInputSettingsForm.maxTotalImages"
-                  type="number"
-                  min="1"
-                  max="20"
-                  required
-              /></label>
-              <label
-                ><span>单张图片上限（字节，默认 10 MiB）</span
-                ><input
-                  v-model.number="imageInputSettingsForm.maxImageBytes"
-                  type="number"
-                  min="1024"
-                  max="52428800"
-                  step="1024"
-                  required
-              /></label>
-              <label
-                ><span>单次图片总上限（字节，默认 20 MiB）</span
-                ><input
-                  v-model.number="imageInputSettingsForm.maxTotalBytes"
-                  type="number"
-                  min="1024"
-                  max="104857600"
-                  step="1024"
-                  required
-              /></label>
-              <label
-                ><span>下载超时（毫秒）</span
-                ><input
-                  v-model.number="imageInputSettingsForm.fetchTimeoutMs"
-                  type="number"
-                  min="1000"
-                  max="60000"
-                  step="500"
-                  required
-              /></label>
-            </div>
-          </details>
-          <div class="form-actions">
-            <button
-              class="button secondary"
-              type="submit"
-              :disabled="imageInputSettingsBusy"
-            >
-              <Save :size="16" />{{
-                imageInputSettingsBusy ? "保存中…" : "保存图片配置"
-              }}
-            </button>
-          </div>
-        </form>
-      </section>
+      <WebSearchSettingsPanel />
+      <ContextSettingsPanel />
+      <ImageInputSettingsPanel />
       <section id="providers" class="admin-panel">
         <div class="panel-head">
           <div>

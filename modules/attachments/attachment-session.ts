@@ -3,20 +3,16 @@ import {
   initialAttachmentCatalogue,
   type AttachmentContextMessage,
 } from "./attachment-catalogue.js";
-import { ApplicationError } from "../../app/errors.js";
-import type { AiToolDefinition } from "../ai/ai-types.js";
+import { ApplicationError } from "../shared/errors.js";
+import type { AiToolDefinition } from "../ai/index.js";
 import { randomUUID } from "node:crypto";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
-import type {
-  ChatImageScope,
-  ChatImageSourceRepository,
-} from "../ai/chat-image-source.js";
-import type { BlueBubblesAttachmentDownloader } from "../integrations/bluebubbles/attachment-download.js";
-import type { AgentToolRegistry } from "../ai/agent-tool-registry.js";
-import type { AgentToolContext } from "../ai/agent-budget.js";
-import type { PluginSession } from "../plugins/plugin-session.js";
-import type { MemoryMessage } from "../memory/chunking.js";
-import type { ChatMessageQuery } from "../memory/chat-query-types.js";
+import type { MessageAttachment } from "../ingestion/index.js";
+import type { ChatImageScope, ChatImageSourceRepository } from "../ai/index.js";
+import type { AgentToolRegistry } from "../ai/index.js";
+import type { AgentToolContext } from "../ai/index.js";
+import type { PluginSession } from "../plugins/index.js";
+import type { MemoryMessage } from "../memory/index.js";
+import type { ChatMessageQuery } from "../memory/index.js";
 import {
   generatorImportPlan,
   heifFallbackPlan,
@@ -25,12 +21,13 @@ import {
   sandboxImportPlan,
   validateAttachmentFile,
 } from "./attachment-format.js";
-import type { ImageGeneratorBinding } from "../generated-images/image-policy.js";
+import type { ImageGeneratorBinding } from "../generated-images/index.js";
 import {
   AttachmentError,
   attachmentPageSize,
   attachmentReferenceLimit,
   attachmentLimitsSchema,
+  type AttachmentDownloader,
   type AttachmentHandling,
   type AttachmentLimits,
   type AttachmentListing,
@@ -130,10 +127,7 @@ export class AttachmentSession {
     plugins: PluginSession,
     private readonly sources: Pick<ChatImageSourceRepository, "resolve"> &
       Partial<Pick<ChatImageSourceRepository, "authorized">>,
-    private readonly downloader: Pick<
-      BlueBubblesAttachmentDownloader,
-      "download"
-    >,
+    private readonly downloader: AttachmentDownloader,
     private readonly storage: AttachmentStore,
   ) {
     if (input.config?.enabled)

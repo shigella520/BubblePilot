@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { MessageAttachment } from "../ingestion/message-envelope.js";
+import type { MessageAttachment } from "../ingestion/index.js";
 
 export interface ChatImageSource {
   messageId: string;

@@ -462,22 +462,6 @@ td small {
   padding: 32px;
   color: #7b8189;
 }
-.idle-filters {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.idle-filters label {
-  font-size: 12px;
-  color: #717780;
-}
-.idle-filters select {
-  margin-left: 8px;
-  padding: 8px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  background: white;
-}
 footer {
   display: flex;
   justify-content: space-between;
@@ -498,9 +482,6 @@ footer button {
   padding: 8px 12px;
 }
 @media (max-width: 640px) {
-  .idle-filters {
-    flex-wrap: wrap;
-  }
   .idle-subsection td {
     min-width: 115px;
   }

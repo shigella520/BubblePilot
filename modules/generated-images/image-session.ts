@@ -1,9 +1,9 @@
 import { describeReplyFile } from "./file-validation.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { PluginSession } from "../plugins/plugin-session.js";
-import { routeWorkspacePath } from "../plugins/plugin-transport.js";
-import type { AgentToolRegistry } from "../ai/agent-tool-registry.js";
+import type { PluginSession } from "../plugins/index.js";
+import { routeWorkspacePath } from "../shared/workspace-path.js";
+import type { AgentToolRegistry } from "../ai/index.js";
 import {
   GeneratedImageError,
   type ImageReply,

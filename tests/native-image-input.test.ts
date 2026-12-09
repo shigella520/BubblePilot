@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { exifImage, tileValues } from "./support/exif-image.js";
-import * as openGraph from "../modules/integrations/bluebubbles/open-graph-client.js";
+import * as openGraph from "../modules/shared/public-fetch.js";
 
 import { ImageInputSettingsService } from "../modules/ai/image-input-settings-service.js";
 import type { ImageInputSettingsRepository } from "../modules/ai/image-input-settings-repository.js";
@@ -8,7 +8,7 @@ import { NativeImageInputService } from "../modules/ai/native-image-input.js";
 import type { ContextMessage } from "../modules/archive/archive-repository.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import type { BlueBubblesSettingsRepository } from "../modules/integrations/bluebubbles/settings-repository.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import type { MessageEnvelope } from "../modules/ingestion/message-envelope.js";
 import { InMemoryAiRepository } from "./support/in-memory-ai-repository.js";
 

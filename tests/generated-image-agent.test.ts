@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { createGeneratedImageAgentCapability } from "../modules/generated-images/image-agent-capability.js";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import { OpenAiCompatibleClient } from "../modules/ai/openai-compatible-client.js";
@@ -386,11 +388,10 @@ it.each(
       undefined,
       undefined,
       undefined,
-      undefined,
-      undefined,
-      service,
-      undefined,
-      store,
+      {
+        plugins: createPluginAgentCapability(service),
+        generatedImages: createGeneratedImageAgentCapability(store),
+      },
     );
     const result = await runner.run({
       executionId,

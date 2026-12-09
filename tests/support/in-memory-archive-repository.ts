@@ -6,6 +6,7 @@ import type {
   AutomationOutcome,
   ChatDeletionMutation,
   ChatMonitoringMutation,
+  ChatMonitoringPageOptions,
   ChatParticipantIdentity,
   ChatParticipantIdentityMutation,
   ChatParticipantIdentitySet,
@@ -273,16 +274,23 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
   }
 
   async listChatMonitoring(
-    options: PageOptions,
+    options: ChatMonitoringPageOptions,
   ): Promise<readonly ChatSummary[]> {
+    const cursor = options.cursor;
     return [...this.chats.values()]
-      .filter(
-        (chat) =>
-          chat.deletedAt === null &&
-          this.isBefore(chat.updatedAt, chat.id, options),
-      )
+      .filter((chat) => {
+        if (chat.deletedAt !== null) return false;
+        if (cursor === null) return true;
+        if (chat.enabled !== cursor.enabled) return !chat.enabled;
+        const cursorTimestamp = cursor.timestamp.toISOString();
+        if (chat.updatedAt !== cursorTimestamp) {
+          return chat.updatedAt < cursorTimestamp;
+        }
+        return chat.id < cursor.id;
+      })
       .sort(
         (left, right) =>
+          Number(right.enabled) - Number(left.enabled) ||
           right.updatedAt.localeCompare(left.updatedAt) ||
           right.id.localeCompare(left.id),
       )

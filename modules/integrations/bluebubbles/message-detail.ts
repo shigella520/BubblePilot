@@ -1,9 +1,6 @@
 import { z } from "zod";
-import { hashJson } from "../../../app/canonical-json.js";
-import {
-  revisionLimits,
-  type MessageRevision,
-} from "../../archive/message-revision.js";
+import { hashJson } from "../../shared/canonical-json.js";
+import { revisionLimits, type MessageRevision } from "../../archive/index.js";
 import type { BlueBubblesSettingsService } from "./settings-service.js";
 
 const timestamp = z

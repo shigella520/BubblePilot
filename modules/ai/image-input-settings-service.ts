@@ -1,5 +1,5 @@
 import type { TrustedHostsProvider } from "../shared/network-settings.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import type { ImageInputSettingsRepository } from "./image-input-settings-repository.js";
 import type {
   ImageInputRuntimeSettings,

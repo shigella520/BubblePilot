@@ -4,7 +4,7 @@ import { describe, it, expect, afterAll, vi } from "vitest";
 import { PostgresMemeRepository } from "../modules/memes/postgres-meme-repository.js";
 import { MemeDeliveryService } from "../modules/memes/meme-delivery-service.js";
 import type { MemeService } from "../modules/memes/meme-service.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
 import { PostgresArchiveRepository } from "../modules/archive/postgres-archive-repository.js";
 import { parseWorkflowDefinition } from "../modules/workflow/workflow-definition.js";

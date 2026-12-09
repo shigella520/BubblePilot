@@ -1,16 +1,13 @@
-import type { RevisionIngestion } from "../archive/message-revision-service.js";
-import type {
-  ArchiveRepository,
-  IngestionResult,
-} from "../archive/archive-repository.js";
-import type { BlueBubblesWebhookAdapter } from "../integrations/bluebubbles/webhook-adapter.js";
-import type { LinkPreviewEnricher } from "../integrations/bluebubbles/link-preview-enricher.js";
-import type { ImageSummaryScheduler } from "../ai/image-summary-service.js";
+import type { RevisionIngestion } from "../archive/index.js";
+import type { ArchiveRepository, IngestionResult } from "../archive/index.js";
+import type { BlueBubblesWebhookAdapter } from "../integrations/index.js";
+import type { LinkPreviewEnricher } from "../integrations/index.js";
+import type { ImageSummaryScheduler } from "../ai/index.js";
 import type {
   ConversationContextService,
   ConversationContextTrigger,
-} from "../workflow/conversation-context-service.js";
-import type { ContextSettingsService } from "../workflow/context-settings-service.js";
+} from "../workflow/index.js";
+import type { ContextSettingsService } from "../workflow/index.js";
 import { emptyLinkPreview } from "./link-preview.js";
 import type { MessageEnvelope } from "./message-envelope.js";
 

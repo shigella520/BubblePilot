@@ -3,9 +3,9 @@ import {
   memeSelectDescription,
 } from "./meme-protocol.js";
 import { z } from "zod";
-import type { AgentToolRegistry } from "../ai/agent-tool-registry.js";
-import type { AgentToolContext } from "../ai/agent-budget.js";
-import { toolArgumentIssues } from "../ai/tool-argument-errors.js";
+import type { AgentToolRegistry } from "../ai/index.js";
+import type { AgentToolContext } from "../ai/index.js";
+import { toolArgumentIssues } from "../ai/index.js";
 import {
   memeLimits,
   type MemeRepository,

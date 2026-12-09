@@ -385,7 +385,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(disabledNormalized.envelope, false);
 
       const monitoring = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const disabled = monitoring.find((candidate) =>
@@ -401,7 +401,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       ).resolves.toEqual({ status: "deleted" });
 
       const afterDelete = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       expect(
@@ -453,7 +453,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(first.envelope, false);
 
       const monitoring = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const chat = monitoring.find(
@@ -468,7 +468,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       ).resolves.toEqual({ status: "deleted" });
 
       const afterDelete = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       expect(
@@ -487,7 +487,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
       await repository.ingestMessage(second.envelope, false);
 
       const restored = await repository.listChatMonitoring({
-        limit: 100,
+        limit: 1000,
         cursor: null,
       });
       const restoredChat = restored.find(
@@ -496,6 +496,70 @@ describe.runIf(testDatabaseUrl !== undefined)(
       expect(restoredChat).toBeDefined();
       expect(restoredChat?.id).toBe(chat?.id);
       expect(restoredChat?.enabled).toBe(false);
+    });
+
+    it("lists enabled chats before newer disabled chats and paginates across the boundary", async () => {
+      const suffix = randomUUID();
+      const adapter = new BlueBubblesWebhookAdapter();
+      const enabledGuid = `iMessage;-;pg-enabled-first-${suffix}`;
+      const disabledGuid = `iMessage;-;pg-disabled-newer-${suffix}`;
+
+      const first = adapter.normalize(
+        newMessageWebhook({
+          messageGuid: `pg-order-enabled-${suffix}`,
+          chatGuid: enabledGuid,
+        }),
+        randomUUID(),
+      );
+      expect(first.kind).toBe("message");
+      if (first.kind !== "message") return;
+      await repository.ingestMessage(first.envelope, true);
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      const second = adapter.normalize(
+        newMessageWebhook({
+          messageGuid: `pg-order-disabled-${suffix}`,
+          chatGuid: disabledGuid,
+        }),
+        randomUUID(),
+      );
+      expect(second.kind).toBe("message");
+      if (second.kind !== "message") return;
+      await repository.ingestMessage(second.envelope, false);
+
+      const all = await repository.listChatMonitoring({
+        limit: 1000,
+        cursor: null,
+      });
+      const enabledIndex = all.findIndex(
+        (candidate) => candidate.providerChatId === enabledGuid,
+      );
+      const disabledIndex = all.findIndex(
+        (candidate) => candidate.providerChatId === disabledGuid,
+      );
+      expect(enabledIndex).toBeGreaterThanOrEqual(0);
+      expect(disabledIndex).toBeGreaterThan(enabledIndex);
+
+      const enabledChat = all[enabledIndex]!;
+      const afterEnabled = await repository.listChatMonitoring({
+        limit: 1000,
+        cursor: {
+          enabled: enabledChat.enabled,
+          timestamp: new Date(enabledChat.updatedAt),
+          id: enabledChat.id,
+        },
+      });
+      expect(
+        afterEnabled.some(
+          (candidate) => candidate.providerChatId === enabledGuid,
+        ),
+      ).toBe(false);
+      expect(
+        afterEnabled.some(
+          (candidate) => candidate.providerChatId === disabledGuid,
+        ),
+      ).toBe(true);
     });
 
     it("freezes loaded context before the triggering message", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sha256 } from "../app/canonical-json.js";
+import { sha256 } from "../modules/shared/canonical-json.js";
 import {
   messageImageMediaSources,
   messageImageMediaViews,

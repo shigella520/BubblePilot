@@ -1,4 +1,4 @@
-import type { MessageEnvelope } from "../ingestion/message-envelope.js";
+import type { MessageEnvelope } from "../ingestion/index.js";
 
 export interface ChatIdleEvent {
   schemaVersion: "chat-idle-v1";

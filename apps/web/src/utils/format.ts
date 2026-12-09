@@ -17,11 +17,6 @@ const timeOnly = new Intl.DateTimeFormat("zh-CN", {
   second: "2-digit",
   hourCycle: "h23",
 });
-const dateOnly = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
 
 function toDate(value: string | number | Date | null | undefined) {
   if (value === null || value === undefined || value === "") return null;
@@ -55,17 +50,6 @@ export function formatTime(
   if (!date) return fallback;
   const p = parts(timeOnly, date);
   return `${p.hour}:${p.minute}:${p.second}`;
-}
-
-/** 2026-11-27 (local date). */
-export function formatDate(
-  value: string | number | Date | null | undefined,
-  fallback = "—",
-): string {
-  const date = toDate(value);
-  if (!date) return fallback;
-  const p = parts(dateOnly, date);
-  return `${p.year}-${p.month}-${p.day}`;
 }
 
 /** 1.4 MB, 820 KB, 12 B (binary units). */

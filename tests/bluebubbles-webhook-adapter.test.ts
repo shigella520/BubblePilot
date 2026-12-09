@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { InvalidWebhookError } from "../app/errors.js";
+import { InvalidWebhookError } from "../modules/shared/errors.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
 import {
   groupAttachmentWebhook,

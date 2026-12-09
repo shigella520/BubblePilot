@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import type {
   BlueBubblesSettingsRecord,
   BlueBubblesSettingsRepository,

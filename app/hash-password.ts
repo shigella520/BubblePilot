@@ -1,4 +1,4 @@
-import { hashPassword } from "./security.js";
+import { hashPassword } from "../modules/shared/security.js";
 
 if (process.stdin.isTTY) {
   throw new Error(

@@ -1,20 +1,27 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { RefreshCw, Save } from "@lucide/vue";
-import { apiRequest, errorMessage, jsonBody } from "../services/api";
+import {
+  apiRequest,
+  errorMessage,
+  jsonBody,
+  type ApiSchema,
+} from "../services/api";
+import { useAsyncFeedback } from "../composables/useAsyncFeedback";
 import { useSessionStore } from "../stores/session";
 import DismissibleMessage from "./DismissibleMessage.vue";
-interface Settings {
-  trustedFakeIpHosts: string[];
-  version: number;
-  updatedAt: string;
-}
+type Settings = ApiSchema<"NetworkSettingsView">;
 const session = useSessionStore();
 const current = ref<Settings | null>(null);
 const hosts = ref("");
 const busy = ref(false);
-const message = ref("");
-const failed = ref(false);
+const {
+  message,
+  messageIsError: failed,
+  clear,
+  showError,
+  run,
+} = useAsyncFeedback();
 /** Initial load failed: the form below is empty, so explain it in place. */
 const loadError = ref("");
 function apply(value: Settings) {
@@ -24,41 +31,34 @@ function apply(value: Settings) {
 async function load() {
   if (busy.value) return;
   busy.value = true;
-  message.value = "";
+  clear();
   loadError.value = "";
   try {
     apply(await apiRequest<Settings>("/api/v1/settings/network"));
   } catch (e) {
-    if (current.value) {
-      failed.value = true;
-      message.value = errorMessage(e);
-    } else loadError.value = errorMessage(e);
+    if (current.value) showError(e);
+    else loadError.value = errorMessage(e);
   } finally {
     busy.value = false;
   }
 }
-async function save() {
-  if (busy.value || !current.value || !session.sensitiveActive) return;
-  busy.value = true;
-  message.value = "";
-  try {
-    apply(
-      await apiRequest<Settings>("/api/v1/settings/network", {
-        method: "PUT",
-        body: jsonBody({
-          trustedFakeIpHosts: hosts.value.split(/[\s,]+/u).filter(Boolean),
-          expectedVersion: current.value.version,
+function save() {
+  if (!current.value || !session.sensitiveActive) return;
+  const expectedVersion = current.value.version;
+  return run(
+    busy,
+    async () =>
+      apply(
+        await apiRequest<Settings>("/api/v1/settings/network", {
+          method: "PUT",
+          body: jsonBody({
+            trustedFakeIpHosts: hosts.value.split(/[\s,]+/u).filter(Boolean),
+            expectedVersion,
+          }),
         }),
-      }),
-    );
-    failed.value = false;
-    message.value = "外部网络配置已保存。";
-  } catch (e) {
-    failed.value = true;
-    message.value = errorMessage(e);
-  } finally {
-    busy.value = false;
-  }
+      ),
+    { successMessage: "外部网络配置已保存。" },
+  );
 }
 onMounted(load);
 </script>

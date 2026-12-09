@@ -1,7 +1,4 @@
-import type {
-  ReplyPreview,
-  RevisionState,
-} from "../archive/message-revision.js";
+import type { ReplyPreview, RevisionState } from "../archive/index.js";
 import { z } from "zod";
 
 export const dataExportScopeSchema = z

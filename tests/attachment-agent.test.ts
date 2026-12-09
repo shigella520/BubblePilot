@@ -23,6 +23,9 @@ import type {
   InstalledPlugin,
   Connection,
 } from "../modules/plugins/plugin-types.js";
+import { createAttachmentAgentCapability } from "../modules/attachments/attachment-agent-capability.js";
+import { createMemoryAgentCapability } from "../modules/memory/memory-agent-capability.js";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import type { AttachmentService } from "../modules/attachments/attachment-service.js";
 import { AttachmentSession } from "../modules/attachments/attachment-session.js";
 import { AttachmentStore } from "../modules/attachments/attachment-store.js";
@@ -335,11 +338,14 @@ it.each([
         repo,
         undefined,
         undefined,
-        historical ? memory : undefined,
         undefined,
-        undefined,
-        plugins,
-        attachments as AttachmentService,
+        {
+          ...(historical
+            ? { memory: createMemoryAgentCapability(memory) }
+            : {}),
+          plugins: createPluginAgentCapability(plugins),
+          attachments: createAttachmentAgentCapability(attachments),
+        },
       );
       const result = await runner.run({
         executionId: randomUUID(),
