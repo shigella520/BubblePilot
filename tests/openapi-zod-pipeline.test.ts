@@ -184,6 +184,21 @@ describe("OpenAPI + Zod schema pipeline (INV-06 / INV-07)", () => {
       expect(
         spec.paths?.["/api/v1/scheduled-tasks/preview"]?.post?.requestBody,
       ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/chat-monitoring/{chatId}"]?.patch?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/executions/{executionId}"]?.get?.parameters,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/chats/{chatId}/memory"]?.put?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/workflows"]?.post?.requestBody,
+      ).toBeDefined();
+      expect(
+        spec.paths?.["/api/v1/triggers/preview"]?.post?.requestBody,
+      ).toBeDefined();
     } finally {
       await app.close();
     }

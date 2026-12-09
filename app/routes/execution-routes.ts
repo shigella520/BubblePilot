@@ -33,6 +33,9 @@ const executionListQuerySchema = pageQuerySchema.extend({
 const executionAttemptParametersSchema = executionParametersSchema.extend({
   attemptId: z.string().uuid(),
 });
+const executionImageInputParametersSchema = executionParametersSchema.extend({
+  imageInputId: z.string().uuid(),
+});
 
 function executionStatuses(
   value: string | undefined,
@@ -147,20 +150,22 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/executions",
     access: "admin",
+    schema: { querystring: executionListQuerySchema },
     handler: async (request) => {
-      const query = executionListQuerySchema.parse(request.query);
       const executions = await workflowRepository.listExecutions({
-        limit: query.limit + 1,
-        statuses: executionStatuses(query.status),
-        ...(query.attention ? { attention: query.attention } : {}),
-        cursor: decodeCursor(query.cursor),
+        limit: request.query.limit + 1,
+        statuses: executionStatuses(request.query.status),
+        ...(request.query.attention
+          ? { attention: request.query.attention }
+          : {}),
+        cursor: decodeCursor(request.query.cursor),
       });
       return cursorPage(
         executions.map((execution) => ({
           ...executionMetadata(execution),
           calledModels: execution.calledModels ?? [],
         })),
-        query.limit,
+        request.query.limit,
         (execution) => ({
           timestamp: execution.createdAt,
           id: execution.id,
@@ -316,13 +321,38 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     },
   });
 
+  const findExecutionAttempt = async (
+    executionId: string,
+    attemptId: string,
+  ) => {
+    const execution = await workflowRepository.getExecution(executionId);
+    if (execution === null) {
+      throw new ApplicationError(
+        "EXECUTION_NOT_FOUND",
+        "The workflow execution does not exist.",
+        404,
+      );
+    }
+    const attempt = (
+      (await options.ai?.repository.listAttempts(executionId)) ?? []
+    ).find((candidate) => candidate.id === attemptId);
+    if (attempt === undefined) {
+      throw new ApplicationError(
+        "AI_PROVIDER_ATTEMPT_NOT_FOUND",
+        "The AI provider attempt does not exist in this execution.",
+        404,
+      );
+    }
+    return attempt;
+  };
+
   ctx.kit.route({
     method: "get",
     url: "/api/v1/executions/:executionId",
     access: "admin",
+    schema: { params: executionParametersSchema },
     handler: async (request) => {
-      const parameters = executionParametersSchema.parse(request.params);
-      const execution = await executionDetail(parameters.executionId);
+      const execution = await executionDetail(request.params.executionId);
       if (execution === null) {
         throw new ApplicationError(
           "EXECUTION_NOT_FOUND",
@@ -339,10 +369,12 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/executions/:executionId/source-message",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "workflow-execution" },
+    schema: { params: executionParametersSchema },
     handler: async (request, reply) => {
       reply.header("Cache-Control", "private, no-store");
-      const { executionId } = executionParametersSchema.parse(request.params);
-      const execution = await workflowRepository.getExecution(executionId);
+      const execution = await workflowRepository.getExecution(
+        request.params.executionId,
+      );
       if (!execution) {
         throw new ApplicationError(
           "EXECUTION_NOT_FOUND",
@@ -393,21 +425,15 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/executions/:executionId/image-inputs/:imageInputId/source",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "workflow-execution" },
+    schema: { params: executionImageInputParametersSchema },
     handler: async (request, reply) => {
       reply.header("Cache-Control", "no-store");
-      const parameters = z
-        .object({
-          executionId: z.string().uuid(),
-          imageInputId: z.string().uuid(),
-        })
-        .parse(request.params);
-      const execution = await workflowRepository.getExecution(
-        parameters.executionId,
-      );
+      const { executionId, imageInputId } = request.params;
+      const execution = await workflowRepository.getExecution(executionId);
       const image = execution
-        ? (
-            await options.ai?.repository.listImageInputs(parameters.executionId)
-          )?.find((item) => item.id === parameters.imageInputId)
+        ? (await options.ai?.repository.listImageInputs(executionId))?.find(
+            (item) => item.id === imageInputId,
+          )
         : undefined;
       const diagnostic = image?.diagnostics;
       const source =
@@ -473,23 +499,17 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
       action: "execution.ai-request.view",
       targetType: "workflow-execution",
     },
+    schema: { params: executionImageInputParametersSchema },
     handler: async (request, reply) => {
       reply
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff");
-      const parameters = z
-        .object({
-          executionId: z.string().uuid(),
-          imageInputId: z.string().uuid(),
-        })
-        .parse(request.params);
-      const execution = await workflowRepository.getExecution(
-        parameters.executionId,
-      );
+      const { executionId, imageInputId } = request.params;
+      const execution = await workflowRepository.getExecution(executionId);
       const image = execution
-        ? (
-            await options.ai?.repository.listImageInputs(parameters.executionId)
-          )?.find((item) => item.id === parameters.imageInputId)
+        ? (await options.ai?.repository.listImageInputs(executionId))?.find(
+            (item) => item.id === imageInputId,
+          )
         : undefined;
       const loaded =
         image?.diagnostics && image.status === "succeeded"
@@ -532,31 +552,14 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
       action: "execution.ai-request.view",
       targetType: "workflow-execution",
     },
+    schema: { params: executionAttemptParametersSchema },
     handler: async (request) => {
-      const parameters = executionAttemptParametersSchema.parse(request.params);
-      const execution = await workflowRepository.getExecution(
-        parameters.executionId,
+      const attempt = await findExecutionAttempt(
+        request.params.executionId,
+        request.params.attemptId,
       );
-      if (execution === null) {
-        throw new ApplicationError(
-          "EXECUTION_NOT_FOUND",
-          "The workflow execution does not exist.",
-          404,
-        );
-      }
-      const attempt = (
-        (await options.ai?.repository.listAttempts(parameters.executionId)) ??
-        []
-      ).find((candidate) => candidate.id === parameters.attemptId);
-      if (attempt === undefined) {
-        throw new ApplicationError(
-          "AI_PROVIDER_ATTEMPT_NOT_FOUND",
-          "The AI provider attempt does not exist in this execution.",
-          404,
-        );
-      }
       const requestBody = options.ai?.rawRequestStore?.get(
-        parameters.executionId,
+        request.params.executionId,
         attempt.diagnostics?.requestHash ?? "",
       );
       if (requestBody === undefined || requestBody === null) {
@@ -584,31 +587,14 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
       action: "execution.ai-response.view",
       targetType: "workflow-execution",
     },
+    schema: { params: executionAttemptParametersSchema },
     handler: async (request) => {
-      const parameters = executionAttemptParametersSchema.parse(request.params);
-      const execution = await workflowRepository.getExecution(
-        parameters.executionId,
+      const attempt = await findExecutionAttempt(
+        request.params.executionId,
+        request.params.attemptId,
       );
-      if (execution === null) {
-        throw new ApplicationError(
-          "EXECUTION_NOT_FOUND",
-          "The workflow execution does not exist.",
-          404,
-        );
-      }
-      const attempt = (
-        (await options.ai?.repository.listAttempts(parameters.executionId)) ??
-        []
-      ).find((candidate) => candidate.id === parameters.attemptId);
-      if (attempt === undefined) {
-        throw new ApplicationError(
-          "AI_PROVIDER_ATTEMPT_NOT_FOUND",
-          "The AI provider attempt does not exist in this execution.",
-          404,
-        );
-      }
       const responseBody = options.ai?.rawRequestStore?.getResponse(
-        parameters.executionId,
+        request.params.executionId,
         attempt.diagnostics?.clientRequestId ?? "",
       );
       if (responseBody === undefined || responseBody === null) {
@@ -632,10 +618,10 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/executions/:executionId/retry",
     access: "sensitive",
     audit: { action: "execution.retry", targetType: "workflow-execution" },
+    schema: { params: executionParametersSchema },
     handler: async (request, reply) => {
-      const parameters = executionParametersSchema.parse(request.params);
       const result = await options.workflow?.engine.retryExecution(
-        parameters.executionId,
+        request.params.executionId,
         request.id,
         new Date(Date.now() - config.staleRetrySeconds * 1_000),
       );
@@ -675,10 +661,10 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/executions/:executionId/close",
     access: "sensitive",
     audit: { action: "execution.close", targetType: "workflow-execution" },
+    schema: { params: executionParametersSchema },
     handler: async (request) => {
-      const parameters = executionParametersSchema.parse(request.params);
       const result = await options.workflow?.engine.closeExecution(
-        parameters.executionId,
+        request.params.executionId,
       );
       if (result === undefined) {
         throw new ApplicationError(

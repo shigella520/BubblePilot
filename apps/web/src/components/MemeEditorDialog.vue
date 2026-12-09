@@ -598,62 +598,8 @@ function drop(event: DragEvent) {
 </template>
 
 <style scoped>
-.meme-dialog {
-  background: var(--bubblepilot-surface, #fff);
-  color: var(--bubblepilot-text, #222);
-  border-radius: 18px;
-  padding: 24px;
-  width: 600px;
-  max-width: 100%;
-  max-height: 90vh;
-  overflow: auto;
-}
 .meme-dialog.is-editing {
   width: 920px;
-}
-.meme-dialog label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 12px 0;
-}
-.meme-dialog input:not([type="checkbox"]),
-.meme-dialog textarea {
-  width: 100%;
-  box-sizing: border-box;
-}
-.meme-dialog textarea {
-  line-height: 1.65;
-  resize: vertical;
-}
-.meme-dialog-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-  margin-bottom: 22px;
-}
-.meme-dialog-heading h2 {
-  margin: 0 0 8px;
-}
-.meme-dialog-heading p,
-.meme-summary-hint {
-  color: #6b7280;
-  font-size: 13px;
-  line-height: 1.6;
-  margin: 0;
-}
-.meme-close {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border: 1px solid #e5e7eb;
-  border-radius: 50%;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
 }
 .is-editing .meme-editor {
   display: grid;
@@ -853,37 +799,8 @@ function drop(event: DragEvent) {
   white-space: pre-wrap;
   line-height: 1.7;
 }
-.meme-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid #e5e7eb;
-  flex-wrap: wrap;
-}
 .is-editing .meme-dialog-actions {
   grid-column: 1 / -1;
-}
-.meme-dialog-actions .meme-delete {
-  margin-right: auto;
-}
-.meme-dialog button:focus-visible {
-  outline: 2px solid var(--bubblepilot-accent);
-  outline-offset: 3px;
-}
-.meme-spinner {
-  animation: meme-spin 1s linear infinite;
-}
-@keyframes meme-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .meme-spinner {
-    animation: none;
-  }
 }
 @media (max-width: 700px) {
   .is-editing .meme-editor {
@@ -902,9 +819,6 @@ function drop(event: DragEvent) {
   }
 }
 @media (max-width: 600px) {
-  .meme-dialog {
-    padding: 20px;
-  }
   .meme-drop {
     padding: 20px 12px;
   }

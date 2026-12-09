@@ -2,7 +2,11 @@ import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
 import type { ReplyPreview, RevisionState } from "../archive/index.js";
-import { createKysely, type Database } from "../shared/kysely.js";
+import {
+  beforeKeysetCursor,
+  createKysely,
+  type Database,
+} from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 
 import type { DataExportRepository } from "./export-repository.js";
@@ -150,7 +154,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
 
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(created_at, id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("created_at", "id", options.cursor),
       );
     }
 

@@ -15,7 +15,11 @@ import {
   type ReplyWakeDecision,
   type ReplyWakeStatus,
 } from "../ingestion/index.js";
-import { createKysely, type Database } from "../shared/kysely.js";
+import {
+  beforeKeysetCursor,
+  createKysely,
+  type Database,
+} from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 
 import type {
@@ -546,7 +550,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
 
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(received_at, id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("received_at", "id", options.cursor),
       );
     }
     if (options.source !== undefined) {
@@ -611,7 +615,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
 
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(c.updated_at, c.id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("c.updated_at", "c.id", options.cursor),
       );
     }
 
@@ -834,7 +838,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
 
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(m.sent_at, m.id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("m.sent_at", "m.id", options.cursor),
       );
     }
 
@@ -878,7 +882,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
     }
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(m.sent_at, m.id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("m.sent_at", "m.id", options.cursor),
       );
     }
 

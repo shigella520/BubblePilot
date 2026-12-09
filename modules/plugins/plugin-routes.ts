@@ -1,4 +1,3 @@
-import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { HttpRouteKit } from "../shared/http-route.js";
 import type { PluginService } from "./plugin-service.js";
@@ -54,8 +53,6 @@ export function registerPluginRoutes(
   kit: HttpRouteKit,
   service: PluginService,
 ) {
-  const id = (r: FastifyRequest) => pluginIdParamsSchema.parse(r.params).id;
-
   kit.route({
     method: "get",
     url: "/api/v1/settings/plugins",
@@ -74,9 +71,7 @@ export function registerPluginRoutes(
     audit: { action: "plugin.settings.update", targetType: "plugin-settings" },
     schema: { body: pluginRuntimeSettingsSchema },
     handler: async (r) => ({
-      data: await service.updateRuntimeSettings(
-        pluginRuntimeSettingsSchema.parse(r.body),
-      ),
+      data: await service.updateRuntimeSettings(r.body),
     }),
   });
   kit.route({
@@ -113,7 +108,7 @@ export function registerPluginRoutes(
     access: "admin",
     schema: { params: pluginIdParamsSchema },
     handler: async (r) => ({
-      data: await service.importView(id(r)),
+      data: await service.importView(r.params.id),
     }),
   });
   kit.route({
@@ -122,8 +117,7 @@ export function registerPluginRoutes(
     access: "admin",
     schema: { params: pluginIdParamsSchema, body: pluginInspectBodySchema },
     handler: async (r) => {
-      const { directory } = pluginInspectBodySchema.parse(r.body);
-      const pkg = await service.inspect(id(r), directory);
+      const pkg = await service.inspect(r.params.id, r.body.directory);
       return {
         data: {
           ...pkg,
@@ -140,7 +134,7 @@ export function registerPluginRoutes(
     audit: { action: "plugin.connection.test", targetType: "plugin" },
     schema: { body: pluginConnectionTestBodySchema },
     handler: async (r) => {
-      const b = pluginConnectionTestBodySchema.parse(r.body);
+      const b = r.body;
       if (b.pluginId) {
         const p = await service.get(b.pluginId);
         for (const [name, c] of Object.entries(b.connections)) {
@@ -163,18 +157,15 @@ export function registerPluginRoutes(
     access: "sensitive",
     audit: { action: "plugin.install", targetType: "plugin" },
     schema: { params: pluginIdParamsSchema, body: pluginInstallBodySchema },
-    handler: async (r) => {
-      const b = pluginInstallBodySchema.parse(r.body);
-      return {
-        data: await service.install(
-          id(r),
-          b.directory,
-          b.connections,
-          b.approved,
-          b.expectedVersion,
-        ),
-      };
-    },
+    handler: async (r) => ({
+      data: await service.install(
+        r.params.id,
+        r.body.directory,
+        r.body.connections,
+        r.body.approved,
+        r.body.expectedVersion,
+      ),
+    }),
   });
   kit.route({
     method: "get",
@@ -194,7 +185,7 @@ export function registerPluginRoutes(
     access: "admin",
     schema: { params: pluginIdParamsSchema },
     handler: async (r) => ({
-      data: await service.detail(id(r)),
+      data: await service.detail(r.params.id),
     }),
   });
   kit.route({
@@ -206,15 +197,14 @@ export function registerPluginRoutes(
       querystring: pluginContentQuerySchema,
     },
     handler: async (r) => {
-      const q = pluginContentQuerySchema.parse(r.query);
-      const p = await service.get(id(r));
+      const p = await service.get(r.params.id);
       if (
         !p.package.skills.some(
-          (s) => s.file === q.file || s.references.includes(q.file),
+          (s) => s.file === r.query.file || s.references.includes(r.query.file),
         )
       )
         pluginError("REFERENCE_UNAVAILABLE", 404);
-      return { data: { text: p.package.files[q.file] } };
+      return { data: { text: p.package.files[r.query.file] } };
     },
   });
   kit.route({
@@ -223,15 +213,12 @@ export function registerPluginRoutes(
     access: "sensitive",
     audit: { action: "plugin.update", targetType: "plugin" },
     schema: { params: pluginIdParamsSchema, body: pluginUpdateBodySchema },
-    handler: async (r) => {
-      const b = pluginUpdateBodySchema.parse(r.body);
-      return {
-        data: await service.mutate(id(r), b.expectedVersion, {
-          ...(b.enabled !== undefined ? { enabled: b.enabled } : {}),
-          ...(b.revision ? { revision: b.revision } : {}),
-        }),
-      };
-    },
+    handler: async (r) => ({
+      data: await service.mutate(r.params.id, r.body.expectedVersion, {
+        ...(r.body.enabled !== undefined ? { enabled: r.body.enabled } : {}),
+        ...(r.body.revision ? { revision: r.body.revision } : {}),
+      }),
+    }),
   });
   kit.route({
     method: "put",
@@ -239,21 +226,18 @@ export function registerPluginRoutes(
     access: "sensitive",
     audit: { action: "plugin.configure", targetType: "plugin" },
     schema: { params: pluginIdParamsSchema, body: pluginConfigureBodySchema },
-    handler: async (r) => {
-      const b = pluginConfigureBodySchema.parse(r.body);
-      return {
-        data: await service.configure(
-          id(r),
-          b.expectedVersion,
-          b.connections,
-          b.approved,
-          b.disabledSkills,
-          b.disabledTools,
-          b.autoSyncTools,
-          b.toolOrdering,
-        ),
-      };
-    },
+    handler: async (r) => ({
+      data: await service.configure(
+        r.params.id,
+        r.body.expectedVersion,
+        r.body.connections,
+        r.body.approved,
+        r.body.disabledSkills,
+        r.body.disabledTools,
+        r.body.autoSyncTools,
+        r.body.toolOrdering,
+      ),
+    }),
   });
   kit.route({
     method: "delete",
@@ -262,10 +246,7 @@ export function registerPluginRoutes(
     audit: { action: "plugin.uninstall", targetType: "plugin" },
     schema: { params: pluginIdParamsSchema, body: pluginUninstallBodySchema },
     handler: async (r) => {
-      await service.remove(
-        id(r),
-        pluginUninstallBodySchema.parse(r.body).expectedVersion,
-      );
+      await service.remove(r.params.id, r.body.expectedVersion);
       return { data: { deleted: true } };
     },
   });

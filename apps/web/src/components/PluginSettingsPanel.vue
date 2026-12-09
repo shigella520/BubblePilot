@@ -4,6 +4,7 @@ import LockedHint from "./LockedHint.vue";
 defineProps<{ embedded?: boolean }>();
 import { onMounted, ref } from "vue";
 import { RefreshCw, Save } from "@lucide/vue";
+import { useAsyncFeedback } from "../composables/useAsyncFeedback";
 import { apiRequest, errorMessage, jsonBody } from "../services/api";
 import { useSessionStore } from "../stores/session";
 import DismissibleMessage from "./DismissibleMessage.vue";
@@ -28,14 +29,19 @@ const current = ref<Settings | null>(null);
 const usage = ref<Usage | null>(null);
 const limit = ref(64000);
 const busy = ref(false);
-const message = ref("");
-const failed = ref(false);
+const {
+  message,
+  messageIsError: failed,
+  clear: clearMessage,
+  showError,
+  run,
+} = useAsyncFeedback();
 /** Initial load failed: the form below is empty, so explain it in place. */
 const loadError = ref("");
 async function load() {
   if (busy.value) return;
   busy.value = true;
-  message.value = "";
+  clearMessage();
   loadError.value = "";
   try {
     const value = await apiRequest<Settings & { usage: Usage }>(
@@ -45,35 +51,29 @@ async function load() {
     usage.value = value.usage;
     limit.value = value.catalogueCharacters;
   } catch (e) {
-    if (current.value) {
-      failed.value = true;
-      message.value = errorMessage(e);
-    } else loadError.value = errorMessage(e);
+    if (current.value) showError(errorMessage(e));
+    else loadError.value = errorMessage(e);
   } finally {
     busy.value = false;
   }
 }
 async function save() {
-  if (busy.value || !current.value || !session.sensitiveActive) return;
-  busy.value = true;
-  message.value = "";
-  try {
-    current.value = await apiRequest<Settings>("/api/v1/settings/plugins", {
-      method: "PUT",
-      body: jsonBody({
-        catalogueCharacters: limit.value,
-        expectedVersion: current.value.version,
-      }),
-    });
-    limit.value = current.value.catalogueCharacters;
-    failed.value = false;
-    message.value = "插件工具预算已保存，对后续校验和新执行生效。";
-  } catch (e) {
-    failed.value = true;
-    message.value = errorMessage(e);
-  } finally {
-    busy.value = false;
-  }
+  if (!current.value || !session.sensitiveActive) return;
+  const expectedVersion = current.value.version;
+  await run(
+    busy,
+    async () => {
+      current.value = await apiRequest<Settings>("/api/v1/settings/plugins", {
+        method: "PUT",
+        body: jsonBody({
+          catalogueCharacters: limit.value,
+          expectedVersion,
+        }),
+      });
+      limit.value = current.value.catalogueCharacters;
+    },
+    { successMessage: "插件工具预算已保存，对后续校验和新执行生效。" },
+  );
 }
 onMounted(load);
 </script>

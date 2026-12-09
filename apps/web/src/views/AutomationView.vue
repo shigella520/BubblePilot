@@ -35,6 +35,7 @@ import {
   errorMessage,
   jsonBody,
   parseJsonObject,
+  type ApiSchema,
 } from "../services/api";
 
 interface Workflow {
@@ -52,15 +53,7 @@ interface WorkflowVersion {
   status: string;
   definition: unknown;
 }
-interface Trigger {
-  id: string;
-  name: string;
-  workflowId: string;
-  workflowVersion: number;
-  conditions: unknown;
-  enabled: boolean;
-  conflictingTriggerIds: string[];
-}
+type Trigger = ApiSchema<"TriggerView">;
 interface AiRoute {
   id: string;
   name: string;

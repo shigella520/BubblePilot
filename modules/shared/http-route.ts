@@ -24,24 +24,50 @@ export type RouteAccess =
   | { readonly access: "admin"; readonly audit?: RouteAuditSpec }
   | { readonly access: "sensitive"; readonly audit: RouteAuditSpec };
 
-export interface RouteZodSchema {
-  readonly params?: z.ZodType;
-  readonly querystring?: z.ZodType;
-  readonly body?: z.ZodType;
+export interface RouteZodSchema<
+  TParams extends z.ZodType | undefined = z.ZodType | undefined,
+  TQuery extends z.ZodType | undefined = z.ZodType | undefined,
+  TBody extends z.ZodType | undefined = z.ZodType | undefined,
+> {
+  readonly params?: TParams;
+  readonly querystring?: TQuery;
+  readonly body?: TBody;
   readonly response?: Readonly<Record<number, z.ZodType>>;
 }
 
-export type RouteHandler = (
-  request: FastifyRequest,
+type InferOrUnknown<TSchema> = TSchema extends z.ZodType
+  ? z.output<TSchema>
+  : unknown;
+
+export type TypedRouteRequest<
+  TParams extends z.ZodType | undefined = undefined,
+  TQuery extends z.ZodType | undefined = undefined,
+  TBody extends z.ZodType | undefined = undefined,
+> = Omit<FastifyRequest, "params" | "query" | "body"> & {
+  readonly params: InferOrUnknown<TParams>;
+  readonly query: InferOrUnknown<TQuery>;
+  readonly body: InferOrUnknown<TBody>;
+};
+
+export type RouteHandler<
+  TParams extends z.ZodType | undefined = undefined,
+  TQuery extends z.ZodType | undefined = undefined,
+  TBody extends z.ZodType | undefined = undefined,
+> = (
+  request: TypedRouteRequest<TParams, TQuery, TBody>,
   reply: FastifyReply,
 ) => unknown;
 
-export type RouteDefinition = RouteAccess & {
+export type RouteDefinition<
+  TParams extends z.ZodType | undefined = undefined,
+  TQuery extends z.ZodType | undefined = undefined,
+  TBody extends z.ZodType | undefined = undefined,
+> = RouteAccess & {
   readonly method: HttpMethod;
   readonly url: string;
   readonly bodyLimit?: number;
-  readonly schema?: RouteZodSchema;
-  readonly handler: RouteHandler;
+  readonly schema?: RouteZodSchema<TParams, TQuery, TBody>;
+  readonly handler: RouteHandler<TParams, TQuery, TBody>;
 };
 
 export interface RouteAuthGuards {
@@ -59,7 +85,13 @@ export interface RouteAuthGuards {
 
 export interface HttpRouteKit {
   readonly app: FastifyInstance;
-  route(definition: RouteDefinition): void;
+  route<
+    TParams extends z.ZodType | undefined = undefined,
+    TQuery extends z.ZodType | undefined = undefined,
+    TBody extends z.ZodType | undefined = undefined,
+  >(
+    definition: RouteDefinition<TParams, TQuery, TBody>,
+  ): void;
   setAudit(request: FastifyRequest, spec: RouteAuditSpec): void;
 }
 
@@ -71,7 +103,11 @@ export function createHttpRouteKit(
   return {
     app,
     setAudit,
-    route(definition: RouteDefinition): void {
+    route<
+      TParams extends z.ZodType | undefined = undefined,
+      TQuery extends z.ZodType | undefined = undefined,
+      TBody extends z.ZodType | undefined = undefined,
+    >(definition: RouteDefinition<TParams, TQuery, TBody>): void {
       let preValidation: preValidationAsyncHookHandler | undefined;
       switch (definition.access) {
         case "public":
@@ -112,7 +148,10 @@ export function createHttpRouteKit(
         method: definition.method.toUpperCase(),
         url: definition.url,
         ...routeOptions,
-        handler: definition.handler,
+        handler: definition.handler as (
+          request: FastifyRequest,
+          reply: FastifyReply,
+        ) => unknown,
       });
     },
   };

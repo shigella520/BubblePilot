@@ -229,9 +229,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     schema: { body: aiProviderConfigurationSchema },
     handler: async (request, reply) => {
       const provider = aiMutationValue(
-        await ai.createProvider(
-          aiProviderConfigurationSchema.parse(request.body),
-        ),
+        await ai.createProvider(request.body),
         "AI_PROVIDER_NOT_FOUND",
         "The AI provider does not exist.",
       );
@@ -245,16 +243,13 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     access: "admin",
     audit: { action: "ai.provider.reorder", targetType: "ai-provider" },
     schema: { body: aiProviderReorderSchema },
-    handler: async (request) => {
-      const body = aiProviderReorderSchema.parse(request.body);
-      return {
-        data: aiMutationValue(
-          await ai.reorderProviders(body.providers),
-          "AI_PROVIDER_NOT_FOUND",
-          "An AI provider in the order no longer exists.",
-        ),
-      };
-    },
+    handler: async (request) => ({
+      data: aiMutationValue(
+        await ai.reorderProviders(request.body.providers),
+        "AI_PROVIDER_NOT_FOUND",
+        "An AI provider in the order no longer exists.",
+      ),
+    }),
   });
 
   ctx.kit.route({
@@ -263,8 +258,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const provider = await ai.getProvider(parameters.providerId);
+      const provider = await ai.getProvider(request.params.providerId);
       if (provider === null) {
         throw new ApplicationError(
           "AI_PROVIDER_NOT_FOUND",
@@ -286,13 +280,11 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
       body: aiProviderUpdateSchema,
     },
     handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const body = aiProviderUpdateSchema.parse(request.body);
-      const { expectedVersion, ...configuration } = body;
+      const { expectedVersion, ...configuration } = request.body;
       return {
         data: aiMutationValue(
           await ai.updateProvider(
-            parameters.providerId,
+            request.params.providerId,
             expectedVersion,
             configuration,
           ),
@@ -312,21 +304,17 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
       params: aiProviderParametersSchema,
       body: aiProviderEnabledSchema,
     },
-    handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const body = aiProviderEnabledSchema.parse(request.body);
-      return {
-        data: aiMutationValue(
-          await ai.setProviderEnabled(
-            parameters.providerId,
-            body.expectedVersion,
-            body.enabled,
-          ),
-          "AI_PROVIDER_NOT_FOUND",
-          "The AI provider does not exist.",
+    handler: async (request) => ({
+      data: aiMutationValue(
+        await ai.setProviderEnabled(
+          request.params.providerId,
+          request.body.expectedVersion,
+          request.body.enabled,
         ),
-      };
-    },
+        "AI_PROVIDER_NOT_FOUND",
+        "The AI provider does not exist.",
+      ),
+    }),
   });
 
   ctx.kit.route({
@@ -338,17 +326,16 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
       params: aiProviderParametersSchema,
       querystring: expectedVersionQuerySchema,
     },
-    handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const query = expectedVersionQuerySchema.parse(request.query);
-      return {
-        data: aiMutationValue(
-          await ai.deleteProvider(parameters.providerId, query.expectedVersion),
-          "AI_PROVIDER_NOT_FOUND",
-          "The AI provider does not exist.",
+    handler: async (request) => ({
+      data: aiMutationValue(
+        await ai.deleteProvider(
+          request.params.providerId,
+          request.query.expectedVersion,
         ),
-      };
-    },
+        "AI_PROVIDER_NOT_FOUND",
+        "The AI provider does not exist.",
+      ),
+    }),
   });
 
   ctx.kit.route({
@@ -358,8 +345,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     audit: { action: "ai.provider.test", targetType: "ai-provider" },
     schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const result = await ai.testProvider(parameters.providerId);
+      const result = await ai.testProvider(request.params.providerId);
       if (result === null) {
         throw new ApplicationError(
           "AI_PROVIDER_NOT_FOUND",
@@ -378,8 +364,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     audit: { action: "ai.provider.health.reset", targetType: "ai-provider" },
     schema: { params: aiProviderParametersSchema },
     handler: async (request) => {
-      const parameters = aiProviderParametersSchema.parse(request.params);
-      const provider = await ai.resetProviderHealth(parameters.providerId);
+      const provider = await ai.resetProviderHealth(request.params.providerId);
       if (provider === null) {
         throw new ApplicationError(
           "AI_PROVIDER_NOT_FOUND",
@@ -406,7 +391,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     schema: { body: aiRouteConfigurationSchema },
     handler: async (request, reply) => {
       const route = aiMutationValue(
-        await ai.createRoute(aiRouteConfigurationSchema.parse(request.body)),
+        await ai.createRoute(request.body),
         "AI_ROUTE_NOT_FOUND",
         "The AI provider route does not exist.",
       );
@@ -420,8 +405,7 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { params: aiRouteParametersSchema },
     handler: async (request) => {
-      const parameters = aiRouteParametersSchema.parse(request.params);
-      const route = await ai.getRoute(parameters.routeId);
+      const route = await ai.getRoute(request.params.routeId);
       if (route === null) {
         throw new ApplicationError(
           "AI_ROUTE_NOT_FOUND",
@@ -440,13 +424,11 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     audit: { action: "ai.route.update", targetType: "ai-route" },
     schema: { params: aiRouteParametersSchema, body: aiRouteUpdateSchema },
     handler: async (request) => {
-      const parameters = aiRouteParametersSchema.parse(request.params);
-      const body = aiRouteUpdateSchema.parse(request.body);
-      const { expectedVersion, ...configuration } = body;
+      const { expectedVersion, ...configuration } = request.body;
       return {
         data: aiMutationValue(
           await ai.updateRoute(
-            parameters.routeId,
+            request.params.routeId,
             expectedVersion,
             configuration,
           ),
@@ -463,21 +445,17 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
     access: "admin",
     audit: { action: "ai.route.enabled.update", targetType: "ai-route" },
     schema: { params: aiRouteParametersSchema, body: aiRouteEnabledSchema },
-    handler: async (request) => {
-      const parameters = aiRouteParametersSchema.parse(request.params);
-      const body = aiRouteEnabledSchema.parse(request.body);
-      return {
-        data: aiMutationValue(
-          await ai.setRouteEnabled(
-            parameters.routeId,
-            body.expectedVersion,
-            body.enabled,
-          ),
-          "AI_ROUTE_NOT_FOUND",
-          "The AI provider route does not exist.",
+    handler: async (request) => ({
+      data: aiMutationValue(
+        await ai.setRouteEnabled(
+          request.params.routeId,
+          request.body.expectedVersion,
+          request.body.enabled,
         ),
-      };
-    },
+        "AI_ROUTE_NOT_FOUND",
+        "The AI provider route does not exist.",
+      ),
+    }),
   });
 
   ctx.kit.route({
@@ -489,17 +467,16 @@ export function registerAiRoutes(ctx: AppRouteContext): void {
       params: aiRouteParametersSchema,
       querystring: expectedVersionQuerySchema,
     },
-    handler: async (request) => {
-      const parameters = aiRouteParametersSchema.parse(request.params);
-      const query = expectedVersionQuerySchema.parse(request.query);
-      return {
-        data: aiMutationValue(
-          await ai.deleteRoute(parameters.routeId, query.expectedVersion),
-          "AI_ROUTE_NOT_FOUND",
-          "The AI provider route does not exist.",
+    handler: async (request) => ({
+      data: aiMutationValue(
+        await ai.deleteRoute(
+          request.params.routeId,
+          request.query.expectedVersion,
         ),
-      };
-    },
+        "AI_ROUTE_NOT_FOUND",
+        "The AI provider route does not exist.",
+      ),
+    }),
   });
 
   ctx.kit.route({

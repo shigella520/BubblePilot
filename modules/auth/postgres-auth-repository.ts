@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable } from "kysely";
 import type { Pool } from "pg";
 
-import { createKysely, type Database } from "../shared/kysely.js";
+import {
+  beforeKeysetCursor,
+  createKysely,
+  type Database,
+} from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 
 import type { AuthRepository } from "./auth-repository.js";
@@ -197,7 +201,7 @@ export class PostgresAuthRepository implements AuthRepository {
 
     if (options.cursor !== null) {
       query = query.where(
-        sql<boolean>`(occurred_at, id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+        beforeKeysetCursor("occurred_at", "id", options.cursor),
       );
     }
 

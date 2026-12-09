@@ -100,7 +100,6 @@ export function registerAuthRoutes(ctx: AppRouteContext): void {
     access: "session",
     schema: { body: passwordBodySchema },
     handler: async (request) => {
-      const body = passwordBodySchema.parse(request.body);
       const principal = ctx.principals.get(request);
       if (principal?.kind !== "session") {
         throw new ApplicationError(
@@ -111,7 +110,7 @@ export function registerAuthRoutes(ctx: AppRouteContext): void {
       }
       const result = await auth.verifySensitiveOperation(
         principal.sessionId,
-        body.password,
+        request.body.password,
       );
       if (result.status === "invalid-credentials") {
         await ctx.audit(
@@ -147,12 +146,11 @@ export function registerAuthRoutes(ctx: AppRouteContext): void {
     audit: { action: "audit.events.view", targetType: "audit" },
     schema: { querystring: pageQuerySchema },
     handler: async (request) => {
-      const query = pageQuerySchema.parse(request.query);
       const events = await auth.listAuditEvents({
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(events, query.limit, (event) => ({
+      return cursorPage(events, request.query.limit, (event) => ({
         timestamp: event.occurredAt,
         id: event.id,
       }));

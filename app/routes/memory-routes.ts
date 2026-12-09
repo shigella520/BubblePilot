@@ -12,6 +12,28 @@ import {
   type AppRouteContext,
 } from "./context.js";
 
+const memoryChatUpdateBodySchema = z.object({
+  enabled: z.boolean(),
+  expectedVersion: z.number().int().min(0),
+});
+const memoryJobCreateBodySchema = z
+  .object({
+    generationId: z.string().uuid(),
+    from: z.string().datetime({ offset: true }).optional(),
+    to: z.string().datetime({ offset: true }).optional(),
+    requestKey: z.string().uuid(),
+  })
+  .refine((v) => !v.from || !v.to || Date.parse(v.from) <= Date.parse(v.to));
+const memoryJobParamsSchema = z.object({ jobId: z.string().uuid() });
+const memoryJobActionBodySchema = z.object({
+  action: z.enum(["pause", "resume", "cancel", "activate"]),
+  expectedVersion: z.number().int().min(1),
+});
+const memorySourceParamsSchema = z.object({
+  id: z.string().uuid(),
+  ref: z.string().regex(/^M[1-9][0-9]*$/u),
+});
+
 export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
   ctx.kit.route({
     method: "get",
@@ -35,6 +57,7 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
       action: "network.settings.update",
       targetType: "network-settings",
     },
+    schema: { body: networkSettingsUpdateSchema },
     handler: async (request) => {
       if (!ctx.options.networkSettings)
         throw new ApplicationError(
@@ -42,9 +65,7 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
           "Network settings unavailable.",
           503,
         );
-      const value = await ctx.options.networkSettings.update(
-        networkSettingsUpdateSchema.parse(request.body),
-      );
+      const value = await ctx.options.networkSettings.update(request.body);
       if (!value)
         throw new ApplicationError(
           "NETWORK_SETTINGS_CONFLICT",
@@ -128,28 +149,23 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/chats/:chatId/memory",
     access: "admin",
-    handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      return { data: await memory().repository.chatView(chatId) };
-    },
+    schema: { params: chatParametersSchema },
+    handler: async (request) => ({
+      data: await memory().repository.chatView(request.params.chatId),
+    }),
   });
   ctx.kit.route({
     method: "put",
     url: "/api/v1/chats/:chatId/memory",
     access: "sensitive",
     audit: { action: "memory.chat.update", targetType: "chat" },
+    schema: { params: chatParametersSchema, body: memoryChatUpdateBodySchema },
     handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      const body = z
-        .object({
-          enabled: z.boolean(),
-          expectedVersion: z.number().int().min(0),
-        })
-        .parse(request.body);
+      const { chatId } = request.params;
       const backfillJobIds = await memory().repository.authorize(
         chatId,
-        body.enabled,
-        body.expectedVersion,
+        request.body.enabled,
+        request.body.expectedVersion,
       );
       memory().invalidateHealth();
       return {
@@ -171,10 +187,10 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/memory/repair",
     access: "sensitive",
     audit: { action: "memory.repair", targetType: "chat" },
-    handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      return { data: await repairChatMemory(chatId) };
-    },
+    schema: { params: chatParametersSchema },
+    handler: async (request) => ({
+      data: await repairChatMemory(request.params.chatId),
+    }),
   });
   ctx.kit.route({
     method: "post",
@@ -210,9 +226,9 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/memory/search",
     access: "sensitive",
     audit: { action: "memory.search", targetType: "chat" },
+    schema: { params: chatParametersSchema, body: memorySearchSchema },
     handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      const body = memorySearchSchema.parse(request.body);
+      const { chatId } = request.params;
       const view = await memory().repository.chatView(chatId);
       const scope = await memory().repository.scope(
         chatId,
@@ -226,21 +242,20 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
           409,
         );
       const session = await memory().session(scope);
-      return { data: await session.search(body) };
+      return { data: await session.search(request.body) };
     },
   });
   ctx.kit.route({
     method: "get",
     url: "/api/v1/chats/:chatId/memory/jobs",
     access: "admin",
+    schema: { params: chatParametersSchema, querystring: pageQuerySchema },
     handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      const query = pageQuerySchema.parse(request.query);
-      const rows = await memory().repository.jobs(chatId, {
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+      const rows = await memory().repository.jobs(request.params.chatId, {
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(rows, query.limit, (row) => ({
+      return cursorPage(rows, request.query.limit, (row) => ({
         timestamp: row.created_at.toISOString(),
         id: row.id,
       }));
@@ -251,41 +266,28 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/memory/jobs",
     access: "sensitive",
     audit: { action: "memory.job.create", targetType: "chat" },
-    handler: async (request) => {
-      const { chatId } = chatParametersSchema.parse(request.params);
-      const body = z
-        .object({
-          generationId: z.string().uuid(),
-          from: z.string().datetime({ offset: true }).optional(),
-          to: z.string().datetime({ offset: true }).optional(),
-          requestKey: z.string().uuid(),
-        })
-        .refine(
-          (v) => !v.from || !v.to || Date.parse(v.from) <= Date.parse(v.to),
-        )
-        .parse(request.body);
-      return {
-        data: await memory().repository.createJob(
-          chatId,
-          body.generationId,
-          body.from,
-          body.to,
-          body.requestKey,
-        ),
-      };
-    },
+    schema: { params: chatParametersSchema, body: memoryJobCreateBodySchema },
+    handler: async (request) => ({
+      data: await memory().repository.createJob(
+        request.params.chatId,
+        request.body.generationId,
+        request.body.from,
+        request.body.to,
+        request.body.requestKey,
+      ),
+    }),
   });
   ctx.kit.route({
     method: "get",
     url: "/api/v1/memory/jobs",
     access: "admin",
+    schema: { querystring: pageQuerySchema },
     handler: async (request) => {
-      const query = pageQuerySchema.parse(request.query);
       const rows = await memory().repository.jobs(undefined, {
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(rows, query.limit, (row) => ({
+      return cursorPage(rows, request.query.limit, (row) => ({
         timestamp: row.created_at.toISOString(),
         id: row.id,
       }));
@@ -295,12 +297,13 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/memory/jobs/:jobId",
     access: "admin",
+    schema: { params: memoryJobParamsSchema },
     handler: async (request) => {
-      const { jobId } = z
-        .object({ jobId: z.string().uuid() })
-        .parse(request.params);
       const job = (
-        await memory().repository.jobs(undefined, { limit: 1, id: jobId })
+        await memory().repository.jobs(undefined, {
+          limit: 1,
+          id: request.params.jobId,
+        })
       )[0];
       if (!job)
         throw new ApplicationError(
@@ -316,20 +319,12 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/memory/jobs/:jobId/actions",
     access: "sensitive",
     audit: { action: "memory.job.action", targetType: "memory-job" },
+    schema: { params: memoryJobParamsSchema, body: memoryJobActionBodySchema },
     handler: async (request) => {
-      const { jobId } = z
-        .object({ jobId: z.string().uuid() })
-        .parse(request.params);
-      const body = z
-        .object({
-          action: z.enum(["pause", "resume", "cancel", "activate"]),
-          expectedVersion: z.number().int().min(1),
-        })
-        .parse(request.body);
       await memory().repository.action(
-        jobId,
-        body.action,
-        body.expectedVersion,
+        request.params.jobId,
+        request.body.action,
+        request.body.expectedVersion,
       );
       return { data: { updated: true } };
     },
@@ -339,13 +334,9 @@ export function registerMemoryAndSystemRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/memory/retrievals/:id/sources/:ref",
     access: "sensitive",
     audit: { action: "memory.source.view", targetType: "memory-source" },
+    schema: { params: memorySourceParamsSchema },
     handler: async (request) => {
-      const { id, ref } = z
-        .object({
-          id: z.string().uuid(),
-          ref: z.string().regex(/^M[1-9][0-9]*$/u),
-        })
-        .parse(request.params);
+      const { id, ref } = request.params;
       const repo = memory().repository;
       const rows = await repo.pool.query<{
         chat_id: string;

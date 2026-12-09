@@ -1,5 +1,4 @@
 import multipart from "@fastify/multipart";
-import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ApplicationError } from "../shared/errors.js";
 import type { HttpRouteKit } from "../shared/http-route.js";
@@ -36,9 +35,6 @@ const memeDeliveriesQuerySchema = z.object({
   executionId: z.string().uuid().optional(),
 });
 
-const uuidParam = (request: FastifyRequest) =>
-  uuidParamsSchema.parse(request.params).id;
-
 export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
   kit.app.register(multipart, {
     limits: { fileSize: memeLimits.fileBytes, files: 1, fields: 4, parts: 5 },
@@ -49,8 +45,8 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
       "素材已更新或不存在，请刷新后重试。",
       409,
     );
-  const asset = async (request: FastifyRequest) => {
-    const item = await service.repository.get(uuidParam(request));
+  const asset = async (id: string) => {
+    const item = await service.repository.get(id);
     if (!item)
       throw new ApplicationError("MEME_NOT_FOUND", "素材不存在。", 404);
     return item;
@@ -76,9 +72,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     audit: { action: "meme.collection.create", targetType: "meme-collection" },
     schema: { body: collectionSchema },
     handler: async (request) => ({
-      data: await service.repository.createCollection(
-        collectionSchema.parse(request.body),
-      ),
+      data: await service.repository.createCollection(request.body),
     }),
   });
   kit.route({
@@ -89,8 +83,8 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     schema: { params: uuidParamsSchema, body: collectionEditBodySchema },
     handler: async (request) => {
       const updated = await service.repository.editCollection(
-        uuidParam(request),
-        collectionEditBodySchema.parse(request.body),
+        request.params.id,
+        request.body,
       );
       if (!updated) throw conflict();
       return { data: updated };
@@ -103,11 +97,10 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     audit: { action: "meme.collection.delete", targetType: "meme-collection" },
     schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const { expectedVersion } = expectedVersionBodySchema.parse(request.body);
       if (
         !(await service.repository.removeCollection(
-          uuidParam(request),
-          expectedVersion,
+          request.params.id,
+          request.body.expectedVersion,
         ))
       )
         throw conflict();
@@ -121,9 +114,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     schema: { body: memeFilterSchema },
     handler: async (request) => ({
       data: {
-        items: await service.repository.selection(
-          memeFilterSchema.parse(request.body),
-        ),
+        items: await service.repository.selection(request.body),
       },
     }),
   });
@@ -135,9 +126,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     schema: { body: memeBatchSchema },
     handler: async (request) => ({
       data: {
-        items: await service.repository.batch(
-          memeBatchSchema.parse(request.body),
-        ),
+        items: await service.repository.batch(request.body),
       },
     }),
   });
@@ -147,7 +136,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     access: "admin",
     schema: { querystring: memeListQuerySchema },
     handler: async (request) => {
-      const input = memeListQuerySchema.parse(request.query);
+      const input = request.query;
       const page = await service.repository.list({
         ...input,
         ...(input.enabled === undefined
@@ -192,7 +181,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     access: "admin",
     schema: { params: uuidParamsSchema },
     handler: async (request) => ({
-      data: view(await asset(request)),
+      data: view(await asset(request.params.id)),
     }),
   });
   kit.route({
@@ -203,8 +192,8 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     schema: { params: uuidParamsSchema, body: memeEditSchema },
     handler: async (request) => {
       const updated = await service.repository.edit(
-        uuidParam(request),
-        memeEditSchema.parse(request.body),
+        request.params.id,
+        request.body,
       );
       if (!updated) throw conflict();
       return { data: view(updated) };
@@ -217,11 +206,10 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     audit: { action: "meme.delete", targetType: "meme" },
     schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const input = expectedVersionBodySchema.parse(request.body);
       if (
         !(await service.repository.remove(
-          uuidParam(request),
-          input.expectedVersion,
+          request.params.id,
+          request.body.expectedVersion,
         ))
       )
         throw conflict();
@@ -234,7 +222,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     access: "admin",
     schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
-      const item = await asset(request);
+      const item = await asset(request.params.id);
       return reply
         .header("Cache-Control", "private, no-store")
         .type("image/png")
@@ -247,7 +235,7 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     access: "admin",
     schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
-      const item = await asset(request);
+      const item = await asset(request.params.id);
       return reply
         .header("Cache-Control", "private, no-store")
         .header("X-Content-Type-Options", "nosniff")
@@ -262,16 +250,15 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     audit: { action: "meme.summary.generate", targetType: "meme" },
     schema: { params: uuidParamsSchema, body: memeSummaryGenerateBodySchema },
     handler: async (request) => {
-      const input = memeSummaryGenerateBodySchema.parse(request.body);
       if (
         !(await service.repository.enqueue(
-          uuidParam(request),
-          input.expectedVersion,
-          input.candidate,
+          request.params.id,
+          request.body.expectedVersion,
+          request.body.candidate,
         ))
       )
         throw conflict();
-      return { data: view(await asset(request)) };
+      return { data: view(await asset(request.params.id)) };
     },
   });
   kit.route({
@@ -281,10 +268,9 @@ export function registerMemeRoutes(kit: HttpRouteKit, service: MemeService) {
     audit: { action: "meme.summary.adopt", targetType: "meme" },
     schema: { params: uuidParamsSchema, body: expectedVersionBodySchema },
     handler: async (request) => {
-      const input = expectedVersionBodySchema.parse(request.body);
       const updated = await service.repository.adopt(
-        uuidParam(request),
-        input.expectedVersion,
+        request.params.id,
+        request.body.expectedVersion,
       );
       if (!updated) throw conflict();
       return { data: view(updated) };
@@ -301,10 +287,9 @@ export function registerMemeDeliveryRoutes(
     url: "/api/v1/meme-deliveries",
     access: "admin",
     schema: { querystring: memeDeliveriesQuerySchema },
-    handler: async (request) => {
-      const input = memeDeliveriesQuerySchema.parse(request.query);
-      return { data: await deliveries.list(input.executionId) };
-    },
+    handler: async (request) => ({
+      data: await deliveries.list(request.query.executionId),
+    }),
   });
   kit.route({
     method: "get",
@@ -312,7 +297,7 @@ export function registerMemeDeliveryRoutes(
     access: "admin",
     schema: { params: uuidParamsSchema },
     handler: async (request, reply) => {
-      const bytes = await deliveries.thumbnail(uuidParam(request));
+      const bytes = await deliveries.thumbnail(request.params.id);
       if (!bytes)
         throw new ApplicationError(
           "MEME_PREVIEW_UNAVAILABLE",
@@ -332,7 +317,7 @@ export function registerMemeDeliveryRoutes(
     audit: { action: "meme.delivery.retry", targetType: "outbound-delivery" },
     schema: { params: uuidParamsSchema },
     handler: async (request) => {
-      const result = await deliveries.retry(uuidParam(request), request.id);
+      const result = await deliveries.retry(request.params.id, request.id);
       if (!result)
         throw new ApplicationError(
           "MEME_DELIVERY_CONFLICT",
@@ -349,7 +334,7 @@ export function registerMemeDeliveryRoutes(
     audit: { action: "meme.delivery.close", targetType: "outbound-delivery" },
     schema: { params: uuidParamsSchema },
     handler: async (request) => {
-      if (!(await deliveries.close(uuidParam(request))))
+      if (!(await deliveries.close(request.params.id)))
         throw new ApplicationError(
           "MEME_DELIVERY_CONFLICT",
           "图片无需关闭，请刷新状态。",

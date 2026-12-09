@@ -26,7 +26,6 @@ export const attachmentHandlingSchema = z
 export type AttachmentLimits = z.infer<typeof attachmentLimitsSchema>;
 export type AttachmentHandling = z.infer<typeof attachmentHandlingSchema>;
 export const attachmentProtocol = "io.bubblepilot/attachments";
-export const attachmentProtocolVersion = 1;
 export const attachmentPageSize = 20;
 export const attachmentReferenceLimit = 100;
 export interface AttachmentListing {

@@ -96,14 +96,16 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/inbound-events",
     access: "admin",
+    schema: { querystring: inboundEventQuerySchema },
     handler: async (request) => {
-      const query = inboundEventQuerySchema.parse(request.query);
       const events = await repository.listInboundEvents({
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
-        ...(query.source === undefined ? {} : { source: query.source }),
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
+        ...(request.query.source === undefined
+          ? {}
+          : { source: request.query.source }),
       });
-      return cursorPage(events, query.limit, (event) => ({
+      return cursorPage(events, request.query.limit, (event) => ({
         timestamp: event.receivedAt,
         id: event.id,
       }));
@@ -114,13 +116,13 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/chats",
     access: "admin",
+    schema: { querystring: pageQuerySchema },
     handler: async (request) => {
-      const query = pageQuerySchema.parse(request.query);
       const chats = await repository.listChats({
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(chats, query.limit, (chat) => ({
+      return cursorPage(chats, request.query.limit, (chat) => ({
         timestamp: chat.updatedAt,
         id: chat.id,
       }));
@@ -131,19 +133,19 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/chat-monitoring",
     access: "admin",
+    schema: { querystring: pageQuerySchema },
     handler: async (request) => {
-      const query = pageQuerySchema.parse(request.query);
       const chats = await repository.listChatMonitoring({
-        limit: query.limit + 1,
-        cursor: decodeChatMonitoringCursor(query.cursor),
+        limit: request.query.limit + 1,
+        cursor: decodeChatMonitoringCursor(request.query.cursor),
       });
-      const data = chats.slice(0, query.limit);
+      const data = chats.slice(0, request.query.limit);
       const last = data.at(-1);
       return {
         data,
         page: {
           nextCursor:
-            chats.length > query.limit && last !== undefined
+            chats.length > request.query.limit && last !== undefined
               ? encodeChatMonitoringCursor({
                   enabled: last.enabled,
                   timestamp: last.updatedAt,
@@ -160,13 +162,12 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chat-monitoring/:chatId",
     access: "sensitive",
     audit: { action: "chat.monitoring.update", targetType: "chat" },
+    schema: { params: chatParametersSchema, body: chatMonitoringBodySchema },
     handler: async (request) => {
-      const parameters = chatParametersSchema.parse(request.params);
-      const body = chatMonitoringBodySchema.parse(request.body);
       const result = await repository.setChatMonitoring({
-        chatId: parameters.chatId,
-        enabled: body.enabled,
-        expectedVersion: body.expectedVersion,
+        chatId: request.params.chatId,
+        enabled: request.body.enabled,
+        expectedVersion: request.body.expectedVersion,
       });
       if (result.status === "not-found") {
         throw new ApplicationError(
@@ -191,12 +192,14 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId",
     access: "sensitive",
     audit: { action: "chat.delete", targetType: "chat" },
+    schema: {
+      params: chatParametersSchema,
+      querystring: expectedVersionQuerySchema,
+    },
     handler: async (request) => {
-      const parameters = chatParametersSchema.parse(request.params);
-      const query = expectedVersionQuerySchema.parse(request.query);
       const result = await repository.deleteChat({
-        chatId: parameters.chatId,
-        expectedVersion: query.expectedVersion,
+        chatId: request.params.chatId,
+        expectedVersion: request.query.expectedVersion,
       });
       if (result.status === "not-found") {
         throw new ApplicationError(
@@ -228,10 +231,10 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/participants",
     access: "admin",
     audit: { action: "chat.participants.view", targetType: "chat" },
+    schema: { params: chatParametersSchema },
     handler: async (request) => {
-      const parameters = chatParametersSchema.parse(request.params);
       const participants = await repository.getChatParticipants(
-        parameters.chatId,
+        request.params.chatId,
       );
       if (participants === null) {
         throw new ApplicationError(
@@ -249,13 +252,15 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/participants",
     access: "admin",
     audit: { action: "chat.participants.update", targetType: "chat" },
+    schema: {
+      params: chatParametersSchema,
+      body: chatParticipantIdentitiesBodySchema,
+    },
     handler: async (request) => {
-      const parameters = chatParametersSchema.parse(request.params);
-      const body = chatParticipantIdentitiesBodySchema.parse(request.body);
       const result = await repository.saveChatParticipantIdentities({
-        chatId: parameters.chatId,
-        expectedVersion: body.expectedVersion,
-        identities: body.identities,
+        chatId: request.params.chatId,
+        expectedVersion: request.body.expectedVersion,
+        identities: request.body.identities,
       });
       if (result.status === "not-found") {
         throw new ApplicationError(
@@ -287,8 +292,9 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/messages/search",
     access: "sensitive",
     audit: { action: "message.content.search", targetType: "message" },
+    schema: { querystring: messageSearchQuerySchema },
     handler: async (request) => {
-      const query = messageSearchQuerySchema.parse(request.query);
+      const query = request.query;
       const fetchedMessages = await repository.searchMessages({
         chatId: query.chatId ?? null,
         keyword: query.q ?? null,
@@ -358,9 +364,9 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/messages/:messageId",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "message" },
+    schema: { params: messageParametersSchema },
     handler: async (request) => {
-      const { messageId } = messageParametersSchema.parse(request.params);
-      const message = await repository.findMessage(messageId);
+      const message = await repository.findMessage(request.params.messageId);
       if (!message)
         throw new ApplicationError(
           "MESSAGE_NOT_FOUND",
@@ -376,9 +382,10 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/messages/:messageId/media",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "message" },
+    schema: { params: messageParametersSchema },
     handler: async (request) => {
-      const parameters = messageParametersSchema.parse(request.params);
-      const archived = await repository.findMessage(parameters.messageId);
+      const { messageId } = request.params;
+      const archived = await repository.findMessage(messageId);
       if (archived === null) {
         throw new ApplicationError(
           "MESSAGE_NOT_FOUND",
@@ -388,10 +395,8 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
       }
       const sources = messageImageMediaSources(archived);
       const summariesByMessage =
-        await options.imageSummary?.repository.listForMessageIds([
-          parameters.messageId,
-        ]);
-      const summaries = summariesByMessage?.get(parameters.messageId) ?? [];
+        await options.imageSummary?.repository.listForMessageIds([messageId]);
+      const summaries = summariesByMessage?.get(messageId) ?? [];
       const mediaItems = messageImageMediaViews(sources, summaries);
       const routeTraces =
         (await options.ai?.repository.listRouteTraces({
@@ -401,14 +406,14 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
         })) ?? [];
       return {
         data: {
-          messageId: parameters.messageId,
+          messageId,
           contentRedactedAt: archived.contentRedactedAt,
           items: mediaItems.map((item) => ({
             ...item,
             routeTraces: routeTraces.filter(
               (trace) => trace.backgroundOperationId === item.operationId,
             ),
-            previewUrl: `/api/v1/messages/${encodeURIComponent(parameters.messageId)}/image?${new URLSearchParams({ attachmentRef: item.attachmentRef }).toString()}`,
+            previewUrl: `/api/v1/messages/${encodeURIComponent(messageId)}/image?${new URLSearchParams({ attachmentRef: item.attachmentRef }).toString()}`,
           })),
         },
       };
@@ -420,10 +425,12 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/messages/:messageId/image",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "message" },
+    schema: {
+      params: messageParametersSchema,
+      querystring: messageImageQuerySchema,
+    },
     handler: async (request, reply) => {
-      const parameters = messageParametersSchema.parse(request.params);
-      const query = messageImageQuerySchema.parse(request.query);
-      const archived = await repository.findMessage(parameters.messageId);
+      const archived = await repository.findMessage(request.params.messageId);
       if (archived === null || archived.contentRedactedAt !== null) {
         throw new ApplicationError(
           "MESSAGE_IMAGE_NOT_FOUND",
@@ -432,7 +439,7 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
         );
       }
       const source = messageImageMediaSources(archived).find(
-        (item) => item.source.attachmentRef === query.attachmentRef,
+        (item) => item.source.attachmentRef === request.query.attachmentRef,
       );
       if (source === undefined || options.imageSummary === undefined) {
         throw new ApplicationError(
@@ -474,14 +481,13 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/chats/:chatId/messages",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "chat" },
+    schema: { params: chatParametersSchema, querystring: pageQuerySchema },
     handler: async (request) => {
-      const parameters = chatParametersSchema.parse(request.params);
-      const query = pageQuerySchema.parse(request.query);
-      const messages = await repository.listMessages(parameters.chatId, {
-        limit: query.limit + 1,
-        cursor: decodeCursor(query.cursor),
+      const messages = await repository.listMessages(request.params.chatId, {
+        limit: request.query.limit + 1,
+        cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(messages, query.limit, (message) => ({
+      return cursorPage(messages, request.query.limit, (message) => ({
         timestamp: message.sentAt,
         id: message.id,
       }));

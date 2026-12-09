@@ -1,4 +1,4 @@
-import { Kysely, PostgresDialect } from "kysely";
+import { Kysely, PostgresDialect, sql, type RawBuilder } from "kysely";
 import type { Pool } from "pg";
 
 import type { Database } from "./database-schema.generated.js";
@@ -13,4 +13,15 @@ export function createKysely(pool: Pool): Kysely<Database> {
   return new Kysely<Database>({
     dialect: new PostgresDialect({ pool }),
   });
+}
+
+/**
+ * Parameterized PostgreSQL tuple keyset predicate `(tsColumn, idColumn) < (timestamp, id)`.
+ */
+export function beforeKeysetCursor(
+  tsColumn: string,
+  idColumn: string,
+  cursor: { readonly timestamp: Date; readonly id: string },
+): RawBuilder<boolean> {
+  return sql<boolean>`(${sql.ref(tsColumn)}, ${sql.ref(idColumn)}) < (${cursor.timestamp.toISOString()}::timestamptz, ${cursor.id}::uuid)`;
 }

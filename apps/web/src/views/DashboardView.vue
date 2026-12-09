@@ -17,7 +17,12 @@ import {
 import { onMounted, reactive, ref } from "vue";
 
 import DismissibleMessage from "../components/DismissibleMessage.vue";
-import { apiAllPages, apiRequest, errorMessage } from "../services/api";
+import {
+  apiAllPages,
+  apiRequest,
+  errorMessage,
+  type ApiSchema,
+} from "../services/api";
 
 const counts = reactive<{
   chats: number;
@@ -34,29 +39,16 @@ const counts = reactive<{
 const recent = ref<
   Array<{ id: string; workflowName: string; status: string; createdAt: string }>
 >([]);
-type AutomationOutcome =
-  | "unsupported-event"
-  | "chat-not-monitored"
-  | "evaluation-pending"
-  | "evaluation-expired"
-  | "reconciled-late"
-  | "not-evaluated"
-  | "no-active-triggers"
-  | "no-trigger-match"
-  | "matched";
-interface InboundEvent {
-  id: string;
-  eventId: string;
-  correlationId: string;
-  eventType: string;
-  ingestionStatus: "accepted" | "ignored" | "completed" | "failed";
-  automationOutcome: AutomationOutcome;
+type AutomationOutcome = ApiSchema<"InboundEventSummary">["automationOutcome"];
+type InboundEvent = Omit<
+  ApiSchema<"InboundEventSummary">,
+  "provider" | "source" | "replyWake"
+> & {
   source?: "webhook" | "reconcile";
   executions?: Array<{ id: string; workflowName: string; status: string }>;
   archiveUpdate?: { status: string; reason: string | null; attempts: number };
   replyWake?: { status: string; decision: string | null } | null;
-  receivedAt: string;
-}
+};
 const inboundEvents = ref<InboundEvent[]>([]);
 const operations = ref<{
   status: "healthy" | "attention" | "critical";

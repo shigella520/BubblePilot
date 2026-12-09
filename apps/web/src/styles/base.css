@@ -3221,3 +3221,135 @@ legend {
 .dev-resources-menu .button {
   justify-content: flex-start;
 }
+
+/* Shared dialog chrome & spinner for meme library views and dialogs. */
+.meme-dialog {
+  background: var(--bubblepilot-surface, #fff);
+  color: var(--bubblepilot-text, #222);
+  border-radius: 18px;
+  padding: 24px;
+  width: 600px;
+  max-width: 100%;
+  max-height: 90vh;
+  overflow: auto;
+}
+.meme-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+.meme-dialog input:not([type="checkbox"]),
+.meme-dialog textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.meme-dialog textarea {
+  line-height: 1.65;
+  resize: vertical;
+}
+.meme-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.meme-dialog-heading h2 {
+  margin: 0 0 8px;
+}
+.meme-dialog-heading p,
+.meme-summary-hint {
+  color: #6b7280;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+}
+.meme-close {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #e5e7eb;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.meme-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid #e5e7eb;
+  flex-wrap: wrap;
+}
+.meme-dialog-actions .meme-delete {
+  margin-right: auto;
+}
+.meme-dialog button:focus-visible {
+  outline: 2px solid var(--bubblepilot-accent);
+  outline-offset: 3px;
+}
+.meme-spinner {
+  animation: meme-spin 1s linear infinite;
+}
+@keyframes meme-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meme-spinner {
+    animation: none;
+  }
+}
+@media (max-width: 600px) {
+  .meme-dialog {
+    padding: 20px;
+  }
+}
+
+/* Shared singleton settings summary cards & retention warning. */
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.settings-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+.settings-summary div {
+  min-width: 0;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--bubblepilot-surface, rgba(255, 255, 255, 0.65));
+}
+.settings-summary dt {
+  color: var(--bubblepilot-muted);
+  font-size: 13px;
+}
+.settings-summary dd {
+  margin: 8px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.retention-warning {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #fff5e6;
+  color: #724211;
+}
+@media (max-width: 680px) {
+  .settings-actions {
+    width: 100%;
+  }
+  .settings-actions .button {
+    flex: 1 1 auto;
+  }
+}

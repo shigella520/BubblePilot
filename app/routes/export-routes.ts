@@ -79,15 +79,14 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { querystring: pageQuerySchema },
     handler: async (request) => {
-      const query = pageQuerySchema.parse(request.query);
       const jobs = await dataExport.list(
         requireExportOwner(ctx.principals, request),
         {
-          limit: query.limit + 1,
-          cursor: decodeCursor(query.cursor),
+          limit: request.query.limit + 1,
+          cursor: decodeCursor(request.query.cursor),
         },
       );
-      return cursorPage(jobs, query.limit, (job) => ({
+      return cursorPage(jobs, request.query.limit, (job) => ({
         timestamp: job.createdAt,
         id: job.id,
       }));
@@ -101,10 +100,9 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     audit: { action: "data.export.preview", targetType: "data-export" },
     schema: { body: dataExportScopeSchema },
     handler: async (request, reply) => {
-      const scope = dataExportScopeSchema.parse(request.body);
       const result = await dataExport.preview(
         requireExportOwner(ctx.principals, request),
-        scope,
+        request.body,
       );
       if (result.status === "scope-unavailable") {
         throw new ApplicationError(
@@ -134,14 +132,12 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
       body: dataExportConfirmSchema,
     },
     handler: async (request) => {
-      const parameters = dataExportParametersSchema.parse(request.params);
-      const body = dataExportConfirmSchema.parse(request.body);
       const result = dataExportMutationValue(
         await dataExport.confirm(
-          parameters.exportId,
+          request.params.exportId,
           requireExportOwner(ctx.principals, request),
-          body.expectedRecordCount,
-          new Date(body.expectedSnapshotAt),
+          request.body.expectedRecordCount,
+          new Date(request.body.expectedSnapshotAt),
         ),
       );
       return { data: result.value };
@@ -155,10 +151,9 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     audit: { action: "data.export.download", targetType: "data-export" },
     schema: { params: dataExportParametersSchema },
     handler: async (request, reply) => {
-      const parameters = dataExportParametersSchema.parse(request.params);
       const result = dataExportReadValue(
         await dataExport.read(
-          parameters.exportId,
+          request.params.exportId,
           requireExportOwner(ctx.principals, request),
         ),
       );
@@ -167,7 +162,7 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
         .header("x-content-type-options", "nosniff")
         .header(
           "content-disposition",
-          `attachment; filename="bubblepilot-export-${parameters.exportId}.jsonl"`,
+          `attachment; filename="bubblepilot-export-${request.params.exportId}.jsonl"`,
         )
         .type("application/x-ndjson; charset=utf-8")
         .send(dataExport.render(result));
@@ -181,10 +176,9 @@ export function registerExportRoutes(ctx: AppRouteContext): void {
     audit: { action: "data.export.cancel", targetType: "data-export" },
     schema: { params: dataExportParametersSchema },
     handler: async (request) => {
-      const parameters = dataExportParametersSchema.parse(request.params);
       const result = dataExportMutationValue(
         await dataExport.revoke(
-          parameters.exportId,
+          request.params.exportId,
           requireExportOwner(ctx.principals, request),
         ),
       );

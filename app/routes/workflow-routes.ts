@@ -344,12 +344,14 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/:workflowId/versions/:version/export",
     access: "admin",
     audit: { action: "workflow.export", targetType: "workflow" },
+    schema: {
+      params: workflowVersionParametersSchema,
+      querystring: workflowManifestExportQuerySchema,
+    },
     handler: async (request, reply) => {
-      const parameters = workflowVersionParametersSchema.parse(request.params);
-      const query = workflowManifestExportQuerySchema.parse(request.query);
       const version = await workflowRepository.getWorkflowVersion(
-        parameters.workflowId,
-        parameters.version,
+        request.params.workflowId,
+        request.params.version,
       );
       if (version === null) {
         throw new ApplicationError(
@@ -367,7 +369,7 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
                 undefined,
             }
           : {}),
-        mode: query.mode,
+        mode: request.query.mode,
         catalog: await workflowBindingCatalog(),
         schemaUrl: "/api/v1/workflows/schema",
       });
@@ -388,13 +390,13 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     method: "post",
     url: "/api/v1/workflows/import/preview",
     access: "admin",
+    schema: { body: workflowManifestPreviewBodySchema },
     handler: async (request) => {
-      const body = workflowManifestPreviewBodySchema.parse(request.body);
       const catalog = await workflowBindingCatalog();
       const result = importWorkflowManifest({
-        manifest: body.manifest,
+        manifest: request.body.manifest,
         catalog,
-        selections: body.bindings,
+        selections: request.body.bindings,
       });
       const preview =
         result.manifest === null
@@ -430,8 +432,9 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/import",
     access: "admin",
     audit: { action: "workflow.import", targetType: "workflow" },
+    schema: { body: workflowManifestImportBodySchema },
     handler: async (request, reply) => {
-      const body = workflowManifestImportBodySchema.parse(request.body);
+      const body = request.body;
       const catalog = await workflowBindingCatalog();
       const parsedManifest = workflowManifestSchema.safeParse(body.manifest);
       if (!parsedManifest.success) {
@@ -517,14 +520,15 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     method: "post",
     url: "/api/v1/workflows/validate",
     access: "admin",
+    schema: { body: workflowVersionBodySchema },
     handler: (request) => {
-      const body = workflowVersionBodySchema.parse(request.body);
       const definition =
-        typeof body.definition === "object" &&
-        body.definition !== null &&
-        (body.definition as { schemaVersion?: unknown }).schemaVersion === "1"
-          ? validateWorkflowGraph(body.definition)
-          : workflowDefinition(body.definition);
+        typeof request.body.definition === "object" &&
+        request.body.definition !== null &&
+        (request.body.definition as { schemaVersion?: unknown })
+          .schemaVersion === "1"
+          ? validateWorkflowGraph(request.body.definition)
+          : workflowDefinition(request.body.definition);
       return {
         data: {
           valid: true,
@@ -548,13 +552,16 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows",
     access: "admin",
     audit: { action: "workflow.create", targetType: "workflow" },
+    schema: { body: workflowBodySchema },
     handler: async (request, reply) => {
-      const body = workflowBodySchema.parse(request.body);
-      const definition = workflowDefinition(body.definition);
-      const version = await workflowRepository.createWorkflow(body.name, {
-        ...definition,
-        name: body.name,
-      });
+      const definition = workflowDefinition(request.body.definition);
+      const version = await workflowRepository.createWorkflow(
+        request.body.name,
+        {
+          ...definition,
+          name: request.body.name,
+        },
+      );
       return reply.status(201).send({ data: version });
     },
   });
@@ -564,13 +571,15 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/:workflowId/versions",
     access: "admin",
     audit: { action: "workflow.version.create", targetType: "workflow" },
+    schema: {
+      params: workflowParametersSchema,
+      body: workflowVersionBodySchema,
+    },
     handler: async (request, reply) => {
-      const parameters = workflowParametersSchema.parse(request.params);
-      const body = workflowVersionBodySchema.parse(request.body);
-      const definition = workflowDefinition(body.definition);
-      const name = body.name ?? definition.name;
+      const definition = workflowDefinition(request.body.definition);
+      const name = request.body.name ?? definition.name;
       const version = await workflowRepository.createWorkflowVersion(
-        parameters.workflowId,
+        request.params.workflowId,
         { ...definition, name },
         name,
       );
@@ -589,14 +598,12 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     method: "get",
     url: "/api/v1/workflows/:workflowId/versions",
     access: "admin",
-    handler: async (request) => {
-      const parameters = workflowParametersSchema.parse(request.params);
-      return {
-        data: await workflowRepository.listWorkflowVersions(
-          parameters.workflowId,
-        ),
-      };
-    },
+    schema: { params: workflowParametersSchema },
+    handler: async (request) => ({
+      data: await workflowRepository.listWorkflowVersions(
+        request.params.workflowId,
+      ),
+    }),
   });
 
   ctx.kit.route({
@@ -604,10 +611,10 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/:workflowId",
     access: "admin",
     audit: { action: "workflow.delete", targetType: "workflow" },
+    schema: { params: workflowParametersSchema },
     handler: async (request) => {
-      const parameters = workflowParametersSchema.parse(request.params);
       const result = await workflowRepository.deleteWorkflow(
-        parameters.workflowId,
+        request.params.workflowId,
       );
       if (result === "not-found")
         throw new ApplicationError(
@@ -630,8 +637,9 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/:workflowId/versions/:version/publish",
     access: "admin",
     audit: { action: "workflow.publish", targetType: "workflow" },
+    schema: { params: workflowVersionParametersSchema },
     handler: async (request) => {
-      const parameters = workflowVersionParametersSchema.parse(request.params);
+      const parameters = request.params;
       const candidate = await workflowRepository.getWorkflowVersion(
         parameters.workflowId,
         parameters.version,
@@ -817,12 +825,11 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/workflows/:workflowId/enabled",
     access: "admin",
     audit: { action: "workflow.enabled.update", targetType: "workflow" },
+    schema: { params: workflowParametersSchema, body: triggerStatusBodySchema },
     handler: async (request) => {
-      const parameters = workflowParametersSchema.parse(request.params);
-      const body = triggerStatusBodySchema.parse(request.body);
-      if (body.enabled) {
+      if (request.body.enabled) {
         const versions = await workflowRepository.listWorkflowVersions(
-          parameters.workflowId,
+          request.params.workflowId,
         );
         if (
           versions.some(
@@ -841,8 +848,8 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
           });
       }
       const workflow = await workflowRepository.setWorkflowEnabled(
-        parameters.workflowId,
-        body.enabled,
+        request.params.workflowId,
+        request.body.enabled,
       );
       if (workflow === null) {
         throw new ApplicationError(
@@ -878,8 +885,9 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     method: "post",
     url: "/api/v1/triggers/preview",
     access: "admin",
+    schema: { body: triggerPreviewBodySchema },
     handler: (request) => {
-      const body = triggerPreviewBodySchema.parse(request.body);
+      const body = request.body;
       const sample: MessageEnvelope = {
         schemaVersion: "3",
         eventId: "preview:fictional-event",
@@ -930,8 +938,9 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/triggers",
     access: "admin",
     audit: { action: "trigger.create", targetType: "trigger" },
+    schema: { body: triggerBodySchema },
     handler: async (request, reply) => {
-      const body = triggerBodySchema.parse(request.body);
+      const body = request.body;
       if (body.enabled) {
         const version = await workflowRepository.getWorkflowVersion(
           body.workflowId,
@@ -969,12 +978,11 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/triggers/:triggerId",
     access: "admin",
     audit: { action: "trigger.enabled.update", targetType: "trigger" },
+    schema: { params: triggerParametersSchema, body: triggerStatusBodySchema },
     handler: async (request) => {
-      const parameters = triggerParametersSchema.parse(request.params);
-      const body = triggerStatusBodySchema.parse(request.body);
-      if (body.enabled) {
+      if (request.body.enabled) {
         const target = (await workflowRepository.listTriggers()).find(
-          (trigger) => trigger.id === parameters.triggerId,
+          (trigger) => trigger.id === request.params.triggerId,
         );
         const version = target
           ? await workflowRepository.getWorkflowVersion(
@@ -995,8 +1003,8 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
           });
       }
       const trigger = await workflowRepository.updateTriggerEnabled(
-        parameters.triggerId,
-        body.enabled,
+        request.params.triggerId,
+        request.body.enabled,
       );
       if (trigger === null) {
         throw new ApplicationError(
@@ -1014,15 +1022,14 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/triggers/:triggerId",
     access: "admin",
     audit: { action: "trigger.update", targetType: "trigger" },
+    schema: { params: triggerParametersSchema, body: triggerUpdateBodySchema },
     handler: async (request) => {
-      const parameters = triggerParametersSchema.parse(request.params);
-      const body = triggerUpdateBodySchema.parse(request.body);
       const trigger = await workflowRepository.updateTrigger(
-        parameters.triggerId,
+        request.params.triggerId,
         {
-          name: body.name,
-          conditions: triggerConditions(body.conditions),
-          includeFromMe: body.includeFromMe,
+          name: request.body.name,
+          conditions: triggerConditions(request.body.conditions),
+          includeFromMe: request.body.includeFromMe,
         },
       );
       if (trigger === null)
@@ -1040,10 +1047,10 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/triggers/:triggerId",
     access: "admin",
     audit: { action: "trigger.delete", targetType: "trigger" },
+    schema: { params: triggerParametersSchema },
     handler: async (request) => {
-      const parameters = triggerParametersSchema.parse(request.params);
       const result = await workflowRepository.deleteTrigger(
-        parameters.triggerId,
+        request.params.triggerId,
       );
       if (result === "not-found") {
         throw new ApplicationError(

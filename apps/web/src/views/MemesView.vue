@@ -841,37 +841,6 @@ onUnmounted(() => {
 .meme-query {
   min-width: 100px;
 }
-.meme-summary-hint {
-  color: #6b7280;
-  font-size: 13px;
-  line-height: 1.6;
-  margin: 0;
-}
-.meme-close {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border: 1px solid #e5e7eb;
-  border-radius: 50%;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.meme-spinner {
-  animation: meme-spin 1s linear infinite;
-}
-@keyframes meme-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .meme-spinner {
-    animation: none;
-  }
-}
 .meme-library-layout {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);

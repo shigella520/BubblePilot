@@ -45,18 +45,14 @@ export function registerScheduledTaskRoutes(
       );
     return service;
   };
-  const taskIdParam = (request: FastifyRequest) =>
-    taskIdParamsSchema.parse(request.params).taskId;
-
   kit.route({
     method: "get",
     url: "/api/v1/scheduled-tasks",
     access: "admin",
     schema: { querystring: taskListQuerySchema },
-    handler: async (request) => {
-      const query = taskListQuerySchema.parse(request.query);
-      return { data: await taskService().list(query) };
-    },
+    handler: async (request) => ({
+      data: await taskService().list(request.query),
+    }),
   });
   kit.route({
     method: "post",
@@ -64,7 +60,7 @@ export function registerScheduledTaskRoutes(
     access: "admin",
     schema: { body: previewTaskSchema },
     handler: (request) => {
-      const input = previewTaskSchema.parse(request.body);
+      const input = request.body;
       const now = new Date();
       const exhausted =
         input.schedule.kind === "recurring" &&
@@ -97,16 +93,13 @@ export function registerScheduledTaskRoutes(
     access: "sensitive",
     audit: { action: "scheduled-task.read", targetType: "scheduled-task" },
     schema: { params: taskIdParamsSchema, querystring: taskDetailQuerySchema },
-    handler: async (request) => {
-      const q = taskDetailQuerySchema.parse(request.query);
-      return {
-        data: await taskService().detail(
-          taskIdParam(request),
-          q.offset,
-          q.limit,
-        ),
-      };
-    },
+    handler: async (request) => ({
+      data: await taskService().detail(
+        request.params.taskId,
+        request.query.offset,
+        request.query.limit,
+      ),
+    }),
   });
   kit.route({
     method: "delete",
@@ -114,12 +107,12 @@ export function registerScheduledTaskRoutes(
     access: "sensitive",
     audit: { action: "scheduled-task.delete", targetType: "scheduled-task" },
     schema: { params: taskIdParamsSchema, body: taskDeleteBodySchema },
-    handler: async (request) => {
-      const { expectedVersion } = taskDeleteBodySchema.parse(request.body);
-      return {
-        data: await taskService().remove(taskIdParam(request), expectedVersion),
-      };
-    },
+    handler: async (request) => ({
+      data: await taskService().remove(
+        request.params.taskId,
+        request.body.expectedVersion,
+      ),
+    }),
   });
   kit.route({
     method: "patch",
@@ -130,7 +123,7 @@ export function registerScheduledTaskRoutes(
     handler: async (request) => {
       const input = updateTaskSchema.parse({
         ...z.record(z.string(), z.unknown()).parse(request.body),
-        id: taskIdParam(request),
+        id: request.params.taskId,
       });
       return {
         data: await taskService().change(
@@ -150,7 +143,7 @@ export function registerScheduledTaskRoutes(
     handler: async (request) => {
       const input = cancelTaskSchema.parse({
         ...z.record(z.string(), z.unknown()).parse(request.body),
-        id: taskIdParam(request),
+        id: request.params.taskId,
       });
       return {
         data: await taskService().change(
@@ -162,10 +155,15 @@ export function registerScheduledTaskRoutes(
     },
   });
   const controlHandler =
-    (op: "skip" | "resume" | "pause") => async (request: FastifyRequest) => {
+    (op: "skip" | "resume" | "pause") =>
+    async (
+      request: FastifyRequest & {
+        readonly params: z.output<typeof taskIdParamsSchema>;
+      },
+    ) => {
       const input = cancelTaskSchema.parse({
         ...z.record(z.string(), z.unknown()).parse(request.body),
-        id: taskIdParam(request),
+        id: request.params.taskId,
       });
       return {
         data: await taskService().control(
@@ -211,9 +209,8 @@ export function registerScheduledTaskRoutes(
     access: "sensitive",
     audit: { action: "scheduled-task.settings", targetType: "settings" },
     schema: { body: taskSettingsSchema },
-    handler: async (request) => {
-      const input = taskSettingsSchema.parse(request.body);
-      return { data: await taskService().configure(input) };
-    },
+    handler: async (request) => ({
+      data: await taskService().configure(request.body),
+    }),
   });
 }

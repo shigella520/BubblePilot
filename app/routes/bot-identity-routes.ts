@@ -27,9 +27,7 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { params: workflowParametersSchema },
     handler: async (request) => ({
-      data: await identity.view(
-        workflowParametersSchema.parse(request.params).workflowId,
-      ),
+      data: await identity.view(request.params.workflowId),
     }),
   });
   ctx.kit.route({
@@ -39,10 +37,7 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     audit: { action: "workflow.bot-identity.update", targetType: "workflow" },
     schema: { params: workflowParametersSchema, body: botIdentityUpdateSchema },
     handler: async (request) => ({
-      data: await identity.update(
-        workflowParametersSchema.parse(request.params).workflowId,
-        botIdentityUpdateSchema.parse(request.body),
-      ),
+      data: await identity.update(request.params.workflowId, request.body),
     }),
   });
   ctx.kit.route({
@@ -51,9 +46,7 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { querystring: botAttributionQuerySchema },
     handler: async (request) => ({
-      data: await identity.status(
-        botAttributionQuerySchema.parse(request.query).workflowId,
-      ),
+      data: await identity.status(request.query.workflowId),
     }),
   });
   ctx.kit.route({
@@ -77,9 +70,7 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     audit: { action: "bot-attribution.retry", targetType: "bot-attribution" },
     schema: { params: botAttributionJobParamsSchema },
     handler: async (request) => ({
-      data: await identity.retry(
-        botAttributionJobParamsSchema.parse(request.params).jobId,
-      ),
+      data: await identity.retry(request.params.jobId),
     }),
   });
   ctx.kit.route({
@@ -90,7 +81,7 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     schema: { params: botIdentityChatParamsSchema },
     handler: async (request) => ({
       data: await identity.rebuild(
-        botIdentityChatParamsSchema.parse(request.params).chatId,
+        request.params.chatId,
         botIdentityRebuildBodySchema.parse(request.body ?? {}).target,
       ),
     }),
