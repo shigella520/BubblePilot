@@ -20,6 +20,7 @@ import {
 import AdminDetailDialog from "../components/AdminDetailDialog.vue";
 import DataExportPanel from "../components/DataExportPanel.vue";
 import {
+  ChevronRight,
   FileJson2,
   Images,
   MessageCircle,
@@ -1249,6 +1250,7 @@ onBeforeUnmount(() => {
                       execution.workflowVersion
                     }}
                     · {{ execution.status }}
+                    <ChevronRight :size="12" aria-hidden="true" />
                   </RouterLink>
                 </div>
                 <span v-else>未触发工作流</span>

@@ -8,6 +8,7 @@ import AdminFormDialog from "../AdminFormDialog.vue";
 import AdminDetailDialog from "../AdminDetailDialog.vue";
 import {
   CalendarClock,
+  ChevronRight,
   MessageSquare,
   History,
   Play,
@@ -855,8 +856,8 @@ onBeforeUnmount(() => generation++);
                 query: { executionId: run.execution_id },
               }"
               @click="detail = null"
-              >查看执行详情 →</RouterLink
-            >
+              >查看执行详情<ChevronRight :size="14" aria-hidden="true"
+            /></RouterLink>
           </article>
         </section>
         <section class="task-card">
@@ -1197,11 +1198,25 @@ textarea {
   margin-top: 8px;
 }
 .task-execution-link {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   color: var(--bubblepilot-accent);
   font-size: 13px;
+  font-weight: 600;
   margin-top: 12px;
   text-decoration: none;
+}
+.task-execution-link svg {
+  transition: transform 140ms ease;
+}
+.task-execution-link:hover,
+.task-execution-link:focus-visible {
+  text-decoration: underline;
+}
+.task-execution-link:hover svg,
+.task-execution-link:focus-visible svg {
+  transform: translateX(2px);
 }
 .task-timeline {
   list-style: none;

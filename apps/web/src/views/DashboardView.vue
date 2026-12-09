@@ -10,6 +10,7 @@ import {
   Bot,
   Boxes,
   CheckCircle2,
+  ChevronRight,
   MessagesSquare,
   PlayCircle,
   RefreshCw,
@@ -313,8 +314,9 @@ onMounted(load);
                     query: { executionId: event.executions[0]!.id },
                   }"
                   :title="`查看工作流执行详情：${event.executions[0]!.workflowName} (${event.executions[0]!.id})`"
-                  >{{ outcomeLabels[event.automationOutcome] }} ↗</RouterLink
-                >
+                  >{{ outcomeLabels[event.automationOutcome]
+                  }}<ChevronRight :size="13" aria-hidden="true"
+                /></RouterLink>
                 <span
                   v-else
                   class="table-status"
@@ -340,8 +342,9 @@ onMounted(load);
                       query: { executionId: exec.id },
                     }"
                     :title="`查看执行详情 ${exec.id}`"
-                    >{{ exec.workflowName }} ↗</RouterLink
-                  >
+                    >{{ exec.workflowName
+                    }}<ChevronRight :size="12" aria-hidden="true"
+                  /></RouterLink>
                 </div>
                 <small class="muted"
                   ><br />{{
@@ -485,9 +488,11 @@ onMounted(load);
           <p class="card-kicker">最近执行</p>
           <h2>最近执行</h2>
         </div>
-        <RouterLink class="state-badge" to="/executions#executions"
-          >查看全部</RouterLink
-        >
+        <RouterLink
+          class="state-badge state-badge-link"
+          to="/executions#executions"
+          >查看全部<ChevronRight :size="13" aria-hidden="true"
+        /></RouterLink>
       </div>
       <div class="table-shell">
         <table>
@@ -508,10 +513,12 @@ onMounted(load);
             <tr v-for="item in recent" :key="item.id">
               <td>
                 <RouterLink
+                  class="decision-execution-link recent-execution-link"
                   :to="{ path: '/executions', query: { executionId: item.id } }"
                   :title="`查看执行详情 ${item.id}`"
-                  >{{ item.workflowName }}</RouterLink
-                >
+                  >{{ item.workflowName
+                  }}<ChevronRight :size="13" aria-hidden="true"
+                /></RouterLink>
               </td>
               <td>
                 <StatusBadge domain="execution" :status="item.status" />
