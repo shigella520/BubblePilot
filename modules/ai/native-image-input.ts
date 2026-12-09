@@ -8,13 +8,13 @@ import type { ImageInputDiagnostic } from "./ai-types.js";
 import { randomUUID } from "node:crypto";
 import { ChatImageSession } from "./chat-image-session.js";
 import type { ChatImageSourceRepository } from "./chat-image-source.js";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { ContextMessage } from "../archive/archive-repository.js";
 import type { BlueBubblesSettingsService } from "../integrations/bluebubbles/settings-service.js";
 import {
   fetchPublicResource,
   OpenGraphFetchError,
-} from "../integrations/bluebubbles/open-graph-client.js";
+} from "../shared/public-fetch.js";
 import type { MessageAttachment } from "../ingestion/message-envelope.js";
 import type { LinkPreviewItem } from "../ingestion/link-preview.js";
 import type { AiRepository } from "./ai-repository.js";

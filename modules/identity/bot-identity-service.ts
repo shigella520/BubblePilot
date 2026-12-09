@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { createPostgresPool } from "../shared/postgres-pool.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 export const botIdentityUpdateSchema = z
   .object({
     nickname: z

@@ -1,7 +1,10 @@
 import type { BlueBubblesSettingsService } from "./settings-service.js";
-import { AttachmentError } from "../../attachments/attachment-policy.js";
+import {
+  AttachmentError,
+  type AttachmentDownloader,
+} from "../../attachments/attachment-policy.js";
 /** Gateway credentials remain in this adapter; redirects must never receive them. */
-export class BlueBubblesAttachmentDownloader {
+export class BlueBubblesAttachmentDownloader implements AttachmentDownloader {
   constructor(
     private readonly settings: Pick<BlueBubblesSettingsService, "resolve">,
     private readonly request: typeof fetch = fetch,

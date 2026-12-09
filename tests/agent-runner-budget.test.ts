@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
+import { createMemoryAgentCapability } from "../modules/memory/memory-agent-capability.js";
 import { defaultAgentSettings } from "../modules/ai/agent-settings-types.js";
 import type { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import type {
@@ -133,7 +134,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       { ...defaultAgentSettings, maxToolCalls: 4 },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run(request);
     expect(result.agentBudget).toMatchObject({
       modelTurns: 2,
@@ -160,7 +162,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       { ...defaultAgentSettings, maxToolCalls: 1 },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({
       status: "succeeded",
@@ -232,7 +235,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       undefined,
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({
       status: "succeeded",
@@ -273,8 +277,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       undefined,
-      f.memory,
       settings,
+      { memory: createMemoryAgentCapability(f.memory) },
     );
     const result = await runner.run({ ...request, webSearch: "disabled" });
     expect(result.agentBudget).toMatchObject({
@@ -311,7 +315,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       { ...defaultAgentSettings, maxToolCalls: 2 },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({
       status: "succeeded",
@@ -344,7 +349,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       { ...defaultAgentSettings, maxToolOutputCharacters: 4000 },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result.agentBudget).toMatchObject({
       reasons: ["tool-output"],
@@ -401,7 +407,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       { ...defaultAgentSettings, maxToolCalls: 1 },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({
       status: "failed",
@@ -488,7 +495,8 @@ describe("AgentRunner shared quota integration", () => {
         maxToolCalls: 10,
         maxToolOutputCharacters: 90_000,
       },
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({
       ...request,
       webSearch: "disabled",
@@ -549,7 +557,8 @@ describe("AgentRunner shared quota integration", () => {
       undefined,
       undefined,
       defaultAgentSettings,
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({ status: "succeeded", text: "最终回复" });
     const assistantMsg = f.requests[1]?.messages.find(
@@ -588,7 +597,8 @@ describe("citation delivery preserves the user's task", () => {
         undefined,
         undefined,
         undefined,
-        f.memory,
+        undefined,
+        { memory: createMemoryAgentCapability(f.memory) },
       ).run(request);
       expect(result).toMatchObject({
         status: "succeeded",
@@ -630,7 +640,8 @@ describe("citation delivery preserves the user's task", () => {
       undefined,
       undefined,
       undefined,
-      f.memory,
+      undefined,
+      { memory: createMemoryAgentCapability(f.memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result).toMatchObject({
       status: "succeeded",
@@ -662,7 +673,8 @@ describe("citation delivery preserves the user's task", () => {
         undefined,
         undefined,
         undefined,
-        f.memory,
+        undefined,
+        { memory: createMemoryAgentCapability(f.memory) },
       ).run({
         ...request,
         webSearch: "disabled",

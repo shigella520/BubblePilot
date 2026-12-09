@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
-import type { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
+import type { SettingsCipher } from "../shared/settings-cipher.js";
 import type {
   ReplyGateway,
   DeliveryResult,

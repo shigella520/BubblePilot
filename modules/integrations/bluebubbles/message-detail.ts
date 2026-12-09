@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hashJson } from "../../../app/canonical-json.js";
+import { hashJson } from "../../shared/canonical-json.js";
 import {
   revisionLimits,
   type MessageRevision,

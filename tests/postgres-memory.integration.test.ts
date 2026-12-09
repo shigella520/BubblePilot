@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { AttachmentSession } from "../modules/attachments/attachment-session.js";
 import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
 import { AgentToolRegistry } from "../modules/ai/agent-tool-registry.js";
-import type { AttachmentListing } from "../modules/attachments/attachment-policy.js";
+import type {
+  AttachmentDownloader,
+  AttachmentListing,
+} from "../modules/attachments/attachment-policy.js";
 import { AttachmentService } from "../modules/attachments/attachment-service.js";
 import { AttachmentStore } from "../modules/attachments/attachment-store.js";
 import { attachmentLimitsSchema } from "../modules/attachments/attachment-policy.js";
-import type { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import type { PluginSession } from "../modules/plugins/plugin-session.js";
 import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import {
@@ -308,7 +310,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     const future = await message(id, "不可读取未来附件");
     const attachmentService = new AttachmentService(
       repo.pool,
-      {} as BlueBubblesSettingsService,
+      {} as AttachmentDownloader,
       new AttachmentStore("/unused-fictional-attachment-directory"),
     );
     const pluginSession = {
@@ -480,7 +482,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     );
     const attachmentService = new AttachmentService(
       repo.pool,
-      {} as BlueBubblesSettingsService,
+      {} as AttachmentDownloader,
       new AttachmentStore("/unused-fictional-attachment-directory"),
     );
     const pluginSession = {

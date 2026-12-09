@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 
 export const minExecutionDetailDays = 7;
 export const maxExecutionDetailDays = 3650;

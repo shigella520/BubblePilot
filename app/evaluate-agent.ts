@@ -14,6 +14,7 @@ import type {
 } from "../modules/ai/ai-types.js";
 import type { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import type { MemoryService } from "../modules/memory/memory-service.js";
+import { createMemoryAgentCapability } from "../modules/memory/memory-agent-capability.js";
 
 const baseUrl = process.env.AGENT_EVAL_URL;
 const model = process.env.AGENT_EVAL_MODEL;
@@ -415,16 +416,24 @@ if (!baseUrl || !model) {
             });
           },
         };
-        const Runner = mode === "baseline" ? baseline.AgentRunner : AgentRunner;
+        const runner =
+          mode === "baseline"
+            ? new (
+                baseline.AgentRunner as unknown as new (
+                  ...args: unknown[]
+                ) => AgentRunner
+              )(routing, search, undefined, undefined, undefined, memory)
+            : new AgentRunner(
+                routing,
+                search,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                { memory: createMemoryAgentCapability(memory) },
+              );
         const started = Date.now();
-        const result = await new Runner(
-          routing,
-          search,
-          undefined,
-          undefined,
-          undefined,
-          memory,
-        ).run({
+        const result = await runner.run({
           executionId: "fictional-evaluation",
           nodeId: "ai",
           routeId: "fictional-route",

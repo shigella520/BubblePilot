@@ -11,13 +11,13 @@ import {
 } from "./plugin-attachments.js";
 import { requiredTransportTools } from "./plugin-transport.js";
 import { toolContractHash } from "./plugin-tool-sync.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import { pluginCatalogueUsage } from "./plugin-catalogue.js";
 import type { TrustedHostsProvider } from "../shared/network-settings.js";
 import { pluginImportErrorCode } from "./plugin-import-error.js";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../shared/settings-cipher.js";
 import type { PluginStorage } from "./plugin-storage.js";
 import { importGit, unpackZip } from "./plugin-storage.js";
 import { packageDirectories, parsePluginPackage } from "./plugin-package.js";

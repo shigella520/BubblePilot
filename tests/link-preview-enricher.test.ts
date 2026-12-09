@@ -4,7 +4,7 @@ import type { MessageEnvelope } from "../modules/ingestion/message-envelope.js";
 import { ManagedLinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
 import type { OpenGraphClient } from "../modules/integrations/bluebubbles/open-graph-client.js";
 import type { BlueBubblesSettingsRepository } from "../modules/integrations/bluebubbles/settings-repository.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 
 const envelope: MessageEnvelope = {

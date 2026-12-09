@@ -1,4 +1,4 @@
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { MessageAttachment } from "../ingestion/message-envelope.js";
 
 export function isImageAttachment(attachment: MessageAttachment): boolean {

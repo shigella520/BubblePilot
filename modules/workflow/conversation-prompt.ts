@@ -6,7 +6,7 @@ import {
   isImageAttachment,
   linkPreviewImageReference,
 } from "../ai/image-reference.js";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import { modelTimestamp } from "./context-time.js";
 import { replyForModel } from "../archive/message-revision.js";
 

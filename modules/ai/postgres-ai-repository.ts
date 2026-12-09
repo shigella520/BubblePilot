@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 
 import type { AiMutationResult, AiRepository } from "./ai-repository.js";
-import { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../shared/settings-cipher.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 import {
   aiRouteDegradePolicySchema,

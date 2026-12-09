@@ -1,3 +1,9 @@
+export type {
+  ApiSchema,
+  components as ApiComponents,
+  paths as ApiPaths,
+} from "./api-schema.generated.js";
+
 export interface ApiErrorBody {
   error?: {
     code?: string;

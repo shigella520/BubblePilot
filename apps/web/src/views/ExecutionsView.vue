@@ -1,11 +1,29 @@
 <script setup lang="ts">
 import AiUsagePanel from "../components/AiUsagePanel.vue";
+import AuditEventsPanel from "../components/AuditEventsPanel.vue";
 import CopyableId from "../components/CopyableId.vue";
-import StatusBadge from "../components/StatusBadge.vue";
-import { auditActionLabel, enumLabel } from "../utils/status-labels";
+import { enumLabel } from "../utils/status-labels";
 import LockedHint from "../components/LockedHint.vue";
 import { confirmAction } from "../services/confirm";
 import { formatDateTime } from "../utils/format";
+import {
+  cacheDivergenceReasonLabel,
+  cacheStructureLabel,
+  contextSnapshotValue,
+  coverageRangeText,
+  formatCacheRate,
+  formatTokenCount,
+  idleReasonText,
+  imageToolLabel,
+  percent,
+  providerHealthLabel,
+  replyOrderWait,
+  routeDecisionLabel,
+  routeDecisionStatusClass,
+  routeTracePhaseLabel,
+  scheduledToolName,
+  waitSeconds,
+} from "../utils/execution-diagnostics";
 import {
   pluginToolPresentation,
   pluginDeliveryLabel,
@@ -55,76 +73,10 @@ import { useCursorPager } from "../composables/useCursorPager";
 import { apiPageRequest, apiRequest, errorMessage } from "../services/api";
 import { useSessionStore } from "../stores/session";
 
-function scheduledToolName(name: string) {
-  return (
-    (
-      {
-        create_scheduled_task: "创建定时提醒",
-        list_scheduled_tasks: "查询定时提醒",
-        update_scheduled_task: "修改定时提醒",
-        cancel_scheduled_task: "取消定时提醒",
-      } as Record<string, string>
-    )[name] ?? name
-  );
-}
 function scrollToImage(id: string) {
   document
     .getElementById(`image-input-${id}`)
     ?.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-/** Waiting imposed by chat-lane ordering, in seconds with one decimal. */
-function replyOrderWait(summary: unknown): number | null {
-  const value =
-    summary && typeof summary === "object"
-      ? (summary as Record<string, unknown>).replyOrderWaitMs
-      : undefined;
-  return typeof value === "number" ? value : null;
-}
-function waitSeconds(milliseconds: number): string {
-  return (milliseconds / 1000).toFixed(1);
-}
-function idleReasonText(value: unknown): string {
-  const reason =
-    typeof value === "string"
-      ? value
-      : value && typeof value === "object" && "reason" in value
-        ? String(value.reason)
-        : "";
-  const labels: Record<string, string> = {
-    "idle-model-skip": "角色决定本次保持安静",
-    "idle-new-activity": "聊天出现新活动，已取消主动发送",
-    "idle-quiet-hours": "已进入免打扰，取消主动发送",
-    "idle-configuration-changed": "工作流配置或启用状态已变化",
-    "idle-chat-unavailable": "聊天权限失效或来源已清理",
-    "idle-daily-limit": "今日主动交流额度不足",
-    "idle-not-due": "尚未达到空闲时长",
-    "idle-stale-attempt": "本次空闲任务已失效",
-    "idle-execution-ended": "本次主动任务已结束",
-  };
-  return labels[reason] ?? "";
-}
-function imageToolLabel(details: Record<string, unknown> | null) {
-  if (!details?.status) return "未记录详细结果";
-  if (details.status === "loaded") return "图片已加载（不代表模型已识别）";
-  if (details.status === "already-loaded") return "复用已加载图片";
-  const reasons: Record<string, string> = {
-    "image-budget": "图片额度不足",
-    "tool-output": "工具内容预算不足",
-    "tool-calls": "工具次数用尽",
-    "tool-duration": "工具时间用尽",
-    "image-capability-unavailable": "当前路由无可用看图能力",
-    "source-unavailable": "来源权限失效或已清理",
-    "reference-unavailable": "图片引用不可用",
-    "invalid-arguments": "参数错误",
-    "attachment-missing": "附件已缺失",
-    "unsupported-image": "不支持的图片格式",
-    "image-too-large": "图片超过大小限制",
-    "download-timeout": "图片下载超时",
-    "download-failed": "图片下载失败",
-  };
-  const reason =
-    typeof details.reason === "string" ? details.reason : "unavailable";
-  return `图片未加载：${reasons[reason] ?? reason}`;
 }
 interface Execution {
   workflowId?: string;
@@ -419,22 +371,6 @@ const executions = executionPager.items;
 const audits = auditPager.items;
 const busy = computed(() => executionPager.busy.value || auditPager.busy.value);
 
-function formatTokenCount(value: number): string {
-  return new Intl.NumberFormat("zh-CN", {
-    notation: value >= 10_000 ? "compact" : "standard",
-    maximumFractionDigits: 1,
-  }).format(value);
-}
-
-function formatCacheRate(value: number | null): string {
-  return value === null ? "暂无数据" : `${(value * 100).toFixed(1)}%`;
-}
-
-const providerHealthLabels: Record<string, string> = {
-  healthy: "健康",
-  degraded: "已降级",
-  "half-open": "恢复探测",
-};
 const canOperate = computed(
   () =>
     detail.value !== null &&
@@ -454,41 +390,6 @@ const retryTitle = computed(() => {
   return "创建关联原执行的新恢复执行";
 });
 
-function providerHealthLabel(state: string) {
-  return providerHealthLabels[state] ?? state;
-}
-
-function percent(numerator: number | null, denominator: number | null) {
-  if (numerator === null || denominator === null || denominator <= 0)
-    return "—";
-  return `${((numerator / denominator) * 100).toFixed(1)}%`;
-}
-
-const cacheDivergenceReasonLabels: Readonly<Record<string, string>> = {
-  "request-unchanged": "请求未变化",
-  "append-only-growth": "历史仅追加",
-  "request-configuration-changed": "请求配置变化",
-  "cache-key-changed": "缓存键变化",
-  "summary-changed": "历史摘要变化",
-  "system-prompt-changed": "系统提示词变化",
-  "history-window-shifted": "历史窗口移位",
-  "history-message-changed": "历史消息内容变化",
-  "participant-mapping-changed": "成员映射变化",
-  "link-preview-changed": "链接预览变化",
-  "history-image-selection-changed": "历史图片轮换",
-  "history-image-content-changed": "历史图片内容变化",
-  "current-image-selection-changed": "当前图片选择变化",
-  "current-image-content-changed": "当前图片内容变化",
-  "image-download-state-changed": "图片加载状态变化",
-  "dynamic-input-changed": "本轮动态输入变化",
-  unknown: "未知变化",
-};
-
-function cacheDivergenceReasonLabel(reason: string | null): string {
-  if (reason === null) return "—";
-  return cacheDivergenceReasonLabels[reason] ?? reason;
-}
-
 function providerAttemptPurpose(
   item: ExecutionDetail["aiProviderAttempts"][number],
 ) {
@@ -503,20 +404,6 @@ function providerAttemptPurpose(
     default:
       return nodeType === undefined ? "AI 请求" : `AI 请求 · ${nodeType}`;
   }
-}
-
-function cacheStructureLabel(
-  trace: NonNullable<
-    NonNullable<
-      ExecutionDetail["aiProviderAttempts"][number]["diagnostics"]
-    >["requestTrace"]
-  >,
-) {
-  if (trace.previousItemCount === null) return "等待下一请求建立对比";
-  if (trace.cacheKeyMatchesPrevious === false) return "缓存键已变化";
-  if (trace.configurationMatchesPrevious === false) return "请求配置已变化";
-  if (trace.previousRequestIsExactPrefix === true) return "结构满足前缀缓存";
-  return `前缀在第 ${(trace.divergenceIndex ?? 0) + 1} 项发生变化`;
 }
 
 async function load(reset = false): Promise<boolean> {
@@ -902,75 +789,6 @@ watch(
 function resetAuditPage(): Promise<boolean> {
   return auditPager.first();
 }
-
-function routeTracePhaseLabel(phase: AiRouteTrace["phase"]): string {
-  return (
-    {
-      standard: "标准调用",
-      "image-original": "原生图片调用",
-      "image-degraded": "降级为纯文本",
-    }[phase] ?? phase
-  );
-}
-
-function routeDecisionLabel(
-  decision: AiRouteTrace["candidateDecisions"][number],
-): string {
-  const labels: Record<string, string> = {
-    eligible: "符合调用条件",
-    "provider-unavailable": "Provider 不可用",
-    "provider-disabled": "Provider 已停用",
-    "secret-missing": "缺少密钥",
-    "image-capability-disabled": "未启用图片能力",
-    "image-capability-unverified": "图片能力未验证",
-    "web-search-unsupported": "不满足搜索/工具能力",
-    "health-cooldown": "Provider 冷却中",
-    "health-unavailable": "健康状态暂不可用",
-    "retry-not-eligible": "不在本轮重试范围",
-    "fallback-stopped": "Fallback 已停止",
-    "probe-busy": "恢复探测已被占用",
-    attempted: "已实际调用",
-  };
-  return labels[decision.reason] ?? decision.reason;
-}
-
-function routeDecisionStatusClass(
-  decision: AiRouteTrace["candidateDecisions"][number],
-): string {
-  if (decision.decision === "attempted") return "published";
-  if (decision.decision === "eligible") return "ready";
-  return "warning";
-}
-
-function coverageRangeText(
-  snapshot: Record<string, unknown>,
-  key: "retained" | "omitted" | "windowEvicted",
-): string {
-  const coverage = snapshot.historyCoverage;
-  if (!coverage || typeof coverage !== "object") return "未记录覆盖范围";
-  if (!(key in coverage)) return "未记录覆盖范围";
-  const range = (coverage as Record<string, unknown>)[key];
-  if (!range || typeof range !== "object") return "无";
-  const value = range as Record<string, unknown>;
-  return `${contextSnapshotValue(value, "count")} 条 · M${contextSnapshotValue(value, "firstMessageIndex")}–M${contextSnapshotValue(value, "lastMessageIndex")} · ${contextSnapshotValue(value, "earliestSentAt")} 至 ${contextSnapshotValue(value, "latestSentAt")}`;
-}
-
-function contextSnapshotValue(
-  snapshot: Record<string, unknown>,
-  key: string,
-): string {
-  const value = snapshot[key];
-  if (value === null || value === undefined || value === "") return "—";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "bigint"
-  ) {
-    return String(value);
-  }
-  return "—";
-}
 </script>
 
 <template>
@@ -1177,64 +995,16 @@ function contextSnapshotValue(
         />
       </section>
       <AiUsagePanel id="ai-usage" />
-      <section id="audit" class="admin-panel">
-        <div class="panel-head">
-          <div>
-            <p class="card-kicker">审计</p>
-            <h2>审计事件</h2>
-          </div>
-          <span class="state-badge">不含正文与 Secret</span>
-        </div>
-        <div v-if="!session.sensitiveActive" class="empty-panel sensitive-mask">
-          <ShieldCheck :size="24" />
-          <strong>审计事件已遮蔽</strong>
-          <LockedHint reason="完成敏感操作授权后才能查看审计事件。" />
-        </div>
-        <div v-else class="table-shell">
-          <table>
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>主体</th>
-                <th>动作</th>
-                <th>目标</th>
-                <th>结果</th>
-                <th>关联 ID</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="!audits.length">
-                <td colspan="6" class="empty-cell">暂无审计事件</td>
-              </tr>
-              <tr v-for="item in audits" :key="item.id">
-                <td>{{ formatDateTime(item.occurredAt) }}</td>
-                <td>{{ enumLabel("actorType", item.actorType) }}</td>
-                <td :title="item.action">
-                  {{ auditActionLabel(item.action) }}
-                </td>
-                <td>
-                  {{ enumLabel("auditTarget", item.targetType)
-                  }}<span class="keyline">{{ item.targetId || "—" }}</span>
-                </td>
-                <td>
-                  <StatusBadge domain="auditOutcome" :status="item.outcome" />
-                </td>
-                <td><CopyableId :value="item.correlationId" /></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <CursorPagination
-          v-if="session.sensitiveActive"
-          :page="auditPager.pageNumber.value"
-          :item-count="audits.length"
-          :busy="auditPager.busy.value"
-          :has-previous="auditPager.hasPrevious.value"
-          :has-next="auditPager.hasNext.value"
-          @previous="changePage(auditPager.previous)"
-          @next="changePage(auditPager.next)"
-        />
-      </section>
+      <AuditEventsPanel
+        :sensitive-active="session.sensitiveActive"
+        :audits="audits"
+        :page="auditPager.pageNumber.value"
+        :busy="auditPager.busy.value"
+        :has-previous="auditPager.hasPrevious.value"
+        :has-next="auditPager.hasNext.value"
+        @previous="changePage(auditPager.previous)"
+        @next="changePage(auditPager.next)"
+      />
     </div>
   </main>
   <Teleport to="body">

@@ -11,7 +11,7 @@ import {
 import type { ChatMessageQuery } from "./chat-query-types.js";
 import type { HistoricalImageCandidate } from "../ai/chat-image-session.js";
 import { isImageAttachment } from "../ai/image-reference.js";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import { executionPolicy } from "../ai/execution-policy.js";
 import {
   messageRevisionNotice,
@@ -38,9 +38,9 @@ import {
   type AgentToolContext,
 } from "../ai/agent-budget.js";
 import { defaultAgentSettings } from "../ai/agent-settings-types.js";
-import { hashJson } from "../../app/canonical-json.js";
+import { hashJson } from "../shared/canonical-json.js";
 import { randomUUID } from "node:crypto";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import {
   HttpEmbeddingClient,
   EmbeddingError,

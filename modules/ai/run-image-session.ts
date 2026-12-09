@@ -1,4 +1,4 @@
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { AiImageContentPart } from "./ai-types.js";
 import type { PreparedImageInput } from "./native-image-input.js";
 import type { ImageBudgetView } from "./chat-image-session.js";

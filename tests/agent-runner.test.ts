@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import { AgentRunner } from "../modules/ai/agent-runner.js";
+import { createMemoryAgentCapability } from "../modules/memory/memory-agent-capability.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import type { AiClient } from "../modules/ai/openai-compatible-client.js";
 import type {
@@ -411,7 +412,8 @@ describe("AgentRunner", () => {
         repository,
         undefined,
         undefined,
-        memory,
+        undefined,
+        { memory: createMemoryAgentCapability(memory) },
       ).run({
         ...request,
         webSearch: "disabled",
@@ -1140,7 +1142,8 @@ describe("AgentRunner", () => {
         repository,
         undefined,
         undefined,
-        memory,
+        undefined,
+        { memory: createMemoryAgentCapability(memory) },
       ).run({
         ...request,
         webSearch: "disabled",
@@ -1253,7 +1256,8 @@ describe("AgentRunner", () => {
       repository,
       undefined,
       undefined,
-      memory,
+      undefined,
+      { memory: createMemoryAgentCapability(memory) },
     ).run({
       ...request,
       webSearch: "disabled",
@@ -1309,7 +1313,8 @@ describe("AgentRunner", () => {
       repository,
       undefined,
       undefined,
-      memory,
+      undefined,
+      { memory: createMemoryAgentCapability(memory) },
     ).run({ ...request, webSearch: "disabled" });
     expect(result.status).toBe("succeeded");
     expect(open).not.toHaveBeenCalled();
@@ -1350,7 +1355,8 @@ describe("AgentRunner", () => {
       repository,
       undefined,
       undefined,
-      memory,
+      undefined,
+      { memory: createMemoryAgentCapability(memory) },
     ).run({
       ...request,
       memoryEvent: { provider: "bluebubbles", messageId: "fixture" },
@@ -1381,7 +1387,8 @@ describe("AgentRunner", () => {
       repository,
       undefined,
       undefined,
-      memory,
+      undefined,
+      { memory: createMemoryAgentCapability(memory) },
     ).run({
       ...request,
       webSearch: "disabled",

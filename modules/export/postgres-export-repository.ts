@@ -1,9 +1,11 @@
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import type { Pool } from "pg";
+
 import type {
   ReplyPreview,
   RevisionState,
 } from "../archive/message-revision.js";
-import type { Pool, PoolClient } from "pg";
-
+import { createKysely, type Database } from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
 
 import type { DataExportRepository } from "./export-repository.js";
@@ -20,89 +22,13 @@ import type {
   DataExportScope,
 } from "./export-types.js";
 
-interface ExportJobRow {
-  id: string;
-  chat_id: string;
-  sent_from: Date;
-  sent_to: Date;
-  include_messages: boolean;
-  include_executions: boolean;
-  snapshot_at: Date;
-  message_count: number;
-  execution_count: number;
-  estimated_bytes: string;
-  status: "awaiting-confirmation" | "ready" | "revoked";
-  expires_at: Date;
-  confirmed_at: Date | null;
-  downloaded_at: Date | null;
-  revoked_at: Date | null;
-  created_at: Date;
-}
-
-interface CountRow {
-  record_count: string;
-  estimated_bytes: string;
-}
-
-interface MessageRow {
-  revision_state: RevisionState;
-  edited_at: Date | null;
-  reply_to: ReplyPreview | null;
-  id: string;
-  provider_message_id: string;
-  chat_id: string;
-  provider_chat_id: string;
-  chat_display_name: string | null;
-  sender_id: string | null;
-  sent_at: Date;
-  body: string | null;
-  content_type: string;
-  is_from_me: boolean;
-  attachments: unknown;
-  link_previews: unknown;
-  link_preview_status: string;
-  link_preview_error_code: string | null;
-  content_redacted_at: Date | null;
-  created_at: Date;
-}
-
-interface ExecutionRow {
-  id: string;
-  source_message_id: string;
-  trigger_id: string;
-  trigger_name: string;
-  workflow_id: string;
-  workflow_name: string;
-  workflow_version: number;
-  correlation_id: string;
-  status: string;
-  current_node_id: string | null;
-  error_code: string | null;
-  next_retry_at: Date | null;
-  started_at: Date | null;
-  completed_at: Date | null;
-  created_at: Date;
-}
-
-const exportJobSelect = `
-  SELECT id, chat_id, sent_from, sent_to, include_messages,
-         include_executions, snapshot_at, message_count, execution_count,
-         estimated_bytes, status, expires_at, confirmed_at, downloaded_at,
-         revoked_at, created_at
-  FROM data_export_jobs`;
-
-function ownerPredicate(offset = 1): string {
-  return `actor_type = $${offset}
-    AND actor_session_id IS NOT DISTINCT FROM $${offset + 1}`;
-}
-
-function ownerParameters(owner: DataExportOwner): readonly unknown[] {
-  return [owner.actorType, owner.actorSessionId];
-}
+type ExportJobRow = Selectable<Database["data_export_jobs"]>;
 
 function jobStatus(row: ExportJobRow, now: Date): DataExportJobStatus {
   if (row.status === "revoked") return "revoked";
-  return row.expires_at.getTime() <= now.getTime() ? "expired" : row.status;
+  return row.expires_at.getTime() <= now.getTime()
+    ? "expired"
+    : (row.status as DataExportJobStatus);
 }
 
 function jobView(row: ExportJobRow, now: Date): DataExportJob {
@@ -132,57 +58,13 @@ function jobView(row: ExportJobRow, now: Date): DataExportJob {
   };
 }
 
-function messageView(row: MessageRow): DataExportMessage {
-  return {
-    revisionState: row.revision_state,
-    editedAt: row.edited_at?.toISOString() ?? null,
-    ...(row.reply_to ? { replyTo: row.reply_to } : {}),
-    id: row.id,
-    providerMessageId: row.provider_message_id,
-    chatId: row.chat_id,
-    providerChatId: row.provider_chat_id,
-    chatDisplayName: row.chat_display_name,
-    senderId: row.sender_id,
-    sentAt: row.sent_at.toISOString(),
-    body: row.body,
-    contentType: row.content_type,
-    isFromMe: row.is_from_me,
-    attachments: Array.isArray(row.attachments) ? row.attachments : [],
-    linkPreview: {
-      status: row.link_preview_status,
-      errorCode: row.link_preview_error_code,
-      items: Array.isArray(row.link_previews) ? row.link_previews : [],
-    },
-    contentRedactedAt: row.content_redacted_at?.toISOString() ?? null,
-    createdAt: row.created_at.toISOString(),
-  };
-}
-
-function executionView(row: ExecutionRow): DataExportExecution {
-  return {
-    id: row.id,
-    sourceMessageId: row.source_message_id,
-    triggerId: row.trigger_id,
-    triggerName: row.trigger_name,
-    workflowId: row.workflow_id,
-    workflowName: row.workflow_name,
-    workflowVersion: row.workflow_version,
-    correlationId: row.correlation_id,
-    status: row.status,
-    currentNodeId: row.current_node_id,
-    errorCode: row.error_code,
-    nextRetryAt: row.next_retry_at?.toISOString() ?? null,
-    startedAt: row.started_at?.toISOString() ?? null,
-    completedAt: row.completed_at?.toISOString() ?? null,
-    createdAt: row.created_at.toISOString(),
-  };
-}
-
 export class PostgresDataExportRepository implements DataExportRepository {
   private readonly pool: Pool;
+  private readonly db: Kysely<Database>;
 
   constructor(databaseUrl: string, queryTimeoutMs?: number) {
     this.pool = createPostgresPool(databaseUrl, 5, queryTimeoutMs);
+    this.db = createKysely(this.pool);
   }
 
   async createPreview(input: {
@@ -194,28 +76,27 @@ export class PostgresDataExportRepository implements DataExportRepository {
     maxRecords: number;
     maxEstimatedBytes: number;
   }): Promise<DataExportPreviewResult> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
-        "SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))",
+    return this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))`.execute(
+        trx,
       );
-      const chat = await client.query<{ id: string }>(
-        "SELECT id FROM chats WHERE id = $1 AND enabled = TRUE",
-        [input.scope.chatId],
-      );
-      if (chat.rowCount === 0) {
-        await client.query("ROLLBACK");
+      const chat = await trx
+        .selectFrom("chats")
+        .select("id")
+        .where("id", "=", input.scope.chatId)
+        .where("enabled", "=", true)
+        .executeTakeFirst();
+      if (chat === undefined) {
         return { status: "scope-unavailable" };
       }
 
       const includeMessages = input.scope.types.includes("messages");
       const includeExecutions = input.scope.types.includes("executions");
       const messageStats = includeMessages
-        ? await this.messageCount(client, input.scope, input.snapshotAt)
+        ? await this.messageCount(trx, input.scope, input.snapshotAt)
         : { recordCount: 0, estimatedBytes: 0 };
       const executionStats = includeExecutions
-        ? await this.executionCount(client, input.scope, input.snapshotAt)
+        ? await this.executionCount(trx, input.scope, input.snapshotAt)
         : { recordCount: 0, estimatedBytes: 0 };
       const recordCount = messageStats.recordCount + executionStats.recordCount;
       const estimatedBytes =
@@ -224,51 +105,31 @@ export class PostgresDataExportRepository implements DataExportRepository {
         recordCount > input.maxRecords ||
         estimatedBytes > input.maxEstimatedBytes
       ) {
-        await client.query("ROLLBACK");
         return { status: "too-large", recordCount, estimatedBytes };
       }
 
-      const result = await client.query<ExportJobRow>(
-        `INSERT INTO data_export_jobs (
-           id, actor_type, actor_session_id, chat_id, sent_from, sent_to,
-           include_messages, include_executions, snapshot_at, message_count,
-           execution_count, estimated_bytes, status, expires_at
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-           'awaiting-confirmation', $13
-         )
-         RETURNING id, chat_id, sent_from, sent_to, include_messages,
-                   include_executions, snapshot_at, message_count,
-                   execution_count, estimated_bytes, status, expires_at,
-                   confirmed_at, downloaded_at, revoked_at, created_at`,
-        [
-          input.id,
-          input.owner.actorType,
-          input.owner.actorSessionId,
-          input.scope.chatId,
-          input.scope.sentFrom,
-          input.scope.sentTo,
-          includeMessages,
-          includeExecutions,
-          input.snapshotAt,
-          messageStats.recordCount,
-          executionStats.recordCount,
-          estimatedBytes,
-          input.expiresAt,
-        ],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
-      if (row === undefined) {
-        throw new Error("The data export preview could not be read.");
-      }
+      const row = await trx
+        .insertInto("data_export_jobs")
+        .values({
+          id: input.id,
+          actor_type: input.owner.actorType,
+          actor_session_id: input.owner.actorSessionId,
+          chat_id: input.scope.chatId,
+          sent_from: input.scope.sentFrom,
+          sent_to: input.scope.sentTo,
+          include_messages: includeMessages,
+          include_executions: includeExecutions,
+          snapshot_at: input.snapshotAt,
+          message_count: messageStats.recordCount,
+          execution_count: executionStats.recordCount,
+          estimated_bytes: estimatedBytes,
+          status: "awaiting-confirmation",
+          expires_at: input.expiresAt,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
       return { status: "ok", value: jobView(row, input.snapshotAt) };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async listJobs(
@@ -279,23 +140,25 @@ export class PostgresDataExportRepository implements DataExportRepository {
       cursor: { timestamp: Date; id: string } | null;
     },
   ): Promise<readonly DataExportJob[]> {
-    const result = await this.pool.query<ExportJobRow>(
-      `${exportJobSelect}
-       WHERE ${ownerPredicate()}
-         AND (
-           $3::timestamptz IS NULL
-           OR (created_at, id) < ($3::timestamptz, $4::uuid)
-         )
-       ORDER BY created_at DESC, id DESC
-       LIMIT $5`,
-      [
-        ...ownerParameters(owner),
-        options.cursor?.timestamp.toISOString() ?? null,
-        options.cursor?.id ?? null,
-        options.limit,
-      ],
-    );
-    return result.rows.map((row) => jobView(row, now));
+    let query = this.db
+      .selectFrom("data_export_jobs")
+      .selectAll()
+      .where("actor_type", "=", owner.actorType)
+      .where(
+        sql<boolean>`actor_session_id IS NOT DISTINCT FROM ${owner.actorSessionId}`,
+      )
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .limit(options.limit);
+
+    if (options.cursor !== null) {
+      query = query.where(
+        sql<boolean>`(created_at, id) < (${options.cursor.timestamp.toISOString()}::timestamptz, ${options.cursor.id}::uuid)`,
+      );
+    }
+
+    const rows = await query.execute();
+    return rows.map((row) => jobView(row, now));
   }
 
   async confirmJob(input: {
@@ -306,28 +169,19 @@ export class PostgresDataExportRepository implements DataExportRepository {
     now: Date;
     expiresAt: Date;
   }): Promise<DataExportMutationResult> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
-        "SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))",
+    return this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))`.execute(
+        trx,
       );
       const selected = await this.selectOwnedForUpdate(
-        client,
+        trx,
         input.id,
         input.owner,
       );
-      if (selected === null) {
-        await client.query("ROLLBACK");
-        return { status: "not-found" };
-      }
+      if (selected === null) return { status: "not-found" };
       const view = jobView(selected, input.now);
-      if (view.status === "expired") {
-        await client.query("ROLLBACK");
-        return { status: "expired" };
-      }
+      if (view.status === "expired") return { status: "expired" };
       if (view.status !== "awaiting-confirmation") {
-        await client.query("ROLLBACK");
         return {
           status: "conflict",
           reason: "The export is no longer awaiting confirmation.",
@@ -337,34 +191,23 @@ export class PostgresDataExportRepository implements DataExportRepository {
         view.recordCount !== input.expectedRecordCount ||
         selected.snapshot_at.getTime() !== input.expectedSnapshotAt.getTime()
       ) {
-        await client.query("ROLLBACK");
         return {
           status: "conflict",
           reason: "The export preview changed; create a new preview.",
         };
       }
-      const result = await client.query<ExportJobRow>(
-        `UPDATE data_export_jobs
-         SET status = 'ready', confirmed_at = $2, expires_at = $3
-         WHERE id = $1
-         RETURNING id, chat_id, sent_from, sent_to, include_messages,
-                   include_executions, snapshot_at, message_count,
-                   execution_count, estimated_bytes, status, expires_at,
-                   confirmed_at, downloaded_at, revoked_at, created_at`,
-        [input.id, input.now, input.expiresAt],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
-      if (row === undefined) {
-        throw new Error("The confirmed data export could not be read.");
-      }
+      const row = await trx
+        .updateTable("data_export_jobs")
+        .set({
+          status: "ready",
+          confirmed_at: input.now,
+          expires_at: input.expiresAt,
+        })
+        .where("id", "=", input.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
       return { status: "ok", value: jobView(row, input.now) };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async revokeJob(input: {
@@ -372,49 +215,24 @@ export class PostgresDataExportRepository implements DataExportRepository {
     owner: DataExportOwner;
     now: Date;
   }): Promise<DataExportMutationResult> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    return this.db.transaction().execute(async (trx) => {
       const selected = await this.selectOwnedForUpdate(
-        client,
+        trx,
         input.id,
         input.owner,
       );
-      if (selected === null) {
-        await client.query("ROLLBACK");
-        return { status: "not-found" };
-      }
+      if (selected === null) return { status: "not-found" };
       const view = jobView(selected, input.now);
-      if (view.status === "expired") {
-        await client.query("ROLLBACK");
-        return { status: "expired" };
-      }
-      if (view.status === "revoked") {
-        await client.query("ROLLBACK");
-        return { status: "ok", value: view };
-      }
-      const result = await client.query<ExportJobRow>(
-        `UPDATE data_export_jobs
-         SET status = 'revoked', revoked_at = $2
-         WHERE id = $1
-         RETURNING id, chat_id, sent_from, sent_to, include_messages,
-                   include_executions, snapshot_at, message_count,
-                   execution_count, estimated_bytes, status, expires_at,
-                   confirmed_at, downloaded_at, revoked_at, created_at`,
-        [input.id, input.now],
-      );
-      await client.query("COMMIT");
-      const row = result.rows[0];
-      if (row === undefined) {
-        throw new Error("The revoked data export could not be read.");
-      }
+      if (view.status === "expired") return { status: "expired" };
+      if (view.status === "revoked") return { status: "ok", value: view };
+      const row = await trx
+        .updateTable("data_export_jobs")
+        .set({ status: "revoked", revoked_at: input.now })
+        .where("id", "=", input.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
       return { status: "ok", value: jobView(row, input.now) };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async readJob(input: {
@@ -422,54 +240,36 @@ export class PostgresDataExportRepository implements DataExportRepository {
     owner: DataExportOwner;
     now: Date;
   }): Promise<DataExportReadResult> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
-        "SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))",
+    return this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock_shared(hashtext('bubblepilot-message-content'))`.execute(
+        trx,
       );
-      const row = await this.selectOwnedForUpdate(
-        client,
-        input.id,
-        input.owner,
-      );
-      if (row === null) {
-        await client.query("ROLLBACK");
-        return { status: "not-found" };
-      }
+      const row = await this.selectOwnedForUpdate(trx, input.id, input.owner);
+      if (row === null) return { status: "not-found" };
       const job = jobView(row, input.now);
-      if (job.status === "expired") {
-        await client.query("ROLLBACK");
-        return { status: "expired" };
-      }
-      if (job.status !== "ready") {
-        await client.query("ROLLBACK");
-        return { status: "not-ready" };
-      }
+      if (job.status === "expired") return { status: "expired" };
+      if (job.status !== "ready") return { status: "not-ready" };
 
-      const chat = await client.query<{ id: string }>(
-        "SELECT id FROM chats WHERE id = $1 AND enabled = TRUE",
-        [job.scope.chatId],
-      );
-      if (chat.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return { status: "scope-unavailable" };
-      }
-      const content = await this.readContent(client, job);
+      const chat = await trx
+        .selectFrom("chats")
+        .select("id")
+        .where("id", "=", job.scope.chatId)
+        .where("enabled", "=", true)
+        .executeTakeFirst();
+      if (chat === undefined) return { status: "scope-unavailable" };
+
+      const content = await this.readContent(trx, job);
       if (
         content.messages.length !== job.messageCount ||
         content.executions.length !== job.executionCount
       ) {
-        await client.query("ROLLBACK");
         return { status: "conflict" };
       }
-      await client.query(
-        `UPDATE data_export_jobs
-         SET downloaded_at = COALESCE(downloaded_at, $2)
-         WHERE id = $1`,
-        [job.id, input.now],
-      );
-      await client.query("COMMIT");
+      await trx
+        .updateTable("data_export_jobs")
+        .set({ downloaded_at: sql`COALESCE(downloaded_at, ${input.now})` })
+        .where("id", "=", job.id)
+        .execute();
       return {
         status: "ok",
         job: {
@@ -478,17 +278,12 @@ export class PostgresDataExportRepository implements DataExportRepository {
         },
         content,
       };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async isReady(): Promise<boolean> {
     try {
-      await this.pool.query("SELECT 1");
+      await sql`SELECT 1`.execute(this.db);
       return true;
     } catch {
       return false;
@@ -496,29 +291,31 @@ export class PostgresDataExportRepository implements DataExportRepository {
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    await this.db.destroy();
   }
 
   private async messageCount(
-    client: PoolClient,
+    trx: Transaction<Database>,
     scope: DataExportScope,
     snapshotAt: Date,
   ): Promise<{ recordCount: number; estimatedBytes: number }> {
-    const result = await client.query<CountRow>(
-      `SELECT COUNT(*)::bigint AS record_count,
-              COALESCE(SUM(
-                OCTET_LENGTH(COALESCE(m.body, ''))
-                + OCTET_LENGTH(m.attachments::text)
-                + OCTET_LENGTH(m.link_previews::text) + 512
-              ), 0)::bigint AS estimated_bytes
-       FROM messages m
-       INNER JOIN chats c ON c.id = m.chat_id
-       WHERE c.id = $1 AND c.enabled = TRUE
-         AND m.sent_at >= $2 AND m.sent_at <= $3
-         AND m.created_at <= $4`,
-      [scope.chatId, scope.sentFrom, scope.sentTo, snapshotAt],
-    );
-    const row = result.rows[0];
+    const row = await trx
+      .selectFrom("messages as m")
+      .innerJoin("chats as c", "c.id", "m.chat_id")
+      .select([
+        sql<string>`COUNT(*)::bigint`.as("record_count"),
+        sql<string>`COALESCE(SUM(
+          OCTET_LENGTH(COALESCE(m.body, ''))
+          + OCTET_LENGTH(m.attachments::text)
+          + OCTET_LENGTH(m.link_previews::text) + 512
+        ), 0)::bigint`.as("estimated_bytes"),
+      ])
+      .where("c.id", "=", scope.chatId)
+      .where("c.enabled", "=", true)
+      .where("m.sent_at", ">=", new Date(scope.sentFrom))
+      .where("m.sent_at", "<=", new Date(scope.sentTo))
+      .where("m.created_at", "<=", snapshotAt)
+      .executeTakeFirst();
     return {
       recordCount: Number(row?.record_count ?? 0),
       estimatedBytes: Number(row?.estimated_bytes ?? 0),
@@ -526,22 +323,25 @@ export class PostgresDataExportRepository implements DataExportRepository {
   }
 
   private async executionCount(
-    client: PoolClient,
+    trx: Transaction<Database>,
     scope: DataExportScope,
     snapshotAt: Date,
   ): Promise<{ recordCount: number; estimatedBytes: number }> {
-    const result = await client.query<CountRow>(
-      `SELECT COUNT(*)::bigint AS record_count,
-              (COUNT(*) * 1024)::bigint AS estimated_bytes
-       FROM workflow_executions e
-       INNER JOIN messages m ON m.id = e.source_message_id
-       INNER JOIN chats c ON c.id = m.chat_id
-       WHERE c.id = $1 AND c.enabled = TRUE
-         AND m.sent_at >= $2 AND m.sent_at <= $3
-         AND m.created_at <= $4 AND e.created_at <= $4`,
-      [scope.chatId, scope.sentFrom, scope.sentTo, snapshotAt],
-    );
-    const row = result.rows[0];
+    const row = await trx
+      .selectFrom("workflow_executions as e")
+      .innerJoin("messages as m", "m.id", "e.source_message_id")
+      .innerJoin("chats as c", "c.id", "m.chat_id")
+      .select([
+        sql<string>`COUNT(*)::bigint`.as("record_count"),
+        sql<string>`(COUNT(*) * 1024)::bigint`.as("estimated_bytes"),
+      ])
+      .where("c.id", "=", scope.chatId)
+      .where("c.enabled", "=", true)
+      .where("m.sent_at", ">=", new Date(scope.sentFrom))
+      .where("m.sent_at", "<=", new Date(scope.sentTo))
+      .where("m.created_at", "<=", snapshotAt)
+      .where("e.created_at", "<=", snapshotAt)
+      .executeTakeFirst();
     return {
       recordCount: Number(row?.record_count ?? 0),
       estimatedBytes: Number(row?.estimated_bytes ?? 0),
@@ -549,74 +349,148 @@ export class PostgresDataExportRepository implements DataExportRepository {
   }
 
   private async selectOwnedForUpdate(
-    client: PoolClient,
+    trx: Transaction<Database>,
     id: string,
     owner: DataExportOwner,
   ): Promise<ExportJobRow | null> {
-    const result = await client.query<ExportJobRow>(
-      `${exportJobSelect}
-       WHERE id = $1 AND ${ownerPredicate(2)}
-       FOR UPDATE`,
-      [id, ...ownerParameters(owner)],
-    );
-    return result.rows[0] ?? null;
+    const row = await trx
+      .selectFrom("data_export_jobs")
+      .selectAll()
+      .where("id", "=", id)
+      .where("actor_type", "=", owner.actorType)
+      .where(
+        sql<boolean>`actor_session_id IS NOT DISTINCT FROM ${owner.actorSessionId}`,
+      )
+      .forUpdate()
+      .executeTakeFirst();
+    return row ?? null;
   }
 
   private async readContent(
-    client: PoolClient,
+    trx: Transaction<Database>,
     job: DataExportJob,
   ): Promise<DataExportContent> {
-    const messages = job.scope.types.includes("messages")
-      ? await client.query<MessageRow>(
-          `SELECT m.id, m.provider_message_id, m.chat_id, c.provider_chat_id,
-                  c.display_name AS chat_display_name, m.sender_id, m.sent_at,
-                  m.body, m.content_type, m.is_from_me, m.attachments,
-                  m.revision_state,m.edited_at,message_reply_preview(m.id,0,m.message_index) AS reply_to,
-                  m.link_preview_status, m.link_previews,
-                  m.link_preview_error_code,
-                  m.content_redacted_at, m.created_at
-           FROM messages m
-           INNER JOIN chats c ON c.id = m.chat_id
-           WHERE c.id = $1 AND c.enabled = TRUE
-             AND m.sent_at >= $2 AND m.sent_at <= $3
-             AND m.created_at <= $4
-           ORDER BY m.sent_at, m.id`,
-          [
-            job.scope.chatId,
-            job.scope.sentFrom,
-            job.scope.sentTo,
-            job.snapshotAt,
-          ],
-        )
-      : { rows: [] as MessageRow[] };
-    const executions = job.scope.types.includes("executions")
-      ? await client.query<ExecutionRow>(
-          `SELECT e.id, e.source_message_id, e.trigger_id,
-                  t.name AS trigger_name, w.id AS workflow_id,
-                  w.name AS workflow_name, v.version AS workflow_version,
-                  e.correlation_id, e.status, e.current_node_id, e.error_code,
-                  e.next_retry_at, e.started_at, e.completed_at, e.created_at
-           FROM workflow_executions e
-           INNER JOIN messages m ON m.id = e.source_message_id
-           INNER JOIN chats c ON c.id = m.chat_id
-           INNER JOIN bot_triggers t ON t.id = e.trigger_id
-           INNER JOIN workflow_versions v ON v.id = e.workflow_version_id
-           INNER JOIN workflows w ON w.id = v.workflow_id
-           WHERE c.id = $1 AND c.enabled = TRUE
-             AND m.sent_at >= $2 AND m.sent_at <= $3
-             AND m.created_at <= $4 AND e.created_at <= $4
-           ORDER BY e.created_at, e.id`,
-          [
-            job.scope.chatId,
-            job.scope.sentFrom,
-            job.scope.sentTo,
-            job.snapshotAt,
-          ],
-        )
-      : { rows: [] as ExecutionRow[] };
-    return {
-      messages: messages.rows.map(messageView),
-      executions: executions.rows.map(executionView),
-    };
+    const messages: DataExportMessage[] = job.scope.types.includes("messages")
+      ? (
+          await trx
+            .selectFrom("messages as m")
+            .innerJoin("chats as c", "c.id", "m.chat_id")
+            .select([
+              "m.id",
+              "m.provider_message_id",
+              "m.chat_id",
+              "c.provider_chat_id",
+              "c.display_name as chat_display_name",
+              "m.sender_id",
+              "m.sent_at",
+              "m.body",
+              "m.content_type",
+              "m.is_from_me",
+              "m.attachments",
+              "m.revision_state",
+              "m.edited_at",
+              sql<ReplyPreview | null>`message_reply_preview(m.id,0,m.message_index)`.as(
+                "reply_to",
+              ),
+              "m.link_preview_status",
+              "m.link_previews",
+              "m.link_preview_error_code",
+              "m.content_redacted_at",
+              "m.created_at",
+            ])
+            .where("c.id", "=", job.scope.chatId)
+            .where("c.enabled", "=", true)
+            .where("m.sent_at", ">=", new Date(job.scope.sentFrom))
+            .where("m.sent_at", "<=", new Date(job.scope.sentTo))
+            .where("m.created_at", "<=", new Date(job.snapshotAt))
+            .orderBy("m.sent_at", "asc")
+            .orderBy("m.id", "asc")
+            .execute()
+        ).map((row) => ({
+          revisionState: row.revision_state as RevisionState,
+          editedAt: row.edited_at?.toISOString() ?? null,
+          ...(row.reply_to ? { replyTo: row.reply_to } : {}),
+          id: row.id,
+          providerMessageId: row.provider_message_id,
+          chatId: row.chat_id,
+          providerChatId: row.provider_chat_id,
+          chatDisplayName: row.chat_display_name,
+          senderId: row.sender_id,
+          sentAt: row.sent_at.toISOString(),
+          body: row.body,
+          contentType: row.content_type,
+          isFromMe: row.is_from_me,
+          attachments: Array.isArray(row.attachments) ? row.attachments : [],
+          linkPreview: {
+            status: row.link_preview_status,
+            errorCode: row.link_preview_error_code,
+            items: Array.isArray(row.link_previews) ? row.link_previews : [],
+          },
+          contentRedactedAt: row.content_redacted_at?.toISOString() ?? null,
+          createdAt: row.created_at.toISOString(),
+        }))
+      : [];
+
+    const executions: DataExportExecution[] = job.scope.types.includes(
+      "executions",
+    )
+      ? (
+          await trx
+            .selectFrom("workflow_executions as e")
+            .innerJoin("messages as m", "m.id", "e.source_message_id")
+            .innerJoin("chats as c", "c.id", "m.chat_id")
+            .innerJoin("bot_triggers as t", "t.id", "e.trigger_id")
+            .innerJoin(
+              "workflow_versions as v",
+              "v.id",
+              "e.workflow_version_id",
+            )
+            .innerJoin("workflows as w", "w.id", "v.workflow_id")
+            .select([
+              "e.id",
+              "e.source_message_id",
+              "e.trigger_id",
+              "t.name as trigger_name",
+              "w.id as workflow_id",
+              "w.name as workflow_name",
+              "v.version as workflow_version",
+              "e.correlation_id",
+              "e.status",
+              "e.current_node_id",
+              "e.error_code",
+              "e.next_retry_at",
+              "e.started_at",
+              "e.completed_at",
+              "e.created_at",
+            ])
+            .where("c.id", "=", job.scope.chatId)
+            .where("c.enabled", "=", true)
+            .where("m.sent_at", ">=", new Date(job.scope.sentFrom))
+            .where("m.sent_at", "<=", new Date(job.scope.sentTo))
+            .where("m.created_at", "<=", new Date(job.snapshotAt))
+            .where("e.created_at", "<=", new Date(job.snapshotAt))
+            .orderBy("e.created_at", "asc")
+            .orderBy("e.id", "asc")
+            .execute()
+        ).map((row) => ({
+          id: row.id,
+          sourceMessageId: row.source_message_id!,
+          triggerId: row.trigger_id,
+          triggerName: row.trigger_name,
+          workflowId: row.workflow_id,
+          workflowName: row.workflow_name,
+          workflowVersion: row.workflow_version,
+          correlationId: row.correlation_id,
+          status: row.status,
+          currentNodeId: row.current_node_id,
+          errorCode: row.error_code,
+          nextRetryAt: row.next_retry_at?.toISOString() ?? null,
+          startedAt: row.started_at?.toISOString() ?? null,
+          completedAt: row.completed_at?.toISOString() ?? null,
+          createdAt: row.created_at.toISOString(),
+        }))
+      : [];
+
+    return { messages, executions };
   }
 }

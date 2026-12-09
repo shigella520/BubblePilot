@@ -10,8 +10,8 @@ import { ChatQueryRepository } from "./chat-query-repository.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { createPostgresPool } from "../shared/postgres-pool.js";
-import { SettingsCipher } from "../integrations/bluebubbles/settings-cipher.js";
-import { ApplicationError } from "../../app/errors.js";
+import { SettingsCipher } from "../shared/settings-cipher.js";
+import { ApplicationError } from "../shared/errors.js";
 import {
   contentHash,
   keywordTokens,

@@ -3,7 +3,7 @@ import {
   initialAttachmentCatalogue,
   type AttachmentContextMessage,
 } from "./attachment-catalogue.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import type { AiToolDefinition } from "../ai/ai-types.js";
 import { randomUUID } from "node:crypto";
 import type { MessageAttachment } from "../ingestion/message-envelope.js";
@@ -11,7 +11,6 @@ import type {
   ChatImageScope,
   ChatImageSourceRepository,
 } from "../ai/chat-image-source.js";
-import type { BlueBubblesAttachmentDownloader } from "../integrations/bluebubbles/attachment-download.js";
 import type { AgentToolRegistry } from "../ai/agent-tool-registry.js";
 import type { AgentToolContext } from "../ai/agent-budget.js";
 import type { PluginSession } from "../plugins/plugin-session.js";
@@ -31,6 +30,7 @@ import {
   attachmentPageSize,
   attachmentReferenceLimit,
   attachmentLimitsSchema,
+  type AttachmentDownloader,
   type AttachmentHandling,
   type AttachmentLimits,
   type AttachmentListing,
@@ -130,10 +130,7 @@ export class AttachmentSession {
     plugins: PluginSession,
     private readonly sources: Pick<ChatImageSourceRepository, "resolve"> &
       Partial<Pick<ChatImageSourceRepository, "authorized">>,
-    private readonly downloader: Pick<
-      BlueBubblesAttachmentDownloader,
-      "download"
-    >,
+    private readonly downloader: AttachmentDownloader,
     private readonly storage: AttachmentStore,
   ) {
     if (input.config?.enabled)

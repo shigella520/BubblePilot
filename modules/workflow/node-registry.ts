@@ -19,6 +19,7 @@ import {
   aiChatInputPayloadBytes,
 } from "../ai/input-payload.js";
 export { aiChatInputPayloadBytes } from "../ai/input-payload.js";
+import { createAttachmentAgentCapability } from "../attachments/attachment-agent-capability.js";
 import { attachmentContextMessage } from "../attachments/attachment-catalogue.js";
 import { replyGuidance } from "../archive/message-revision.js";
 import type { TaskService } from "../scheduled-tasks/task-service.js";
@@ -40,7 +41,7 @@ import {
   messageAuthor,
   type BotIdentity,
 } from "../identity/bot-identity.js";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { AiRoutingService } from "../ai/ai-routing-service.js";
 import { AgentRunner } from "../ai/agent-runner.js";
 import type { AiChatMessage, AiImageContentPart } from "../ai/ai-types.js";
@@ -843,7 +844,17 @@ class AiChatNodeHandler extends BaseNodeHandler {
     private readonly tasks?: TaskService,
   ) {
     super();
-    this.agent = agent ?? new AgentRunner(routing);
+    this.agent =
+      agent ??
+      new AgentRunner(
+        routing,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { attachments: createAttachmentAgentCapability() },
+      );
   }
 
   override failureTarget(node: WorkflowNode): string | null {

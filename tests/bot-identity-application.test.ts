@@ -3,7 +3,7 @@ import { InMemoryAuthRepository } from "./support/in-memory-auth-repository.js";
 import { describe, it, expect, vi } from "vitest";
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
-import { hashPassword } from "../app/security.js";
+import { hashPassword } from "../modules/shared/security.js";
 import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import { InMemoryArchiveRepository } from "./support/in-memory-archive-repository.js";
 const apiAccessToken = "fictional-api-access-token-32-chars-long";

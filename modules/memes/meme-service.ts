@@ -1,4 +1,4 @@
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import { randomUUID } from "node:crypto";
 import type { AiRepository } from "../ai/ai-repository.js";
 import type { AiRoutingService } from "../ai/ai-routing-service.js";

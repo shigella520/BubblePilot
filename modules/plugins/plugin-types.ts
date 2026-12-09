@@ -1,6 +1,6 @@
 import type { ToolSyncRecord } from "./plugin-tool-sync.js";
 import { z } from "zod";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import type { AiToolDefinition } from "../ai/ai-types.js";
 export const pluginLimits = {
   archiveBytes: 10 * 1024 * 1024,

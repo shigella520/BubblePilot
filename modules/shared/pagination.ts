@@ -89,3 +89,20 @@ export function decodeChatMonitoringCursor(
     );
   }
 }
+
+export function cursorPage<T>(
+  rows: readonly T[],
+  limit: number,
+  cursorOf: (item: T) => { timestamp: string; id: string },
+): { data: readonly T[]; page: { nextCursor: string | null } } {
+  const hasMore = rows.length > limit;
+  const items = hasMore ? rows.slice(0, limit) : rows;
+  const last = items.at(-1);
+  return {
+    data: items,
+    page: {
+      nextCursor:
+        hasMore && last !== undefined ? encodeCursor(cursorOf(last)) : null,
+    },
+  };
+}

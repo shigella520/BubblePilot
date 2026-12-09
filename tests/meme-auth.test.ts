@@ -2,7 +2,7 @@
 import { it, expect, vi } from "vitest";
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
-import { hashPassword } from "../app/security.js";
+import { hashPassword } from "../modules/shared/security.js";
 import { AuthService } from "../modules/auth/auth-service.js";
 import { InMemoryAuthRepository } from "./support/in-memory-auth-repository.js";
 import { InMemoryArchiveRepository } from "./support/in-memory-archive-repository.js";

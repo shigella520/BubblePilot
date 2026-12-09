@@ -51,3 +51,11 @@ export class AttachmentError extends Error {
     super(code);
   }
 }
+
+export interface AttachmentDownloader {
+  download(
+    id: string,
+    signal: AbortSignal,
+    options?: { original?: boolean },
+  ): Promise<Response>;
+}

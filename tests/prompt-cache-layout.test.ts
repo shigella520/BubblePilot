@@ -1,6 +1,8 @@
 import { load } from "cheerio";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAttachmentAgentCapability } from "../modules/attachments/attachment-agent-capability.js";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import {
@@ -334,9 +336,10 @@ async function setup(apiKind: AiApiKind, useTool = false, answer = "虚构回答
     undefined,
     undefined,
     undefined,
-    undefined,
-    undefined,
-    service,
+    {
+      plugins: createPluginAgentCapability(service),
+      attachments: createAttachmentAgentCapability(),
+    },
   );
   const registry = createDefaultNodeRegistry(
     new InMemoryWorkflowRepository(),

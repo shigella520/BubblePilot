@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-import { hashJson, sha256 } from "../../../app/canonical-json.js";
-import { InvalidWebhookError } from "../../../app/errors.js";
+import { hashJson, sha256 } from "../../shared/canonical-json.js";
+import { InvalidWebhookError } from "../../shared/errors.js";
 import {
   MESSAGE_ENVELOPE_SCHEMA_VERSION,
   type MessageAttachment,

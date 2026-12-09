@@ -17,7 +17,7 @@ import {
 
 import { buildApplication } from "../app/application.js";
 import type { AppConfig } from "../app/config.js";
-import { hashPassword } from "../app/security.js";
+import { hashPassword } from "../modules/shared/security.js";
 import { AiManagementService } from "../modules/ai/ai-management-service.js";
 import type { AiClient } from "../modules/ai/openai-compatible-client.js";
 import { EnvironmentSecretResolver } from "../modules/ai/secret-resolver.js";

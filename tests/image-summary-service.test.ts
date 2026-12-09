@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { sha256 } from "../app/canonical-json.js";
+import { sha256 } from "../modules/shared/canonical-json.js";
 import type { AiRepository } from "../modules/ai/ai-repository.js";
 import { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import { OpenAiCompatibleClient } from "../modules/ai/openai-compatible-client.js";

@@ -1,4 +1,4 @@
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import { z } from "zod";
 
 /** pgvector HNSW limits: vector ≤ 2000 dimensions, halfvec ≤ 4000. */

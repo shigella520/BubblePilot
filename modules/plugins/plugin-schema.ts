@@ -9,7 +9,7 @@ import {
   strictToolParameters,
   ToolSchemaError,
 } from "../ai/tool-schema.js";
-import { ApplicationError } from "../../app/errors.js";
+import { ApplicationError } from "../shared/errors.js";
 import { pluginError } from "./plugin-types.js";
 
 /** Each contract has an isolated reference registry. No remote schema loading or mutation. */

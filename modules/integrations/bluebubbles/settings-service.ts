@@ -1,5 +1,5 @@
-import { secretsEqual } from "../../../app/security.js";
-import type { SettingsCipher } from "./settings-cipher.js";
+import { secretsEqual } from "../../shared/security.js";
+import type { SettingsCipher } from "../../shared/settings-cipher.js";
 import type { BlueBubblesSettingsRepository } from "./settings-repository.js";
 import type {
   BlueBubblesRuntimeSettings,

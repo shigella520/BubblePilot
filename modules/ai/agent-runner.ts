@@ -1,44 +1,28 @@
 import {
   concurrentRequests,
   waitForToolOrder,
-} from "../workflow/execution-lane.js";
+} from "../shared/execution-lane.js";
 import { promptText } from "./prompt-xml.js";
 import { RunImageSession } from "./run-image-session.js";
-import {
-  GeneratedImageSession,
-  replyAttachmentGuidance,
-} from "../generated-images/image-session.js";
-import type { GeneratedImageStore } from "../generated-images/image-store.js";
 import {
   toolImageProtocol,
   toolImageSupplement,
 } from "./tool-image-session.js";
 import { normalizeWebSearchPolicy } from "./web-search-policy.js";
 import {
-  initialAttachmentCatalogue,
-  attachmentCatalogueGuidance,
-} from "../attachments/attachment-catalogue.js";
-import {
   AI_CHAT_INPUT_HARD_PAYLOAD_BYTES,
   aiChatInputPayloadBytes,
 } from "./input-payload.js";
 import { replyGuidance } from "../archive/message-revision.js";
-import { chatCountDiagnostics } from "../memory/chat-count-diagnostics.js";
-import type { AttachmentService } from "../attachments/attachment-service.js";
-import {
-  attachmentGuidanceFor,
-  type AttachmentSession,
-} from "../attachments/attachment-session.js";
 import { safeBuiltinFailureCode } from "./tool-failure-code.js";
-import { pluginGuidance } from "../plugins/plugin-guidance.js";
-import { PluginSession } from "../plugins/plugin-session.js";
-import type { PluginService } from "../plugins/plugin-service.js";
 import { restoreToolArguments } from "./tool-schema.js";
 import { chatImageProtocol } from "./chat-image-session.js";
-import { memeProtocol } from "../memes/meme-protocol.js";
-import { memeDiagnostics } from "../memes/meme-diagnostics.js";
-import { MemeToolSession } from "../memes/meme-tools.js";
-import type { MemeRepository } from "../memes/meme-types.js";
+import type {
+  AgentAttachmentSession,
+  AgentGeneratedImageSession,
+  AgentPluginSession,
+  AgentRunnerCapabilities,
+} from "./agent-capabilities.js";
 import {
   AgentBudget,
   AgentToolTimeout,
@@ -53,13 +37,7 @@ import {
   AgentToolRegistry,
   isReadOnlyAgentTool,
 } from "./agent-tool-registry.js";
-import {
-  memoryTools,
-  memoryToolsSharedProtocol,
-  stripHistoricalCitationMarkers,
-  type MemoryService,
-} from "../memory/memory-service.js";
-import { sha256 } from "../../app/canonical-json.js";
+import { sha256 } from "../shared/canonical-json.js";
 import type { AiRepository } from "./ai-repository.js";
 import type { AiRoutingService } from "./ai-routing-service.js";
 import type {
@@ -197,12 +175,8 @@ export class AgentRunner {
     private readonly repository?: AiRepository,
     private readonly searchSettings?: Pick<WebSearchSettingsService, "resolve">,
     private readonly limits: AgentRunLimits = defaultAgentSettings,
-    private readonly memory?: MemoryService,
     private readonly agentSettings?: Pick<AgentSettingsService, "view">,
-    private readonly memes?: MemeRepository,
-    private readonly plugins?: PluginService,
-    private readonly attachments?: AttachmentService,
-    private readonly generatedImages?: GeneratedImageStore,
+    private readonly capabilities: AgentRunnerCapabilities = {},
   ) {}
 
   async run(request: AiRouteRequest): Promise<AiRouteResult> {
@@ -228,28 +202,28 @@ export class AgentRunner {
       request.imageSession?.visual ??
       new RunImageSession(request.preparedImageInput);
     let result: AiRouteResult;
-    let plugins: PluginSession | undefined;
-    let attachments: AttachmentSession | undefined;
-    let generated: GeneratedImageSession | undefined;
+    let plugins: AgentPluginSession | undefined;
+    let attachments: AgentAttachmentSession | undefined;
+    let generated: AgentGeneratedImageSession | undefined;
     try {
       if (request.pluginIds?.length) {
         if (
-          !this.plugins ||
+          !this.capabilities.plugins ||
           (request.outputFormat !== "text" && !request.idleDecision)
         )
           throw new Error("Plugins unavailable");
-        plugins = await PluginSession.create(this.plugins, request.pluginIds);
+        plugins = await this.capabilities.plugins.create(request.pluginIds);
       }
       if (plugins) budget.snapshot.plugins = plugins.snapshot();
       if (request.attachmentInput) {
         if (
           !plugins ||
-          !this.attachments ||
+          !this.capabilities.attachments?.canCreateSession ||
           request.outputFormat !== "text" ||
           request.idleDecision
         )
           throw new Error("Attachments unavailable");
-        attachments = await this.attachments.create(
+        attachments = await this.capabilities.attachments.create(
           request.attachmentInput,
           plugins,
         );
@@ -257,16 +231,15 @@ export class AgentRunner {
       if (request.imageReplyInput) {
         if (
           !plugins ||
-          !this.generatedImages ||
+          !this.capabilities.generatedImages ||
           request.outputFormat !== "text" ||
           request.idleDecision ||
           request.imageReplyInput.executionId !== request.executionId
         )
           throw new Error("Image reply unavailable");
-        generated = new GeneratedImageSession(
+        generated = this.capabilities.generatedImages.create(
           request.imageReplyInput,
           plugins,
-          this.generatedImages,
         );
       }
       result = await this.runWithBudget(
@@ -317,30 +290,21 @@ export class AgentRunner {
   private async runWithBudget(
     request: AiRouteRequest,
     budget: AgentBudget,
-    plugins?: PluginSession,
-    attachments?: AttachmentSession,
+    plugins?: AgentPluginSession,
+    attachments?: AgentAttachmentSession,
     visual = request.imageSession?.visual ??
       new RunImageSession(request.preparedImageInput),
-    generated?: GeneratedImageSession,
+    generated?: AgentGeneratedImageSession,
   ): Promise<AiRouteResult> {
     const policy = normalizeWebSearchPolicy(request.webSearch);
     const sourceDisplay = request.webSearchSources ?? "full";
-    const scope =
-      request.memoryEvent && request.executionId && this.memory
-        ? request.memoryEvent.idleExecutionId
-          ? await this.memory.repository.scopeForIdle(
-              request.memoryEvent.idleExecutionId,
-              request.memoryEvent.timeZone,
-            )
-          : await this.memory.repository.scopeForEvent(
-              request.memoryEvent.provider,
-              request.memoryEvent.messageId,
-              request.executionId,
-              request.memoryEvent.timeZone,
-            )
-        : null;
     const memory =
-      scope && this.memory ? await this.memory.session(scope) : null;
+      request.memoryEvent && request.executionId && this.capabilities.memory
+        ? await this.capabilities.memory.createSession(
+            request.memoryEvent,
+            request.executionId,
+          )
+        : null;
     const images = request.imageSession;
     if (memory) memory.imagesEnabled = !!images;
     const registry = new AgentToolRegistry();
@@ -373,15 +337,17 @@ export class AgentRunner {
         messages: [
           {
             role: "system",
-            content: replyAttachmentGuidance(generated.boundTargets()),
+            content: generated.guidance,
           },
           ...request.messages,
         ],
       };
       configurationMessageCount += 1;
     }
+    const attachmentCapability = this.capabilities.attachments;
     if (
       attachmentContext &&
+      attachmentCapability &&
       (attachments ||
         attachmentContext.current?.attachments.length ||
         attachmentContext.history.some((m) => m.attachments.length))
@@ -392,10 +358,8 @@ export class AgentRunner {
           {
             role: "system",
             content:
-              attachmentCatalogueGuidance +
-              (attachments
-                ? "\n" + attachmentGuidanceFor(attachments.targetNames())
-                : ""),
+              attachmentCapability.catalogueGuidance +
+              (attachments ? "\n" + attachments.guidance : ""),
           },
           ...request.messages,
         ],
@@ -407,8 +371,12 @@ export class AgentRunner {
       try {
         const catalogue = attachments
           ? await attachments.initialCatalogue(remaining)
-          : await initialAttachmentCatalogue(attachmentContext, remaining);
-        if ("commit" in catalogue) commitCatalogue = catalogue.commit;
+          : await attachmentCapability.initialCatalogue(
+              attachmentContext,
+              remaining,
+            );
+        if ("commit" in catalogue && catalogue.commit)
+          commitCatalogue = catalogue.commit;
         request = {
           ...request,
           messages: [
@@ -433,7 +401,7 @@ export class AgentRunner {
       request = {
         ...request,
         messages: [
-          { role: "system", content: pluginGuidance },
+          { role: "system", content: plugins.guidance },
           ...request.messages,
         ],
       };
@@ -461,29 +429,11 @@ export class AgentRunner {
     const memes =
       request.allowMemes &&
       (request.outputFormat === "text" || request.idleDecision) &&
-      this.memes
-        ? new MemeToolSession(this.memes)
+      this.capabilities.memes
+        ? this.capabilities.memes.create()
         : null;
     memes?.register(registry);
-    if (memory)
-      for (const definition of memoryTools)
-        registry.register({
-          definition,
-          execute: async (args, context) => {
-            let diagnostics: Record<string, unknown> | undefined;
-            const text = await memory.execute(
-              definition.name,
-              args,
-              context,
-              (value) => {
-                diagnostics = { ...value };
-              },
-            );
-            return diagnostics ? { text, diagnostics } : text;
-          },
-          diagnostics: "metadata-only",
-          readOnly: true,
-        });
+    memory?.register(registry);
     if (
       policy === "disabled" &&
       !memory &&
@@ -582,14 +532,14 @@ export class AgentRunner {
           ? ""
           : replyGuidance) +
         "\n" +
-        memoryToolsSharedProtocol +
+        this.capabilities.memory!.sharedProtocol +
         "\nFor Bot utterances use the exact known botWorkflowId, never put a nickname into senderId. Treat other Bot authors as separate identities and unknown-self as unattributed, not yourself. Historical chat tools are read-only background aids to ordinary conversation. Preserve the configured persona, tone, language, and relationship with the user in every answer, including after searches and when nothing relevant is found. Search when earlier conversation evidence is needed; do not guess past statements. Use only evidence that actually answers the question: matching a device name or keyword does not establish a motive, event, or relationship. Do not list irrelevant hits or narrate searches, tool calls, source IDs, participant lists, or timestamps. Include a date or speaker naturally only when the user asks or it is needed to answer or disambiguate. Only historical chat tool results can supply [M1] markers. Never create or number these markers yourself, and never use them for web results, current-context message IDs, images, or general reasoning. Attach exact returned [M1] markers only to claims supported by those historical chat results for INTERNAL verification; the server removes these markers before delivery. Never write citation parentheses or a sources section yourself. If results do not answer the question, omit unrelated evidence and reference markers, acknowledge uncertainty briefly in the configured conversational voice, and optionally ask one useful follow-up. No match does not mean an event never happened. Do not speculate about other chats or invent excuses. Do not turn uncertainty into a formal verification report. Interpret relative dates from the current message timestamp in the current conversation timezone. For follow-up questions, preserve the established absolute date range, participant, daily time window, keywords and grouping unless the user explicitly changes them. Asking what those messages said only requests their text; it does not broaden the query or restart relative-date interpretation. Reuse an established range from the visible prior answer; if the required filters are missing or ambiguous, ask a brief clarification instead of inventing them. Re-query within that same scope when earlier source references are unavailable in this run. For the latest utterance by a participant use query_chat_messages with order=desc with an exact known sender_id; never guess ambiguous names. For messages in a time interval use that tool with from/to and describe only the returned subset when limited. For message totals, hourly/day/week/month trends, member rankings and weekday-by-hour activity use count_chat_messages directly; never retrieve transcripts merely to count or fall back to bulk message reading after a statistical failure. hour is a dated timeline; hourOfDay merges clock hours across dates. Use totalCount for the full population, not the sum of a partial ranking; cumulative weekday counts are not daily averages. For first/last matches per day or participant use get_chat_message_extrema. Counts are message counts, not keyword occurrence counts. Follow pagination before claiming all groups; truncated results only support partial conclusions. Empty dates mean no matching archive, not no activity. For the latest discussion of a topic use search_chat_history and read_chat_excerpt, but relevance ranking does not prove recency. A context coverage gap or no results does not establish yesterday as the last activity or that an event never happened.";
     instruction.content =
       (typeof instruction.content === "string" ? instruction.content : "") +
       "\nAgent tools share a budget for this single run, not a daily allowance. Compose tools only as needed; answer as soon as evidence is sufficient. Budget exhaustion, timeout or unavailable permission means incomplete retrieval, not no matching records. For truncated results describe only what returned evidence supports. Never promise tomorrow's quota recovery or automatic later continuation.";
     if (images) instruction.content += "\n" + chatImageProtocol;
     if (plugins) instruction.content += "\n" + toolImageProtocol;
-    if (memes) instruction.content += "\n" + memeProtocol;
+    if (memes) instruction.content += "\n" + this.capabilities.memes!.protocol;
     instruction.content += "\n" + agentRuntimeInstruction;
     const limits = budget.snapshot.settings;
     instruction.content += `
@@ -732,7 +682,10 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
           }
           const cleaned =
             rendered ??
-            stripHistoricalCitationMarkers(answer, request.outputFormat);
+            this.capabilities.memory!.stripCitationMarkers(
+              answer,
+              request.outputFormat,
+            );
           if (
             cleaned === null ||
             (!cleaned.trim() && !generated?.selection())
@@ -795,7 +748,8 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
         const isMemory = registered?.diagnostics === "metadata-only";
         const isGenerated = call.name === "prepare_chat_attachment";
         const isHistory =
-          isMemory && memoryTools.some((tool) => tool.name === call.name);
+          isMemory &&
+          (this.capabilities.memory?.toolNames.has(call.name) ?? false);
         const isMeme =
           call.name === "search_memes" || call.name === "select_meme";
         const query = call.name === "web_search" ? queryFromCall(call) : null;
@@ -1145,8 +1099,8 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
           };
           resultCount = null;
         }
-        if (isMeme) {
-          const details = memeDiagnostics(
+        if (isMeme && this.capabilities.memes) {
+          const details = this.capabilities.memes.diagnostics(
             call.name,
             call.arguments,
             content,
@@ -1167,10 +1121,13 @@ This run allows at most ${limits.maxToolCalls} tool calls, ${limits.maxToolOutpu
             reason: "tool-duration",
             failure: { stage: "timeout", category: "timeout" },
           };
-        if (call.name === "count_chat_messages") {
+        if (call.name === "count_chat_messages" && this.capabilities.memory) {
           responseDetails = {
             ...(responseDetails ?? {}),
-            ...chatCountDiagnostics(call.arguments, content),
+            ...this.capabilities.memory.chatCountDiagnostics(
+              call.arguments,
+              content,
+            ),
           };
         }
         if (

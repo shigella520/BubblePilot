@@ -1,5 +1,6 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { HttpRouteKit } from "../shared/http-route.js";
 import type { PluginService } from "./plugin-service.js";
 import {
   connectionSchema,
@@ -8,43 +9,53 @@ import {
   pluginLimits,
   pluginRuntimeSettingsSchema,
 } from "./plugin-types.js";
+
 const connections = z.record(z.string(), connectionSchema);
+
 export function registerPluginRoutes(
-  app: FastifyInstance,
+  kit: HttpRouteKit,
   service: PluginService,
-  admin: (r: FastifyRequest) => Promise<void>,
-  sensitive: (
-    action: string,
-    target: string,
-  ) => (r: FastifyRequest) => Promise<void>,
 ) {
-  app.get("/api/v1/settings/plugins", { preHandler: admin }, async () => ({
-    data: {
-      ...(await service.runtimeSettings()),
-      usage: await service.runtimeUsage(),
-    },
-  }));
-  app.put(
-    "/api/v1/settings/plugins",
-    { preHandler: sensitive("plugin.settings.update", "plugin-settings") },
-    async (r) => ({
+  const id = (r: FastifyRequest) =>
+    z.object({ id: z.string().uuid() }).parse(r.params).id;
+
+  kit.route({
+    method: "get",
+    url: "/api/v1/settings/plugins",
+    access: "admin",
+    handler: async () => ({
+      data: {
+        ...(await service.runtimeSettings()),
+        usage: await service.runtimeUsage(),
+      },
+    }),
+  });
+  kit.route({
+    method: "put",
+    url: "/api/v1/settings/plugins",
+    access: "sensitive",
+    audit: { action: "plugin.settings.update", targetType: "plugin-settings" },
+    handler: async (r) => ({
       data: await service.updateRuntimeSettings(
         pluginRuntimeSettingsSchema.parse(r.body),
       ),
     }),
-  );
-  const id = (r: FastifyRequest) =>
-    z.object({ id: z.string().uuid() }).parse(r.params).id;
-  app.get("/api/v1/plugins", { preHandler: admin }, async () => ({
-    data: await service.list(),
-  }));
-  app.post(
-    "/api/v1/plugins/imports",
-    {
-      preHandler: sensitive("plugin.import", "plugin"),
-      bodyLimit: pluginLimits.archiveBytes,
-    },
-    async (r) => {
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins",
+    access: "admin",
+    handler: async () => ({
+      data: await service.list(),
+    }),
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/imports",
+    access: "sensitive",
+    audit: { action: "plugin.import", targetType: "plugin" },
+    bodyLimit: pluginLimits.archiveBytes,
+    handler: async (r) => {
       if (r.isMultipart()) {
         const file = await r.file({
           limits: { fileSize: pluginLimits.archiveBytes, files: 1, fields: 0 },
@@ -57,14 +68,20 @@ export function registerPluginRoutes(
       const body = importSchema.parse(r.body);
       return { data: await service.stage({ type: "git", ...body }) };
     },
-  );
-  app.get("/api/v1/plugins/imports/:id", { preHandler: admin }, async (r) => ({
-    data: await service.importView(id(r)),
-  }));
-  app.post(
-    "/api/v1/plugins/imports/:id/inspect",
-    { preHandler: admin },
-    async (r) => {
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/imports/:id",
+    access: "admin",
+    handler: async (r) => ({
+      data: await service.importView(id(r)),
+    }),
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/imports/:id/inspect",
+    access: "admin",
+    handler: async (r) => {
       const { directory } = z.object({ directory: z.string() }).parse(r.body);
       const pkg = await service.inspect(id(r), directory);
       return {
@@ -75,11 +92,13 @@ export function registerPluginRoutes(
         },
       };
     },
-  );
-  app.post(
-    "/api/v1/plugins/connections/test",
-    { preHandler: sensitive("plugin.connection.test", "plugin") },
-    async (r) => {
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/connections/test",
+    access: "sensitive",
+    audit: { action: "plugin.connection.test", targetType: "plugin" },
+    handler: async (r) => {
       const b = z
         .object({ connections, pluginId: z.string().uuid().optional() })
         .parse(r.body);
@@ -98,11 +117,13 @@ export function registerPluginRoutes(
       }
       return { data: await service.discover(b.connections) };
     },
-  );
-  app.post(
-    "/api/v1/plugins/imports/:id/install",
-    { preHandler: sensitive("plugin.install", "plugin") },
-    async (r) => {
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/imports/:id/install",
+    access: "sensitive",
+    audit: { action: "plugin.install", targetType: "plugin" },
+    handler: async (r) => {
       const b = z
         .object({
           directory: z.string(),
@@ -121,35 +142,49 @@ export function registerPluginRoutes(
         ),
       };
     },
-  );
-  app.get(
-    "/api/v1/plugins/attachment-targets",
-    { preHandler: admin },
-    async () => ({ data: await service.attachmentTargets() }),
-  );
-  app.get(
-    "/api/v1/plugins/image-export-targets",
-    { preHandler: admin },
-    async () => ({ data: await service.imageExportTargets() }),
-  );
-  app.get("/api/v1/plugins/:id", { preHandler: admin }, async (r) => ({
-    data: await service.detail(id(r)),
-  }));
-  app.get("/api/v1/plugins/:id/content", { preHandler: admin }, async (r) => {
-    const q = z.object({ file: z.string() }).parse(r.query);
-    const p = await service.get(id(r));
-    if (
-      !p.package.skills.some(
-        (s) => s.file === q.file || s.references.includes(q.file),
-      )
-    )
-      pluginError("REFERENCE_UNAVAILABLE", 404);
-    return { data: { text: p.package.files[q.file] } };
   });
-  app.put(
-    "/api/v1/plugins/:id",
-    { preHandler: sensitive("plugin.update", "plugin") },
-    async (r) => {
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/attachment-targets",
+    access: "admin",
+    handler: async () => ({ data: await service.attachmentTargets() }),
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/image-export-targets",
+    access: "admin",
+    handler: async () => ({ data: await service.imageExportTargets() }),
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/:id",
+    access: "admin",
+    handler: async (r) => ({
+      data: await service.detail(id(r)),
+    }),
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/:id/content",
+    access: "admin",
+    handler: async (r) => {
+      const q = z.object({ file: z.string() }).parse(r.query);
+      const p = await service.get(id(r));
+      if (
+        !p.package.skills.some(
+          (s) => s.file === q.file || s.references.includes(q.file),
+        )
+      )
+        pluginError("REFERENCE_UNAVAILABLE", 404);
+      return { data: { text: p.package.files[q.file] } };
+    },
+  });
+  kit.route({
+    method: "put",
+    url: "/api/v1/plugins/:id",
+    access: "sensitive",
+    audit: { action: "plugin.update", targetType: "plugin" },
+    handler: async (r) => {
       const b = z
         .object({
           expectedVersion: z.number().int().positive(),
@@ -168,11 +203,13 @@ export function registerPluginRoutes(
         }),
       };
     },
-  );
-  app.put(
-    "/api/v1/plugins/:id/config",
-    { preHandler: sensitive("plugin.configure", "plugin") },
-    async (r) => {
+  });
+  kit.route({
+    method: "put",
+    url: "/api/v1/plugins/:id/config",
+    access: "sensitive",
+    audit: { action: "plugin.configure", targetType: "plugin" },
+    handler: async (r) => {
       const b = z
         .object({
           expectedVersion: z.number().int().positive(),
@@ -201,11 +238,13 @@ export function registerPluginRoutes(
         ),
       };
     },
-  );
-  app.delete(
-    "/api/v1/plugins/:id",
-    { preHandler: sensitive("plugin.uninstall", "plugin") },
-    async (r) => {
+  });
+  kit.route({
+    method: "delete",
+    url: "/api/v1/plugins/:id",
+    access: "sensitive",
+    audit: { action: "plugin.uninstall", targetType: "plugin" },
+    handler: async (r) => {
       await service.remove(
         id(r),
         z.object({ expectedVersion: z.number().int().positive() }).parse(r.body)
@@ -213,5 +252,5 @@ export function registerPluginRoutes(
       );
       return { data: { deleted: true } };
     },
-  );
+  });
 }

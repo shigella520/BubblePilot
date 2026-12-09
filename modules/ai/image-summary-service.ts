@@ -5,7 +5,7 @@ import {
   generationLengthInstruction,
 } from "./execution-policy.js";
 import { randomUUID } from "node:crypto";
-import { hashJson, sha256 } from "../../app/canonical-json.js";
+import { hashJson, sha256 } from "../shared/canonical-json.js";
 
 import type { MessageEnvelope } from "../ingestion/message-envelope.js";
 import type { LinkPreviewBundle } from "../ingestion/link-preview.js";

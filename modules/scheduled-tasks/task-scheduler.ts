@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { WorkflowEngine } from "../workflow/workflow-engine.js";
 import type { ScheduledTaskEvent } from "../workflow/workflow-event.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "../workflow/context-settings-types.js";
+import { DEFAULT_CONTEXT_SETTINGS } from "../shared/context-settings.js";
 import { type TaskService, taskConfig, type TaskRow } from "./task-service.js";
 
 import { nextScheduledTime } from "./task-schedule.js";

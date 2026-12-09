@@ -1,7 +1,13 @@
 import { WorkflowStartupRecovery } from "../modules/workflow/startup-recovery.js";
 import { MessageRevisionService } from "../modules/archive/message-revision-service.js";
 import { ManagedMessageDetailClient } from "../modules/integrations/bluebubbles/message-detail.js";
+import { BlueBubblesAttachmentDownloader } from "../modules/integrations/bluebubbles/attachment-download.js";
 import { createPostgresPool } from "../modules/shared/postgres-pool.js";
+import { createAttachmentAgentCapability } from "../modules/attachments/attachment-agent-capability.js";
+import { createGeneratedImageAgentCapability } from "../modules/generated-images/image-agent-capability.js";
+import { createMemeAgentCapability } from "../modules/memes/meme-agent-capability.js";
+import { createMemoryAgentCapability } from "../modules/memory/memory-agent-capability.js";
+import { createPluginAgentCapability } from "../modules/plugins/plugin-agent-capability.js";
 import { AttachmentService } from "../modules/attachments/attachment-service.js";
 import { AttachmentStore } from "../modules/attachments/attachment-store.js";
 import { GeneratedImageStore } from "../modules/generated-images/image-store.js";
@@ -63,7 +69,7 @@ import {
 } from "../modules/integrations/bluebubbles/message-reconciler.js";
 import { DataHousekeeping } from "../modules/maintenance/data-housekeeping.js";
 import { DataRetentionSettingsRepository } from "../modules/maintenance/data-retention-settings.js";
-import { SettingsCipher } from "../modules/integrations/bluebubbles/settings-cipher.js";
+import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import { ManagedLinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
 import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js";
@@ -241,7 +247,7 @@ await attachmentStore.init([
 ]);
 const attachmentService = new AttachmentService(
   memoryService.repository.pool,
-  blueBubblesSettings,
+  new BlueBubblesAttachmentDownloader(blueBubblesSettings),
   attachmentStore,
 );
 const generatedImages = new GeneratedImageStore(
@@ -264,12 +270,14 @@ const aiAgent = new AgentRunner(
   aiRepository,
   webSearchSettings,
   undefined,
-  memoryService,
   agentSettings,
-  memeRepository,
-  plugins,
-  attachmentService,
-  generatedImages,
+  {
+    memory: createMemoryAgentCapability(memoryService),
+    memes: createMemeAgentCapability(memeRepository),
+    plugins: createPluginAgentCapability(plugins),
+    attachments: createAttachmentAgentCapability(attachmentService),
+    generatedImages: createGeneratedImageAgentCapability(generatedImages),
+  },
 );
 const imageSummaryRepository = new PostgresImageSummaryRepository(
   config.databaseUrl,
