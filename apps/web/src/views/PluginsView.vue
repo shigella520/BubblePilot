@@ -173,15 +173,19 @@ onBeforeUnmount(() => {
   disposed = true;
 });
 async function load() {
-  items.value = await apiRequest("/api/v1/plugins");
   // Names are a convenience; references still render with ids if this fails.
-  await apiRequest<Array<{ id: string; name: string }>>("/api/v1/workflows")
-    .then((workflows) => {
-      workflowNames.value = Object.fromEntries(
-        workflows.map((workflow) => [workflow.id, workflow.name]),
-      );
-    })
-    .catch(() => undefined);
+  const [plugins, workflows] = await Promise.all([
+    apiRequest<PluginListItem[]>("/api/v1/plugins"),
+    apiRequest<Array<{ id: string; name: string }>>("/api/v1/workflows").catch(
+      () => null,
+    ),
+  ]);
+  items.value = plugins;
+  if (workflows) {
+    workflowNames.value = Object.fromEntries(
+      workflows.map((workflow) => [workflow.id, workflow.name]),
+    );
+  }
 }
 async function action(fn: () => Promise<void>) {
   if (busy.value) return;

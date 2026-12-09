@@ -151,8 +151,10 @@ async function anchorExecutionEntry() {
 }
 
 async function loadSelected() {
-  await load(true);
   const executionId = route.query.executionId;
+  const tasks: Promise<unknown>[] = [load(true)];
+  if (typeof executionId === "string") tasks.push(inspect(executionId));
+  await Promise.all(tasks);
   if (
     recoveryOnly.value ||
     unknownOnly.value ||
@@ -160,7 +162,6 @@ async function loadSelected() {
   ) {
     await anchorExecutionEntry();
   }
-  if (typeof executionId === "string") await inspect(executionId);
 }
 
 async function closeRecoveryQueue() {

@@ -1259,48 +1259,71 @@ export class PostgresAiRepository implements AiRepository {
                '1970-01-01 00:00:00+00'::timestamptz
              ) AS last_bucket
          ), buckets AS (
-           SELECT generated AS bucket_start, settings.bucket_width
+           SELECT generated AS bucket_start
            FROM settings,
              generate_series(
                settings.first_bucket,
                settings.last_bucket,
                settings.bucket_width
              ) AS generated
+         ), aggregated AS (
+           SELECT
+             date_bin(
+               settings.bucket_width,
+               a.created_at,
+               '1970-01-01 00:00:00+00'::timestamptz
+             ) AS bucket_start,
+             a.provider_id,
+             COUNT(a.id) AS request_count,
+             COUNT(a.id) FILTER (WHERE a.status = 'succeeded')
+               AS succeeded_request_count,
+             COUNT(a.id) FILTER (WHERE a.status = 'failed')
+               AS failed_request_count,
+             COALESCE(SUM(a.prompt_tokens), 0) AS prompt_tokens,
+             COALESCE(SUM(a.completion_tokens), 0) AS completion_tokens,
+             COALESCE(SUM(a.reasoning_tokens), 0) AS reasoning_tokens,
+             COALESCE(SUM(COALESCE(
+               a.total_tokens,
+               COALESCE(a.prompt_tokens, 0) + COALESCE(a.completion_tokens, 0)
+             )), 0) AS total_tokens,
+             COALESCE(SUM(a.cached_prompt_tokens)
+               FILTER (WHERE a.cached_prompt_tokens IS NOT NULL
+                 AND a.prompt_tokens IS NOT NULL), 0)
+               AS cached_prompt_tokens,
+             COALESCE(SUM(a.prompt_tokens)
+               FILTER (WHERE a.cached_prompt_tokens IS NOT NULL
+                 AND a.prompt_tokens IS NOT NULL), 0)
+               AS cache_eligible_prompt_tokens,
+             COALESCE(SUM(a.prompt_tokens), 0) AS all_prompt_tokens
+           FROM settings
+           JOIN ai_provider_attempts a
+             ON a.created_at >= settings.first_bucket
+            AND a.created_at < settings.last_bucket + settings.bucket_width
+            AND a.created_at <= $1::timestamptz
+           GROUP BY 1, 2
          )
          SELECT
            buckets.bucket_start,
            p.id AS provider_id,
            p.name AS provider_name,
-           COUNT(a.id)::text AS request_count,
-           COUNT(a.id) FILTER (WHERE a.status = 'succeeded')::text
+           COALESCE(agg.request_count, 0)::text AS request_count,
+           COALESCE(agg.succeeded_request_count, 0)::text
              AS succeeded_request_count,
-           COUNT(a.id) FILTER (WHERE a.status = 'failed')::text
-             AS failed_request_count,
-           COALESCE(SUM(a.prompt_tokens), 0)::text AS prompt_tokens,
-           COALESCE(SUM(a.completion_tokens), 0)::text AS completion_tokens,
-           COALESCE(SUM(a.reasoning_tokens), 0)::text AS reasoning_tokens,
-           COALESCE(SUM(COALESCE(
-             a.total_tokens,
-             COALESCE(a.prompt_tokens, 0) + COALESCE(a.completion_tokens, 0)
-           )), 0)::text AS total_tokens,
-           COALESCE(SUM(a.cached_prompt_tokens)
-             FILTER (WHERE a.cached_prompt_tokens IS NOT NULL
-               AND a.prompt_tokens IS NOT NULL), 0)::text
-             AS cached_prompt_tokens,
-           COALESCE(SUM(a.prompt_tokens)
-             FILTER (WHERE a.cached_prompt_tokens IS NOT NULL
-               AND a.prompt_tokens IS NOT NULL), 0)::text
+           COALESCE(agg.failed_request_count, 0)::text AS failed_request_count,
+           COALESCE(agg.prompt_tokens, 0)::text AS prompt_tokens,
+           COALESCE(agg.completion_tokens, 0)::text AS completion_tokens,
+           COALESCE(agg.reasoning_tokens, 0)::text AS reasoning_tokens,
+           COALESCE(agg.total_tokens, 0)::text AS total_tokens,
+           COALESCE(agg.cached_prompt_tokens, 0)::text AS cached_prompt_tokens,
+           COALESCE(agg.cache_eligible_prompt_tokens, 0)::text
              AS cache_eligible_prompt_tokens,
-           COALESCE(SUM(a.prompt_tokens), 0)::text AS all_prompt_tokens
+           COALESCE(agg.all_prompt_tokens, 0)::text AS all_prompt_tokens
          FROM buckets
          CROSS JOIN ai_providers p
-         LEFT JOIN ai_provider_attempts a
-           ON a.provider_id = p.id
-          AND a.created_at >= buckets.bucket_start
-          AND a.created_at < buckets.bucket_start + buckets.bucket_width
-          AND a.created_at <= $1::timestamptz
+         LEFT JOIN aggregated agg
+           ON agg.bucket_start = buckets.bucket_start
+          AND agg.provider_id = p.id
          WHERE p.deleted_at IS NULL
-         GROUP BY buckets.bucket_start, p.id, p.name, p.sort_order
          ORDER BY buckets.bucket_start, p.sort_order, p.id`,
         [input.now, input.hours, bucketMinutes],
       ),

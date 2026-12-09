@@ -139,24 +139,42 @@ export class BotIdentityService {
       bound: number;
       unbound: number;
       nicknamePending: number;
-    }>`WITH candidates AS (
-      SELECT m.id, min(d.id::text)::uuid delivery_id FROM messages m JOIN chats c ON c.id=m.chat_id
-      JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id
-      WHERE m.is_from_me GROUP BY m.id HAVING count(d.id)=1
+    }>`WITH matched AS (
+      SELECT
+        m.id AS message_id,
+        d.id AS delivery_id,
+        v.workflow_id,
+        count(*) OVER (PARTITION BY m.id) AS match_count
+      FROM messages m
+      JOIN chats c ON c.id = m.chat_id
+      JOIN outbound_deliveries d
+        ON d.provider = m.provider
+       AND d.provider_chat_id = c.provider_chat_id
+       AND d.provider_message_id = m.provider_message_id
+      JOIN workflow_executions e ON e.id = d.execution_id
+      JOIN workflow_versions v ON v.id = e.workflow_version_id
+      WHERE m.is_from_me
     ), counts AS (
-      SELECT v.workflow_id, count(*)::int total,
-        count(*) FILTER(WHERE a.delivery_id=d.id AND a.workflow_id=v.workflow_id)::int bound,
-        count(*) FILTER(WHERE a.delivery_id=d.id AND a.workflow_id=v.workflow_id AND a.nickname IS NULL AND i.nickname IS NOT NULL)::int nickname_pending
-      FROM candidates c JOIN outbound_deliveries d ON d.id=c.delivery_id
-      JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id
-      LEFT JOIN message_bot_attributions a ON a.message_id=c.id
-      LEFT JOIN workflow_bot_identities i ON i.workflow_id=v.workflow_id GROUP BY v.workflow_id
-    ) SELECT w.id AS "workflowId",w.name,i.nickname,coalesce(c.total,0)::int total,coalesce(c.bound,0)::int bound,
-      (coalesce(c.total,0)-coalesce(c.bound,0))::int unbound,coalesce(c.nickname_pending,0)::int AS "nicknamePending"
-      FROM workflows w LEFT JOIN counts c ON c.workflow_id=w.id LEFT JOIN workflow_bot_identities i ON i.workflow_id=w.id
-      WHERE w.deleted_at IS NULL OR c.total>0 ORDER BY w.name,w.id`.execute(
-      this.db,
-    );
+      SELECT
+        u.workflow_id,
+        count(*)::int AS total,
+        count(*) FILTER (WHERE a.delivery_id = u.delivery_id AND a.workflow_id = u.workflow_id)::int AS bound,
+        count(*) FILTER (WHERE a.delivery_id = u.delivery_id AND a.workflow_id = u.workflow_id AND a.nickname IS NULL)::int AS bound_without_nickname
+      FROM matched u
+      LEFT JOIN message_bot_attributions a ON a.message_id = u.message_id
+      WHERE u.match_count = 1
+      GROUP BY u.workflow_id
+    )
+    SELECT w.id AS "workflowId", w.name, i.nickname,
+      coalesce(c.total, 0)::int AS total,
+      coalesce(c.bound, 0)::int AS bound,
+      (coalesce(c.total, 0) - coalesce(c.bound, 0))::int AS unbound,
+      CASE WHEN i.nickname IS NOT NULL THEN coalesce(c.bound_without_nickname, 0) ELSE 0 END::int AS "nicknamePending"
+    FROM workflows w
+    LEFT JOIN counts c ON c.workflow_id = w.id
+    LEFT JOIN workflow_bot_identities i ON i.workflow_id = w.id
+    WHERE w.deleted_at IS NULL OR c.total > 0
+    ORDER BY w.name, w.id`.execute(this.db);
     return result.rows;
   }
 

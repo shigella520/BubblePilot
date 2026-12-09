@@ -840,7 +840,10 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     );
   }
 
-  getRuntimeSummary(staleRetryBefore: Date): Promise<WorkflowRuntimeSummary> {
+  getRuntimeSummary(
+    staleRetryBefore: Date,
+    last24hSince: Date = new Date(Date.now() - 24 * 60 * 60 * 1_000),
+  ): Promise<WorkflowRuntimeSummary> {
     const executions = [...this.executions.values()];
     const count = (status: WorkflowExecutionStatus) =>
       executions.filter((execution) => execution.status === status).length;
@@ -860,6 +863,10 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
             execution.status === "retrying" &&
             execution.nextRetryAt !== null &&
             Date.parse(execution.nextRetryAt) <= staleRetryBefore.getTime(),
+        ).length,
+        last24h: executions.filter(
+          (execution) =>
+            Date.parse(execution.createdAt) >= last24hSince.getTime(),
         ).length,
       },
       outbound: {

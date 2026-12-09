@@ -131,24 +131,7 @@ function selectTriggers(db: DbOrTrx) {
     ]);
 }
 
-const executionSelect = `SELECT
-  e.id, e.trigger_event, e.bot_identity, e.startup_closure, e.message_match_source, e.provider, e.external_event_id,
-  source_message.id AS source_message_id,
-  source_message.provider_message_id AS source_provider_message_id,
-  (SELECT reconcile_event.source = 'reconcile'
-   FROM inbound_events reconcile_event
-   WHERE reconcile_event.provider = e.provider
-     AND reconcile_event.external_event_id = e.external_event_id) AS reconciled,
-  source_chat.provider_chat_id, ${chatDisplayNameSql("source_chat")} AS chat_display_name,
-  e.trigger_id,
-  t.name AS trigger_name, v.workflow_id, w.name AS workflow_name,
-  e.workflow_version_id, v.version AS workflow_version,
-  e.retry_of_execution_id, e.recovery_attempt, e.correlation_id,
-  e.status, e.current_node_id, e.error_code, e.error_summary, e.next_retry_at,
-  e.started_at, e.completed_at, e.created_at,
-  cache_usage.cached_prompt_tokens, cache_usage.cache_eligible_prompt_tokens,
-  e.trigger_message_index, e.context_snapshot, e.details_purged_at
-FROM workflow_executions e
+const executionSelectFrom = `FROM workflow_executions e
 INNER JOIN bot_triggers t ON t.id = e.trigger_id
 INNER JOIN workflow_versions v ON v.id = e.workflow_version_id
 INNER JOIN workflows w ON w.id = v.workflow_id
@@ -176,6 +159,32 @@ LEFT JOIN LATERAL (
         AND node ->> 'type' = 'ai-chat'
     )
 ) cache_usage ON TRUE`;
+
+function buildExecutionSelect(includeContextSnapshot: boolean): string {
+  return `SELECT
+  e.id, e.trigger_event, e.bot_identity, e.startup_closure, e.message_match_source, e.provider, e.external_event_id,
+  source_message.id AS source_message_id,
+  source_message.provider_message_id AS source_provider_message_id,
+  (SELECT reconcile_event.source = 'reconcile'
+   FROM inbound_events reconcile_event
+   WHERE reconcile_event.provider = e.provider
+     AND reconcile_event.external_event_id = e.external_event_id) AS reconciled,
+  source_chat.provider_chat_id, ${chatDisplayNameSql("source_chat")} AS chat_display_name,
+  e.trigger_id,
+  t.name AS trigger_name, v.workflow_id, w.name AS workflow_name,
+  e.workflow_version_id, v.version AS workflow_version,
+  e.retry_of_execution_id, e.recovery_attempt, e.correlation_id,
+  e.status, e.current_node_id, e.error_code, e.error_summary, e.next_retry_at,
+  e.started_at, e.completed_at, e.created_at,
+  cache_usage.cached_prompt_tokens, cache_usage.cache_eligible_prompt_tokens,
+  e.trigger_message_index, ${includeContextSnapshot ? "e.context_snapshot" : "NULL::jsonb AS context_snapshot"}, e.details_purged_at
+${executionSelectFrom}`;
+}
+
+const executionSelect = buildExecutionSelect(true);
+// Omit heavy JSONB context snapshots from paginated list rows; full snapshots
+// are loaded on demand by getExecution() for the detail drawer.
+const executionListSelect = buildExecutionSelect(false);
 
 function versionRecord(row: {
   id: string;
@@ -284,6 +293,7 @@ function workflowRecord(row: {
   name: string;
   status: string;
   published_version: number | null;
+  bot_nickname?: string | null;
   created_at: Date;
   updated_at: Date;
 }): WorkflowRecord {
@@ -292,6 +302,7 @@ function workflowRecord(row: {
     name: row.name,
     status: row.status as WorkflowRecord["status"],
     publishedVersion: row.published_version,
+    botNickname: row.bot_nickname ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -536,11 +547,13 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     const rows = await this.db
       .selectFrom("workflows as w")
       .leftJoin("workflow_versions as v", "v.id", "w.published_version_id")
+      .leftJoin("workflow_bot_identities as i", "i.workflow_id", "w.id")
       .select([
         "w.id",
         "w.name",
         "w.status",
         "v.version as published_version",
+        "i.nickname as bot_nickname",
         "w.created_at",
         "w.updated_at",
       ])
@@ -570,6 +583,11 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         "w.name",
         "w.status",
         "v.version as published_version",
+        sql<
+          string | null
+        >`(SELECT i.nickname FROM workflow_bot_identities i WHERE i.workflow_id = w.id)`.as(
+          "bot_nickname",
+        ),
         "w.created_at",
         "w.updated_at",
       ])
@@ -1510,7 +1528,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
   }): Promise<readonly WorkflowExecutionRecord[]> {
     const statuses = options.statuses ?? [];
     const result = await this.pool.query<ExecutionRow>(
-      `${executionSelect}
+      `${executionListSelect}
        WHERE ($1::text[] = ARRAY[]::text[] OR e.status = ANY($1::text[]))
          AND (
            $2::timestamptz IS NULL
@@ -1696,6 +1714,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
 
   async getRuntimeSummary(
     staleRetryBefore: Date,
+    last24hSince: Date = new Date(Date.now() - 24 * 60 * 60 * 1_000),
   ): Promise<WorkflowRuntimeSummary> {
     const [executions, outbound] = await Promise.all([
       this.pool.query<{
@@ -1706,10 +1725,12 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         dead_lettered: string;
         closed: string;
         stale_retrying: string;
+        last_24h: string;
         oldest_dead_letter_at: Date | null;
       }>(
         // One index range per status on workflow_executions_status_idx
-        // (status, created_at DESC) instead of a sequential scan.
+        // (status, created_at DESC) plus workflow_executions_created_at_idx
+        // for the 24-hour execution count instead of a sequential scan.
         `SELECT
            (SELECT COUNT(*) FROM workflow_executions WHERE status = 'created') AS created,
            (SELECT COUNT(*) FROM workflow_executions WHERE status = 'running') AS running,
@@ -1719,9 +1740,11 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
            (SELECT COUNT(*) FROM workflow_executions WHERE status = 'closed') AS closed,
            (SELECT COUNT(*) FROM workflow_executions
              WHERE status = 'retrying' AND next_retry_at <= $1) AS stale_retrying,
+           (SELECT COUNT(*) FROM workflow_executions
+             WHERE created_at >= $2) AS last_24h,
            (SELECT MIN(created_at) FROM workflow_executions
              WHERE status = 'dead-lettered') AS oldest_dead_letter_at`,
-        [staleRetryBefore.toISOString()],
+        [staleRetryBefore.toISOString(), last24hSince.toISOString()],
       ),
       this.pool.query<{ sending: string; unknown: string }>(
         `SELECT
@@ -1743,6 +1766,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         deadLettered: Number(execution?.dead_lettered ?? 0),
         closed: Number(execution?.closed ?? 0),
         staleRetrying: Number(execution?.stale_retrying ?? 0),
+        last24h: Number(execution?.last_24h ?? 0),
       },
       outbound: {
         sending: Number(delivery?.sending ?? 0),

@@ -179,14 +179,15 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     url: "/api/v1/operations/status",
     access: "admin",
     handler: async () => {
+      const now = Date.now();
+      const since24h = new Date(now - 24 * 60 * 60 * 1_000);
       const [workflow, providers, reconciledDay] = await Promise.all([
         workflowRepository.getRuntimeSummary(
-          new Date(Date.now() - config.staleRetrySeconds * 1_000),
+          new Date(now - config.staleRetrySeconds * 1_000),
+          since24h,
         ),
         options.ai?.management.listProviders() ?? Promise.resolve([]),
-        repository.countReconciledEvents(
-          new Date(Date.now() - 24 * 60 * 60 * 1_000),
-        ),
+        repository.countReconciledEvents(since24h),
       ]);
       const reconcileRuntime = messageReconciler?.status();
       const messageReconcile = {

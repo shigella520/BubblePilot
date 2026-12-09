@@ -28,8 +28,7 @@ const counts = reactive<{
   chats: number;
   workflows: number;
   providers: number;
-  /** "100+" when the last 24h exceed one page of executions. */
-  executions: number | string;
+  executions: number;
 }>({
   chats: 0,
   workflows: 0,
@@ -57,6 +56,7 @@ const operations = ref<{
       retrying: number;
       deadLettered: number;
       staleRetrying: number;
+      last24h: number;
     };
     outbound: { unknown: number };
   };
@@ -123,24 +123,6 @@ function reconcileUnavailable(
   );
 }
 
-async function loadRecentExecutions() {
-  try {
-    // The list API has no time filter: count the last 24h from one page.
-    const page = await apiRequest<typeof recent.value>(
-      "/api/v1/executions?limit=100",
-    );
-    recent.value = page.slice(0, 8);
-    const since = Date.now() - 24 * 60 * 60 * 1000;
-    const day = page.filter(
-      (item) => Date.parse(item.createdAt) >= since,
-    ).length;
-    counts.executions =
-      day >= page.length && page.length === 100 ? "100+" : day;
-  } catch (cause) {
-    message.value = errorMessage(cause);
-  }
-}
-
 async function load() {
   busy.value = true;
   message.value = "";
@@ -154,13 +136,19 @@ async function load() {
           "/api/v1/operations/status",
         ),
       events: () => apiRequest<InboundEvent[]>(inboundEventsUrl()),
+      executions: () =>
+        apiRequest<typeof recent.value>("/api/v1/executions?limit=8"),
     });
     if (values.chats)
       counts.chats = values.chats.filter((chat) => chat.enabled).length;
     if (values.workflows) counts.workflows = values.workflows.length;
     if (values.providers) counts.providers = values.providers.length;
-    if (values.runtime) operations.value = values.runtime;
+    if (values.runtime) {
+      operations.value = values.runtime;
+      counts.executions = values.runtime.workflow.executions.last24h;
+    }
     if (values.events) inboundEvents.value = values.events;
+    if (values.executions) recent.value = values.executions;
     message.value = partialFailureMessage(
       failed,
       {
@@ -169,6 +157,7 @@ async function load() {
         providers: "AI Provider 统计",
         runtime: "运行可靠性",
         events: "入站事件",
+        executions: "最近执行",
       },
       errorMessage,
     );
@@ -178,7 +167,6 @@ async function load() {
     busy.value = false;
     loaded.value = true;
   }
-  await loadRecentExecutions();
 }
 
 const outcomeLabels: Record<AutomationOutcome, string> = {

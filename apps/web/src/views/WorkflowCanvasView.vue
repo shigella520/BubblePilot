@@ -121,11 +121,7 @@ function enrichActionBlocks(
   }));
 }
 
-const versionDefinition = async () => {
-  if (isNew.value) return;
-  const versions = await apiRequest<any[]>(
-    `/api/v1/workflows/${workflowId.value}/versions`,
-  );
+const applyVersionDefinition = (versions: any[]) => {
   const requestedVersion = Number(route.query.version);
   const candidate = selectWorkflowVersion(
     versions,
@@ -146,20 +142,27 @@ async function load() {
   loadFailed.value = false;
   message.value = "";
   try {
-    const [actionBlocks, aiRoutes, chats] = await Promise.all([
-      apiRequest<any[]>("/api/v1/workflows/action-blocks"),
-      apiRequest<AiRouteOption[]>("/api/v1/ai/routes"),
-      apiAllPages<ChatOption>("/api/v1/chats?limit=100"),
-    ]);
+    const editingExisting = !isNew.value;
+    const [actionBlocks, aiRoutes, chats, workflows, versions] =
+      await Promise.all([
+        apiRequest<any[]>("/api/v1/workflows/action-blocks"),
+        apiRequest<AiRouteOption[]>("/api/v1/ai/routes"),
+        apiAllPages<ChatOption>("/api/v1/chats?limit=100"),
+        editingExisting
+          ? apiRequest<any[]>("/api/v1/workflows")
+          : Promise.resolve(null),
+        editingExisting
+          ? apiRequest<any[]>(`/api/v1/workflows/${workflowId.value}/versions`)
+          : Promise.resolve(null),
+      ]);
     blocks.value = enrichActionBlocks(actionBlocks, aiRoutes, chats);
-    if (!isNew.value) {
-      const workflows = await apiRequest<any[]>("/api/v1/workflows");
-      const workflow = workflows.find((item) => item.id === workflowId.value);
+    if (editingExisting) {
+      const workflow = workflows?.find((item) => item.id === workflowId.value);
       if (!workflow) throw new Error("工作流不存在或已删除。");
       workflowName.value = workflow.name;
       workflowStatus.value = workflow.status;
       publishedVersion.value = workflow.publishedVersion;
-      await versionDefinition();
+      if (versions) applyVersionDefinition(versions);
     }
   } catch (cause) {
     // Never render an editable empty canvas that would save to a missing id.
