@@ -445,12 +445,26 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         .where("id", "=", workflowId)
         .where("revision", "=", version)
         .where("deleted_at", "is", null)
-        .returning("id")
+        .returning(["id", "definition"])
         .executeTakeFirst();
       if (updated === undefined) return null;
+      const triggerNode = parseWorkflowDefinition(
+        updated.definition,
+      ).nodes.find((node) => node.type === "message-trigger");
       await trx
         .updateTable("bot_triggers")
-        .set({ updated_at: sql`NOW()` })
+        .set({
+          ...(triggerNode?.type === "message-trigger"
+            ? {
+                message_enabled: triggerNode.config.enabled,
+                idle_enabled: Boolean(triggerNode.config.idle?.enabled),
+                scheduled_enabled: Boolean(
+                  triggerNode.config.scheduled?.enabled,
+                ),
+              }
+            : {}),
+          updated_at: sql`NOW()`,
+        })
         .where("workflow_id", "=", workflowId)
         .where("deleted_at", "is", null)
         .execute();

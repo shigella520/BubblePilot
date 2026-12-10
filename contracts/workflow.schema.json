@@ -276,7 +276,8 @@
                   },
                   "includeFromMe": {
                     "default": false,
-                    "type": "boolean"
+                    "type": "boolean",
+                    "const": false
                   },
                   "enabled": {
                     "default": false,

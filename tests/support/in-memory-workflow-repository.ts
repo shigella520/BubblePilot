@@ -128,6 +128,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     workflow.status = "active";
     workflow.publishedVersion = workflow.current.version;
     workflow.updatedAt = now;
+    const triggerNode = workflow.current.definition.nodes.find(
+      (node) => node.type === "message-trigger",
+    );
     for (const trigger of this.triggers.values()) {
       if (
         trigger.workflowId === workflowId &&
@@ -135,6 +138,13 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       ) {
         trigger.workflowVersionId = workflowId;
         trigger.workflowVersion = workflow.current.version;
+        if (triggerNode?.type === "message-trigger") {
+          trigger.messageEnabled = triggerNode.config.enabled;
+          trigger.idleEnabled = Boolean(triggerNode.config.idle?.enabled);
+          trigger.scheduledEnabled = Boolean(
+            triggerNode.config.scheduled?.enabled,
+          );
+        }
         trigger.updatedAt = now;
       }
     }

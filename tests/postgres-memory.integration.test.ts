@@ -234,7 +234,10 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
           },
           current: { providerMessageId: current, attachments: [] },
         },
-        { attachmentChannel: () => channel } as unknown as PluginSession,
+        {
+          attachmentChannel: () => channel,
+          addGuard: () => {},
+        } as unknown as PluginSession,
         new ChatAttachmentSourceRepository(repo.pool),
         { download },
         storage,
@@ -315,6 +318,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     );
     const pluginSession = {
       attachmentChannel: () => ({}),
+      addGuard: () => {},
     } as unknown as PluginSession;
     const attachmentInput = {
       config: {
@@ -490,6 +494,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     );
     const pluginSession = {
       attachmentChannel: () => ({}),
+      addGuard: () => {},
     } as unknown as PluginSession;
     const quotedOf = async (quotedMessageId: string) =>
       (

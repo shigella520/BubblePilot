@@ -83,7 +83,7 @@ export function parseTransportCapability(
   if (v.kind !== undefined && v.kind !== "sandbox" && v.kind !== "generator")
     return null;
 
-  const declaredKind = v.kind as TransportKind | undefined;
+  const declaredKind = v.kind;
   const isLegacySandbox =
     declaredKind === undefined && v.anchorTool === undefined;
   const kind: TransportKind =

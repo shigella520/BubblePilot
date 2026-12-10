@@ -26,7 +26,7 @@ docker exec "$old_name" psql -v ON_ERROR_STOP=1 -U fixture -d fixture -c "INSERT
 # Fictional recurring definition and instance must survive with exact schedule/counts.
 docker exec -i "$old_name" psql -v ON_ERROR_STOP=1 -U fixture -d fixture >/dev/null <<'SQL'
 INSERT INTO scheduled_task_deletions(task_id,creation_key,version,reason) VALUES('00000000-0000-4000-8000-000000000095','fictional-deleted-task-create',3,'manual');
-INSERT INTO workflows(id,name,status) VALUES('00000000-0000-4000-8000-000000000098','fictional reminder workflow','draft');
+INSERT INTO workflows(id,name,status,revision,definition) VALUES('00000000-0000-4000-8000-000000000098','fictional reminder workflow','draft',1,'{}'::jsonb);
 INSERT INTO scheduled_tasks(id,chat_id,workflow_id,creator_sender_id,scheduled_at,expires_at,timezone,creation_key,schedule,consumed_count)
 VALUES('00000000-0000-4000-8000-000000000097','00000000-0000-4000-8000-000000000099','00000000-0000-4000-8000-000000000098','fictional-member','2030-06-01T09:00:00Z','2030-06-01T09:30:00Z','UTC','fictional-recurring-restore','{"kind":"recurring","startsAt":"2030-06-01T09:00:00Z","rule":{"type":"daily","localTime":"09:00"},"end":{"kind":"count","count":12}}',2);
 INSERT INTO scheduled_task_occurrences(id,task_id,occurrence_number,task_version,scheduled_at,expires_at,status)
