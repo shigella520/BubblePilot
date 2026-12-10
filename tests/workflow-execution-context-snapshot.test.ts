@@ -61,6 +61,9 @@ const trigger: TriggerBinding = {
   },
   includeFromMe: false,
   enabled: true,
+  messageEnabled: true,
+  idleEnabled: false,
+  scheduledEnabled: false,
   createdAt: "2026-09-04T00:00:00.000Z",
   updatedAt: "2026-09-04T00:00:00.000Z",
   definition: {

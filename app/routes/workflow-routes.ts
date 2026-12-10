@@ -24,8 +24,6 @@ import {
   type AppRouteContext,
 } from "./context.js";
 
-const triggerParametersSchema = z.object({ triggerId: z.string().uuid() });
-
 const workflowBodySchema = z.object({
   name: z.string().min(1).max(120),
   definition: z.unknown(),
@@ -61,21 +59,7 @@ const workflowManifestImportBodySchema = workflowManifestPreviewBodySchema
     }
   });
 
-const triggerBodySchema = z.object({
-  name: z.string().min(1).max(120),
-  workflowId: z.string().uuid(),
-  workflowVersion: z.number().int().positive(),
-  conditions: z.unknown(),
-  includeFromMe: z.literal(false).default(false),
-  enabled: z.boolean().default(false),
-});
-
 const triggerStatusBodySchema = z.object({ enabled: z.boolean() });
-const triggerUpdateBodySchema = triggerBodySchema.pick({
-  name: true,
-  conditions: true,
-  includeFromMe: true,
-});
 
 const triggerPreviewBodySchema = z.object({
   conditions: z.unknown(),
@@ -637,18 +621,24 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         parameters.workflowId,
         parameters.version,
       );
-      if (
+      const hasIdle =
         candidate?.definition.nodes.some(
           (node) =>
-            node.type === "message-trigger" &&
-            (node.config.idle?.enabled || node.config.scheduled?.enabled),
-        )
-      ) {
+            node.type === "message-trigger" && !!node.config.idle?.enabled,
+        ) ?? false;
+      const hasScheduled =
+        candidate?.definition.nodes.some(
+          (node) =>
+            node.type === "message-trigger" && !!node.config.scheduled?.enabled,
+        ) ?? false;
+      if (hasIdle || hasScheduled) {
         ctx.kit.setAudit(request, {
-          action: "workflow.idle.publish",
+          action: hasIdle
+            ? "workflow.idle.publish"
+            : "workflow.scheduled.publish",
           targetType: "workflow",
         });
-        for (const node of candidate.definition.nodes) {
+        for (const node of candidate!.definition.nodes) {
           if (node.type !== "message-trigger" || !node.config.idle?.enabled)
             continue;
           for (const chatId of node.config.idle.chatIds) {
@@ -783,6 +773,10 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         const existing = (await workflowRepository.listTriggers()).find(
           (trigger) => trigger.workflowId === parameters.workflowId,
         );
+        const messageEnabled = triggerNode.config.enabled;
+        const idleEnabled = Boolean(triggerNode.config.idle?.enabled);
+        const scheduledEnabled = Boolean(triggerNode.config.scheduled?.enabled);
+        const anyEnabled = messageEnabled || idleEnabled || scheduledEnabled;
         if (existing === undefined) {
           await workflowRepository.createTrigger({
             name: `${version.workflowName} · 收到消息`,
@@ -790,22 +784,23 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
             workflowVersion: version.version,
             conditions,
             includeFromMe: triggerNode.config.includeFromMe,
-            enabled:
-              triggerNode.config.enabled ||
-              !!triggerNode.config.idle?.enabled ||
-              !!triggerNode.config.scheduled?.enabled,
+            enabled: anyEnabled,
+            messageEnabled,
+            idleEnabled,
+            scheduledEnabled,
           });
         } else {
           await workflowRepository.updateTrigger(existing.id, {
             name: `${version.workflowName} · 收到消息`,
             conditions,
             includeFromMe: triggerNode.config.includeFromMe,
+            messageEnabled,
+            idleEnabled,
+            scheduledEnabled,
           });
           await workflowRepository.updateTriggerEnabled(
             existing.id,
-            triggerNode.config.enabled ||
-              !!triggerNode.config.idle?.enabled ||
-              !!triggerNode.config.scheduled?.enabled,
+            anyEnabled,
           );
         }
       }
@@ -824,19 +819,28 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         const versions = await workflowRepository.listWorkflowVersions(
           request.params.workflowId,
         );
-        if (
-          versions.some(
-            (version) =>
-              version.status === "published" &&
-              version.definition.nodes.some(
-                (node) =>
-                  node.type === "message-trigger" &&
-                  (node.config.idle?.enabled || node.config.scheduled?.enabled),
-              ),
-          )
-        )
+        const hasIdle = versions.some(
+          (version) =>
+            version.status === "published" &&
+            version.definition.nodes.some(
+              (node) =>
+                node.type === "message-trigger" && !!node.config.idle?.enabled,
+            ),
+        );
+        const hasScheduled = versions.some(
+          (version) =>
+            version.status === "published" &&
+            version.definition.nodes.some(
+              (node) =>
+                node.type === "message-trigger" &&
+                !!node.config.scheduled?.enabled,
+            ),
+        );
+        if (hasIdle || hasScheduled)
           ctx.kit.setAudit(request, {
-            action: "workflow.idle.enable",
+            action: hasIdle
+              ? "workflow.idle.enable"
+              : "workflow.scheduled.enable",
             targetType: "workflow",
           });
       }
@@ -923,143 +927,6 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
             : body.sample.replyTarget === "same-workflow",
         ),
       };
-    },
-  });
-
-  ctx.kit.route({
-    method: "post",
-    url: "/api/v1/triggers",
-    access: "admin",
-    audit: { action: "trigger.create", targetType: "trigger" },
-    schema: { body: triggerBodySchema },
-    handler: async (request, reply) => {
-      const body = request.body;
-      if (body.enabled) {
-        const version = await workflowRepository.getWorkflowVersion(
-          body.workflowId,
-          body.workflowVersion,
-        );
-        if (
-          version?.definition.nodes.some(
-            (node) =>
-              node.type === "message-trigger" &&
-              (node.config.idle?.enabled || node.config.scheduled?.enabled),
-          )
-        )
-          ctx.kit.setAudit(request, {
-            action: "workflow.idle.trigger.create",
-            targetType: "trigger",
-          });
-      }
-      const trigger = await workflowRepository.createTrigger({
-        ...body,
-        conditions: triggerConditions(body.conditions),
-      });
-      if (trigger === null) {
-        throw new ApplicationError(
-          "WORKFLOW_VERSION_NOT_ACTIVE",
-          "The trigger must reference an active published workflow version.",
-          409,
-        );
-      }
-      return reply.status(201).send({ data: trigger });
-    },
-  });
-
-  ctx.kit.route({
-    method: "patch",
-    url: "/api/v1/triggers/:triggerId",
-    access: "admin",
-    audit: { action: "trigger.enabled.update", targetType: "trigger" },
-    schema: { params: triggerParametersSchema, body: triggerStatusBodySchema },
-    handler: async (request) => {
-      if (request.body.enabled) {
-        const target = (await workflowRepository.listTriggers()).find(
-          (trigger) => trigger.id === request.params.triggerId,
-        );
-        const version = target
-          ? await workflowRepository.getWorkflowVersion(
-              target.workflowId,
-              target.workflowVersion,
-            )
-          : null;
-        if (
-          version?.definition.nodes.some(
-            (node) =>
-              node.type === "message-trigger" &&
-              (node.config.idle?.enabled || node.config.scheduled?.enabled),
-          )
-        )
-          ctx.kit.setAudit(request, {
-            action: "workflow.idle.trigger.enable",
-            targetType: "trigger",
-          });
-      }
-      const trigger = await workflowRepository.updateTriggerEnabled(
-        request.params.triggerId,
-        request.body.enabled,
-      );
-      if (trigger === null) {
-        throw new ApplicationError(
-          "TRIGGER_NOT_FOUND_OR_INACTIVE_WORKFLOW",
-          "The trigger does not exist or its workflow is not active.",
-          409,
-        );
-      }
-      return { data: trigger };
-    },
-  });
-
-  ctx.kit.route({
-    method: "put",
-    url: "/api/v1/triggers/:triggerId",
-    access: "admin",
-    audit: { action: "trigger.update", targetType: "trigger" },
-    schema: { params: triggerParametersSchema, body: triggerUpdateBodySchema },
-    handler: async (request) => {
-      const trigger = await workflowRepository.updateTrigger(
-        request.params.triggerId,
-        {
-          name: request.body.name,
-          conditions: triggerConditions(request.body.conditions),
-          includeFromMe: request.body.includeFromMe,
-        },
-      );
-      if (trigger === null)
-        throw new ApplicationError(
-          "TRIGGER_NOT_FOUND",
-          "The trigger does not exist.",
-          404,
-        );
-      return { data: trigger };
-    },
-  });
-
-  ctx.kit.route({
-    method: "delete",
-    url: "/api/v1/triggers/:triggerId",
-    access: "admin",
-    audit: { action: "trigger.delete", targetType: "trigger" },
-    schema: { params: triggerParametersSchema },
-    handler: async (request) => {
-      const result = await workflowRepository.deleteTrigger(
-        request.params.triggerId,
-      );
-      if (result === "not-found") {
-        throw new ApplicationError(
-          "TRIGGER_NOT_FOUND",
-          "The trigger does not exist.",
-          404,
-        );
-      }
-      if (result === "referenced") {
-        throw new ApplicationError(
-          "TRIGGER_REFERENCED",
-          "The trigger is referenced by execution records and cannot be deleted.",
-          409,
-        );
-      }
-      return { data: { deleted: true } };
     },
   });
 }

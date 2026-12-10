@@ -696,7 +696,7 @@ export interface AiRouteRequest {
     provider: string;
     messageId: string;
     timeZone?: string;
-    idleExecutionId?: string;
+    backgroundExecutionId?: string;
   };
   routeId: string;
   messages: readonly AiChatMessage[];

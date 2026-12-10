@@ -120,7 +120,7 @@ export interface ConversationContextLoadInput {
   provider: string;
   providerChatId: string;
   beforeProviderMessageId: string;
-  idleExecutionId?: string;
+  backgroundExecutionId?: string;
   settings: ContextRuntimeSettings;
   settingsVersion: number;
   contextSnapshot?: ConversationContextSnapshot | null;
@@ -354,7 +354,7 @@ export class ConversationContextService {
       db.release();
     }
   }
-  private async snapshotForIdle(
+  private async snapshotForBackground(
     input: ConversationContextLoadInput,
   ): Promise<ConversationContextSnapshot> {
     const row = (
@@ -368,20 +368,29 @@ export class ConversationContextService {
          AND w.trigger_message_index<(COALESCE(e.trigger_event->'idle'->>'upperMessageIndex',e.trigger_event->'scheduled'->>'upperMessageIndex'))::bigint
          ORDER BY trigger_message_index DESC LIMIT 1) AS snapshot
        FROM workflow_executions e JOIN chats c ON c.id=e.target_chat_id
-       WHERE e.id=$1 AND c.enabled AND c.deleted_at IS NULL AND e.trigger_event->>'schemaVersion' IN ('chat-idle-v1','scheduled-task-v1','scheduled-task-v2')`,
-        [input.idleExecutionId],
+       WHERE e.id=$1 AND c.enabled AND c.deleted_at IS NULL AND e.trigger_event->>'schemaVersion' IN ('chat-idle-v1','scheduled-task-v2')`,
+        [input.backgroundExecutionId],
       )
     ).rows[0];
-    if (!row) throw new Error("Idle context unavailable.");
+    if (!row) throw new Error("Background context unavailable.");
     const snapshot = row.snapshot;
+    const settings = snapshot?.settings ?? input.settings;
     const lower =
       snapshot?.afterMessageIndex ??
       (
         await this.pool.query<{ lower: string }>(
           `SELECT COALESCE(min(message_index)-1,0)::text AS lower FROM
-       (SELECT message_index FROM messages WHERE chat_id=$1 AND message_index<$2
-        ORDER BY message_index DESC LIMIT $3) m`,
-          [row.chat_id, row.upper_index, input.settings.baseMessageWindow],
+       (SELECT message_index FROM messages
+        WHERE chat_id=$1 AND message_index<$2
+          AND ($3::boolean OR NOT is_from_me)
+          AND content_redacted_at IS NULL
+        ORDER BY message_index DESC LIMIT $4) m`,
+          [
+            row.chat_id,
+            row.upper_index,
+            settings.includeFromMe,
+            settings.baseMessageWindow,
+          ],
         )
       ).rows[0]?.lower ??
       "0";
@@ -390,7 +399,7 @@ export class ConversationContextService {
       chatId: row.chat_id,
       triggerMessageIndex: row.upper_index,
       afterMessageIndex: lower,
-      settings: snapshot?.settings ?? input.settings,
+      settings,
       settingsVersion: snapshot?.settingsVersion ?? input.settingsVersion,
       compatibilityInitialized: !snapshot,
     };
@@ -403,8 +412,8 @@ export class ConversationContextService {
       input.contextSnapshot?.contract === "raw-context-v1" ||
       input.contextSnapshot?.contract === "raw-context-v2"
         ? input.contextSnapshot
-        : input.idleExecutionId
-          ? await this.snapshotForIdle(input)
+        : input.backgroundExecutionId
+          ? await this.snapshotForBackground(input)
           : (
               await this.snapshotForMessage({
                 provider: input.provider,
@@ -425,18 +434,20 @@ export class ConversationContextService {
       // Freeze once at the first read, not when the webhook creates its trigger.
       // The short transaction also persists window membership before returning it.
       await db.query("BEGIN");
-      if (input.executionId && !input.idleExecutionId) {
-        const boundary = (
-          await db.query<{
-            boundary: {
-              upperIndex?: string;
-              beforeSentAt?: string;
-              window?: ConversationContextSnapshot;
-            } | null;
-          }>("SELECT freeze_execution_history($1) AS boundary", [
-            input.executionId,
-          ])
-        ).rows[0]?.boundary;
+      if (input.executionId) {
+        const boundary = input.backgroundExecutionId
+          ? { upperIndex: snapshot.triggerMessageIndex }
+          : (
+              await db.query<{
+                boundary: {
+                  upperIndex?: string;
+                  beforeSentAt?: string;
+                  window?: ConversationContextSnapshot;
+                } | null;
+              }>("SELECT freeze_execution_history($1) AS boundary", [
+                input.executionId,
+              ])
+            ).rows[0]?.boundary;
         if (boundary?.upperIndex) {
           await db.query(
             "SELECT id FROM workflow_executions WHERE id=$1 FOR UPDATE",
@@ -490,20 +501,22 @@ export class ConversationContextService {
               contract: "raw-context-v2",
               messageIds: members.rows.map((r) => r.id),
               historyUpperIndex: boundary.upperIndex,
-              historyBeforeSentAt: boundary.beforeSentAt!,
+              ...(boundary.beforeSentAt !== undefined
+                ? { historyBeforeSentAt: boundary.beforeSentAt }
+                : {}),
             };
             await db.query(
-              "UPDATE workflow_executions SET history_boundary=jsonb_set(history_boundary,'{window}',$2::jsonb) WHERE id=$1",
+              "UPDATE workflow_executions SET history_boundary=jsonb_set(COALESCE(history_boundary,'{}'::jsonb),'{window}',$2::jsonb) WHERE id=$1",
               [input.executionId, JSON.stringify(snapshot)],
             );
           }
         }
       }
-      const authorized = input.idleExecutionId
+      const authorized = input.backgroundExecutionId
         ? await db.query(
             `SELECT 1 FROM workflow_executions e JOIN chats c ON c.id=e.target_chat_id WHERE e.id=$1 AND c.id=$2 AND c.enabled AND c.deleted_at IS NULL AND COALESCE(e.trigger_event->'idle'->>'upperMessageIndex',e.trigger_event->'scheduled'->>'upperMessageIndex')=$3`,
             [
-              input.idleExecutionId,
+              input.backgroundExecutionId,
               snapshot.chatId,
               snapshot.triggerMessageIndex,
             ],

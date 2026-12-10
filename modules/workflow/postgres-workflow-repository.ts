@@ -128,6 +128,9 @@ function selectTriggers(db: DbOrTrx) {
       "t.conditions",
       "t.include_from_me",
       "t.enabled",
+      "t.message_enabled",
+      "t.idle_enabled",
+      "t.scheduled_enabled",
       "t.created_at",
       "t.updated_at",
     ]);
@@ -217,6 +220,9 @@ function triggerRecord(row: {
   conditions: unknown;
   include_from_me: boolean;
   enabled: boolean;
+  message_enabled: boolean;
+  idle_enabled: boolean;
+  scheduled_enabled: boolean;
   created_at: Date;
   updated_at: Date;
 }): TriggerRecord {
@@ -229,6 +235,9 @@ function triggerRecord(row: {
     conditions: parseTriggerConditions(row.conditions),
     includeFromMe: row.include_from_me,
     enabled: row.enabled,
+    messageEnabled: row.message_enabled,
+    idleEnabled: row.idle_enabled,
+    scheduledEnabled: row.scheduled_enabled,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -571,8 +580,14 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     conditions: TriggerConditions;
     includeFromMe: boolean;
     enabled: boolean;
+    messageEnabled?: boolean;
+    idleEnabled?: boolean;
+    scheduledEnabled?: boolean;
   }): Promise<TriggerRecord | null> {
     const id = randomUUID();
+    const messageEnabled = input.messageEnabled ?? true;
+    const idleEnabled = input.idleEnabled ?? false;
+    const scheduledEnabled = input.scheduledEnabled ?? false;
     const inserted = await this.db
       .insertInto("bot_triggers")
       .columns([
@@ -582,6 +597,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         "conditions",
         "include_from_me",
         "enabled",
+        "message_enabled",
+        "idle_enabled",
+        "scheduled_enabled",
       ])
       .expression((eb) =>
         eb
@@ -593,6 +611,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
             sql`${JSON.stringify(input.conditions)}::jsonb`.as("conditions"),
             sql<boolean>`${input.includeFromMe}`.as("include_from_me"),
             sql<boolean>`${input.enabled}`.as("enabled"),
+            sql<boolean>`${messageEnabled}`.as("message_enabled"),
+            sql<boolean>`${idleEnabled}`.as("idle_enabled"),
+            sql<boolean>`${scheduledEnabled}`.as("scheduled_enabled"),
           ])
           .where("w.id", "=", input.workflowId)
           .where("w.revision", "=", input.workflowVersion)
@@ -633,6 +654,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       name: string;
       conditions: TriggerConditions;
       includeFromMe: boolean;
+      messageEnabled?: boolean;
+      idleEnabled?: boolean;
+      scheduledEnabled?: boolean;
     },
   ): Promise<TriggerRecord | null> {
     const updated = await this.db
@@ -641,6 +665,15 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         name: input.name,
         conditions: sql`${JSON.stringify(input.conditions)}::jsonb`,
         include_from_me: input.includeFromMe,
+        ...(input.messageEnabled !== undefined
+          ? { message_enabled: input.messageEnabled }
+          : {}),
+        ...(input.idleEnabled !== undefined
+          ? { idle_enabled: input.idleEnabled }
+          : {}),
+        ...(input.scheduledEnabled !== undefined
+          ? { scheduled_enabled: input.scheduledEnabled }
+          : {}),
         updated_at: sql`NOW()`,
       })
       .where("id", "=", triggerId)
@@ -684,6 +717,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         "t.conditions",
         "t.include_from_me",
         "t.enabled",
+        "t.message_enabled",
+        "t.idle_enabled",
+        "t.scheduled_enabled",
         "t.created_at",
         sql<Date>`GREATEST(t.updated_at, w.updated_at)`.as("updated_at"),
         "w.definition",
@@ -1051,6 +1087,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           "t.conditions",
           "t.include_from_me",
           "t.enabled as trigger_enabled",
+          "t.message_enabled as trigger_message_enabled",
+          "t.idle_enabled as trigger_idle_enabled",
+          "t.scheduled_enabled as trigger_scheduled_enabled",
           "t.created_at as trigger_created_at",
           "t.updated_at as trigger_updated_at",
           "e.definition_snapshot as definition",
@@ -1148,6 +1187,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         conditions: parseTriggerConditions(context.conditions),
         includeFromMe: context.include_from_me,
         enabled: context.trigger_enabled,
+        messageEnabled: context.trigger_message_enabled,
+        idleEnabled: context.trigger_idle_enabled,
+        scheduledEnabled: context.trigger_scheduled_enabled,
         createdAt: context.trigger_created_at.toISOString(),
         updatedAt: context.trigger_updated_at.toISOString(),
         definition: parseWorkflowDefinition(context.definition),

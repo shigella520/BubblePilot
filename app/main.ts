@@ -76,6 +76,7 @@ import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js"
 import { InProcessWorkflowExecutionDispatcher } from "../modules/workflow/execution-dispatcher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
 import { WorkflowEngine } from "../modules/workflow/workflow-engine.js";
+import { isScheduledTaskEvent } from "../modules/workflow/workflow-event.js";
 import { ConversationContextService } from "../modules/workflow/conversation-context-service.js";
 import { PostgresContextSettingsRepository } from "../modules/workflow/postgres-context-settings-repository.js";
 import { ContextSettingsService } from "../modules/workflow/context-settings-service.js";
@@ -392,8 +393,7 @@ const taskScheduler = new TaskScheduler(tasks, workflowEngine, () =>
 );
 memeDelivery.setIdleSendGuard(async (id) => {
   const event = (await workflowRepository.getExecution(id))?.triggerEvent;
-  return event?.schemaVersion === "scheduled-task-v1" ||
-    event?.schemaVersion === "scheduled-task-v2"
+  return isScheduledTaskEvent(event)
     ? "scheduled-manual-redelivery-not-supported"
     : idleScheduler.guardExecution(id);
 });

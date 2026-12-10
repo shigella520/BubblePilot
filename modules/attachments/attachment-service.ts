@@ -80,7 +80,7 @@ export class AttachmentService {
         input.scope.providerChatId,
       ],
     );
-    if (!result.rows[0]?.allowed || input.scope.idleExecutionId)
+    if (!result.rows[0]?.allowed || input.scope.backgroundExecutionId)
       throw new AttachmentError("ATTACHMENT_TRIGGER_NOT_AUTHORIZED");
     const quoted = await this.quoted(input);
     return new AttachmentSession(

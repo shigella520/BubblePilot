@@ -3,6 +3,7 @@ import { z } from "zod";
 import { sha256 } from "../../modules/shared/canonical-json.js";
 import { ApplicationError } from "../../modules/shared/errors.js";
 import { cursorPage, decodeCursor } from "../../modules/shared/pagination.js";
+import { isScheduledTaskEvent } from "../../modules/workflow/workflow-event.js";
 import type {
   ExecutionRecoveryClaim,
   WorkflowExecutionRecord,
@@ -89,8 +90,7 @@ function executionRecoveryError(
 }
 
 function executionMetadata<T extends WorkflowExecutionRecord>(execution: T): T {
-  return execution.triggerEvent?.schemaVersion === "scheduled-task-v1" ||
-    execution.triggerEvent?.schemaVersion === "scheduled-task-v2"
+  return isScheduledTaskEvent(execution.triggerEvent)
     ? {
         ...execution,
         triggerEvent: {

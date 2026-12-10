@@ -1,5 +1,9 @@
-import { triggerType, type BackgroundWorkflowEvent } from "./workflow-event.js";
-import type { WorkflowEvent } from "./workflow-event.js";
+import {
+  isScheduledTaskEvent,
+  triggerType,
+  type BackgroundWorkflowEvent,
+  type WorkflowEvent,
+} from "./workflow-event.js";
 import type { MessageEnvelope } from "../ingestion/index.js";
 import type { ContextMessage } from "../archive/index.js";
 import {
@@ -108,9 +112,7 @@ function executionIsolationKey(
 }
 
 function replyTriggerEnabled(binding: TriggerBinding): boolean {
-  return !binding.definition.nodes.some(
-    (node) => node.type === "message-trigger" && !node.config.enabled,
-  );
+  return binding.messageEnabled;
 }
 
 export class WorkflowEngine implements MessageAutomation {
@@ -144,16 +146,7 @@ export class WorkflowEngine implements MessageAutomation {
     options: AutomationOptions = {},
   ): Promise<AutomationResult> {
     const bindings = await this.repository.listActiveTriggerBindings();
-    const candidates = bindings.filter(
-      (binding) =>
-        !binding.definition.nodes.some(
-          (node) =>
-            node.type === "message-trigger" &&
-            (node.config.idle !== undefined ||
-              node.config.scheduled !== undefined) &&
-            !node.config.enabled,
-        ),
-    );
+    const candidates = bindings.filter((binding) => binding.messageEnabled);
     let ordinary = candidates.filter(
       (binding) =>
         matchTrigger(envelope, binding.conditions, binding.includeFromMe)
@@ -316,10 +309,7 @@ export class WorkflowEngine implements MessageAutomation {
     staleRetryBefore: Date,
   ): Promise<ExecutionRecoveryClaim> {
     const source = await this.repository.getExecution(executionId);
-    if (
-      source?.triggerEvent?.schemaVersion === "scheduled-task-v1" ||
-      source?.triggerEvent?.schemaVersion === "scheduled-task-v2"
-    )
+    if (isScheduledTaskEvent(source?.triggerEvent))
       return { status: "conflict", reason: "execution-not-recoverable" };
     if (
       source?.status === "retrying" &&
@@ -417,8 +407,7 @@ export class WorkflowEngine implements MessageAutomation {
     const participantIdentities = {};
     const outputs: Record<string, Record<string, unknown>> = {};
     const timeZone =
-      (envelope.schemaVersion === "scheduled-task-v1" ||
-      envelope.schemaVersion === "scheduled-task-v2"
+      (isScheduledTaskEvent(envelope)
         ? envelope.scheduled.timeZone
         : undefined) ??
       (envelope.message === null
@@ -475,10 +464,7 @@ export class WorkflowEngine implements MessageAutomation {
       try {
         handler = this.registry.resolve(node);
         retry = handler.retryPolicy(node);
-        if (
-          envelope.schemaVersion === "scheduled-task-v1" ||
-          envelope.schemaVersion === "scheduled-task-v2"
-        )
+        if (isScheduledTaskEvent(envelope))
           retry = { ...retry, maxAttempts: Math.min(3, retry.maxAttempts) };
       } catch (error) {
         const workflowError = safeError(error);

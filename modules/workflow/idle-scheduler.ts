@@ -1,7 +1,7 @@
 import { chatDisplayNameSql } from "../archive/index.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
 import { parseTriggerConditions } from "./trigger-matcher.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "./context-settings-types.js";
+import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import {
@@ -308,6 +308,9 @@ export class IdleScheduler {
         conditions: parseTriggerConditions(row.conditions),
         includeFromMe: row.include_from_me,
         enabled: true,
+        messageEnabled: false,
+        idleEnabled: true,
+        scheduledEnabled: false,
         createdAt: execution.createdAt,
         updatedAt: row.trigger_updated_at.toISOString(),
       };
@@ -518,34 +521,11 @@ export class IdleScheduler {
               return null;
             }
             const id = randomUUID();
-            const snapshot = (
-              await db.query<{ snapshot: unknown }>(
-                `SELECT
-              COALESCE((SELECT snapshot FROM conversation_context_windows WHERE chat_id=$1 AND trigger_message_index<$2 ORDER BY trigger_message_index DESC LIMIT 1),
-                jsonb_build_object('contract','raw-context-v1','afterMessageIndex',
-                  (SELECT COALESCE(min(message_index)-1,0)::text FROM (SELECT message_index FROM messages WHERE chat_id=$1 AND message_index<$2 AND (s.include_from_me OR NOT is_from_me) AND content_redacted_at IS NULL ORDER BY message_index DESC LIMIT s.base_message_window) recent),
-                  'settings',jsonb_build_object('includeFromMe',s.include_from_me,'baseMessageWindow',s.base_message_window,'redundancyMessageWindow',s.redundancy_message_window,'characterLimit',s.character_limit),
-                  'settingsVersion',s.version,'compatibilityInitialized',true))
-                || jsonb_build_object('chatId',$1::text,'triggerMessageIndex',$2::text) AS snapshot
-              FROM (
-                SELECT include_from_me,base_message_window,redundancy_message_window,character_limit,version
-                FROM conversation_context_settings WHERE id=1
-                UNION ALL
-                SELECT $3::boolean,$4::integer,$5::integer,$6::integer,0
-                WHERE NOT EXISTS (SELECT 1 FROM conversation_context_settings WHERE id=1)
-              ) s`,
-                [
-                  activity.chat_id,
-                  activity.next_message_index,
-                  DEFAULT_CONTEXT_SETTINGS.includeFromMe,
-                  DEFAULT_CONTEXT_SETTINGS.baseMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.redundancyMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.characterLimit,
-                ],
-              )
-            ).rows[0]?.snapshot;
-            if (!snapshot)
-              throw new Error("Idle context settings unavailable.");
+            const snapshot = await loadBackgroundContextSnapshot(
+              db,
+              activity.chat_id,
+              activity.next_message_index,
+            );
             // Execution and qualification consumption commit together.
             await db.query(
               `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot)

@@ -295,6 +295,9 @@ export interface Database {
       Date | string | null
     >;
     workflow_id: string;
+    message_enabled: Generated<boolean>;
+    idle_enabled: Generated<boolean>;
+    scheduled_enabled: Generated<boolean>;
   };
   chat_participant_identities: {
     id: string;

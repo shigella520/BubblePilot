@@ -19,7 +19,7 @@ export interface ChatIdleEvent {
   };
 }
 export interface ScheduledTaskEvent {
-  schemaVersion: "scheduled-task-v1" | "scheduled-task-v2";
+  schemaVersion: "scheduled-task-v2";
   eventId: string;
   correlationId: string;
   provider: "bluebubbles";
@@ -43,6 +43,19 @@ export interface ScheduledTaskEvent {
 }
 export type BackgroundWorkflowEvent = ChatIdleEvent | ScheduledTaskEvent;
 export type WorkflowEvent = MessageEnvelope | BackgroundWorkflowEvent;
+export function isScheduledTaskEvent(
+  event: { schemaVersion?: string } | null | undefined,
+): event is ScheduledTaskEvent {
+  return event?.schemaVersion === "scheduled-task-v2";
+}
+export function isBackgroundWorkflowEvent(
+  event: { schemaVersion?: string } | null | undefined,
+): event is BackgroundWorkflowEvent {
+  return (
+    event?.schemaVersion === "chat-idle-v1" ||
+    event?.schemaVersion === "scheduled-task-v2"
+  );
+}
 export function backgroundMetadata(event: BackgroundWorkflowEvent) {
   return event.schemaVersion === "chat-idle-v1" ? event.idle : event.scheduled;
 }

@@ -60,6 +60,9 @@ export interface TriggerRecord {
   conditions: TriggerConditions;
   includeFromMe: boolean;
   enabled: boolean;
+  messageEnabled: boolean;
+  idleEnabled: boolean;
+  scheduledEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -245,6 +248,9 @@ export interface WorkflowRepository {
     conditions: TriggerConditions;
     includeFromMe: boolean;
     enabled: boolean;
+    messageEnabled?: boolean;
+    idleEnabled?: boolean;
+    scheduledEnabled?: boolean;
   }): Promise<TriggerRecord | null>;
   updateTriggerEnabled(
     triggerId: string,
@@ -256,6 +262,9 @@ export interface WorkflowRepository {
       name: string;
       conditions: TriggerConditions;
       includeFromMe: boolean;
+      messageEnabled?: boolean;
+      idleEnabled?: boolean;
+      scheduledEnabled?: boolean;
     },
   ): Promise<TriggerRecord | null>;
   deleteTrigger(

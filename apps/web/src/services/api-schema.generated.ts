@@ -1291,10 +1291,6 @@ export interface paths {
         data: Array<components["schemas"]["TriggerView"]>;
       };
     };
-    post: {
-      body: components["schemas"]["CreateTrigger"];
-      response: void;
-    };
   };
   "/api/v1/triggers/preview": {
     post: {
@@ -1315,24 +1311,6 @@ export interface paths {
           }>;
         };
       };
-    };
-  };
-  "/api/v1/triggers/{triggerId}": {
-    put: {
-      params: { triggerId: string };
-      body: components["schemas"]["UpdateTrigger"];
-      response: void;
-    };
-    patch: {
-      params: { triggerId: string };
-      body: {
-        enabled: boolean;
-      };
-      response: void;
-    };
-    delete: {
-      params: { triggerId: string };
-      response: void;
     };
   };
   "/api/v1/ai/search/status": {

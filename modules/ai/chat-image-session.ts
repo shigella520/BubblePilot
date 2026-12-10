@@ -89,7 +89,7 @@ export class ChatImageSession {
       providerChatId: input.envelope.chat.providerChatId,
       triggerMessageId: input.envelope.message?.providerMessageId ?? null,
       ...(input.envelope.message === null
-        ? { idleExecutionId: input.executionId }
+        ? { backgroundExecutionId: input.executionId }
         : {}),
     };
     this.visual = new RunImageSession(input.prepared);

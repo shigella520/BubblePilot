@@ -868,7 +868,7 @@ export class TaskService {
     );
     // Keep execution identities and delivery evidence, remove the task payload copy.
     await db.query(
-      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r WHERE r.task_id=$1 AND r.execution_id=e.id AND e.trigger_event->>'schemaVersion' IN ('scheduled-task-v1','scheduled-task-v2')`,
+      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r WHERE r.task_id=$1 AND r.execution_id=e.id AND e.trigger_event->>'schemaVersion'='scheduled-task-v2'`,
       [task.id],
     );
     await db.query("DELETE FROM scheduled_task_operations WHERE task_id=$1", [

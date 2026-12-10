@@ -685,7 +685,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
     try {
       const loaded = await context.load({
         executionId: row.id,
-        idleExecutionId: row.id,
+        backgroundExecutionId: row.id,
         provider: "bluebubbles",
         providerChatId: s.chatId,
         beforeProviderMessageId: "",

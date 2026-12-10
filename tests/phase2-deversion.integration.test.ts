@@ -240,7 +240,9 @@ describe.skipIf(testDatabaseUrl === undefined)(
           unboundDef,
         );
         expect(next?.version).toBe(2);
-        await expect(pluginService.remove(pluginId, 1)).resolves.toBeUndefined();
+        await expect(
+          pluginService.remove(pluginId, 1),
+        ).resolves.toBeUndefined();
       } finally {
         await workflowRepo.close();
         await pluginService.close();

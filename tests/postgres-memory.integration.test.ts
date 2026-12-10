@@ -337,7 +337,10 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
       attachmentService.create(
         {
           ...attachmentInput,
-          scope: { ...attachmentInput.scope, idleExecutionId: randomUUID() },
+          scope: {
+            ...attachmentInput.scope,
+            backgroundExecutionId: randomUUID(),
+          },
         },
         pluginSession,
       ),

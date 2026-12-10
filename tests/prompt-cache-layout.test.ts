@@ -121,8 +121,7 @@ function backgroundContext(
         }
       : {
           ...base,
-          schemaVersion:
-            mode === "scheduled-v1" ? "scheduled-task-v1" : "scheduled-task-v2",
+          schemaVersion: "scheduled-task-v2",
           scheduled: {
             taskId: `fixture-task-${turn}`,
             taskVersion: turn,

@@ -16,6 +16,7 @@ import {
 } from "./node-handler-base.js";
 import type { WorkflowNode } from "./workflow-definition.js";
 import { WorkflowExecutionError } from "./workflow-errors.js";
+import { isScheduledTaskEvent } from "./workflow-event.js";
 import type { WorkflowRepository } from "./workflow-repository.js";
 
 function renderReplyTemplate(
@@ -163,11 +164,9 @@ export class ReplyNodeHandler extends BaseNodeHandler {
     );
     // Shared message workflows may wire memes; scheduled reminders stay text-only
     // and must pass the scheduled-send fence below.
-    const selected =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-        ? null
-        : resolveInput(node, "meme", context);
+    const selected = isScheduledTaskEvent(context.envelope)
+      ? null
+      : resolveInput(node, "meme", context);
     if (selected !== undefined && selected !== null) {
       const meme = z
         .object({
@@ -274,10 +273,7 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         };
       }
     }
-    if (
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-    ) {
+    if (isScheduledTaskEvent(context.envelope)) {
       const reason = context.commitScheduledSend
         ? await context.commitScheduledSend(claimed.delivery.id)
         : "task-send-guard-unavailable";

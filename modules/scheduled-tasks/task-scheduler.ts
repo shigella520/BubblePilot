@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { WorkflowEngine } from "../workflow/index.js";
 import type { ScheduledTaskEvent } from "../workflow/index.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "../shared/context-settings.js";
+import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
 import { type TaskService, taskConfig, type TaskRow } from "./task-service.js";
 
 import { nextScheduledTime } from "./task-schedule.js";
@@ -462,19 +462,11 @@ export class TaskScheduler {
             ).rows[0]!.next_message_index;
             event.scheduled.upperMessageIndex = boundary;
             event.scheduled.triggeredAt = current.now.toISOString();
-            const snapshot = (
-              await db.query<{ snapshot: unknown }>(
-                `SELECT COALESCE((SELECT snapshot FROM conversation_context_windows WHERE chat_id=$1 AND trigger_message_index<$2 ORDER BY trigger_message_index DESC LIMIT 1),jsonb_build_object('contract','raw-context-v1','afterMessageIndex',(SELECT COALESCE(min(message_index)-1,0)::text FROM (SELECT message_index FROM messages WHERE chat_id=$1 AND message_index<$2 AND (s.include_from_me OR NOT is_from_me) AND content_redacted_at IS NULL ORDER BY message_index DESC LIMIT s.base_message_window) m),'settings',jsonb_build_object('includeFromMe',s.include_from_me,'baseMessageWindow',s.base_message_window,'redundancyMessageWindow',s.redundancy_message_window,'characterLimit',s.character_limit),'settingsVersion',s.version,'compatibilityInitialized',true)) || jsonb_build_object('chatId',$1::text,'triggerMessageIndex',$2::text) AS snapshot FROM (SELECT include_from_me,base_message_window,redundancy_message_window,character_limit,version FROM conversation_context_settings WHERE id=1 UNION ALL SELECT $3::boolean,$4::int,$5::int,$6::int,0 WHERE NOT EXISTS(SELECT 1 FROM conversation_context_settings WHERE id=1)) s`,
-                [
-                  task.chat_id,
-                  boundary,
-                  DEFAULT_CONTEXT_SETTINGS.includeFromMe,
-                  DEFAULT_CONTEXT_SETTINGS.baseMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.redundancyMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.characterLimit,
-                ],
-              )
-            ).rows[0]!.snapshot;
+            const snapshot = await loadBackgroundContextSnapshot(
+              db,
+              task.chat_id,
+              boundary,
+            );
             const id = randomUUID();
             await db.query(
               `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot) VALUES($1,'bluebubbles',$2,$3,$4,$5,$6::jsonb,$7,'created',$8,$9::jsonb,$10,$11::jsonb)`,
@@ -775,7 +767,7 @@ export class TaskScheduler {
         );
       });
     await this.service.pool.query(
-      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.execution_id=e.id AND r.finished_at<now()-($1::int * interval '1 day') AND e.trigger_event->>'schemaVersion' IN ('scheduled-task-v1','scheduled-task-v2') AND (e.trigger_event->'scheduled'->>'content'<>'' OR e.trigger_event->'scheduled'->>'requestSnapshot'<>'')`,
+      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.execution_id=e.id AND r.finished_at<now()-($1::int * interval '1 day') AND e.trigger_event->>'schemaVersion'='scheduled-task-v2' AND (e.trigger_event->'scheduled'->>'content'<>'' OR e.trigger_event->'scheduled'->>'requestSnapshot'<>'')`,
       [retentionDays],
     );
     await this.service.pool.query(

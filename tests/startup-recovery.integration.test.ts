@@ -285,7 +285,7 @@ describe.runIf(!!url)(
         schemaVersion: "scheduled-task-v2",
       });
       const orphan = await execution("running", {
-        schemaVersion: "scheduled-task-v1",
+        schemaVersion: "scheduled-task-v2",
       });
       const task = randomUUID(),
         occurrence = randomUUID();

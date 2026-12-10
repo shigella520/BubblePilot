@@ -2744,25 +2744,6 @@ paths:
                       $ref: "#/components/schemas/TriggerView"
         "401":
           $ref: "#/components/responses/Error"
-    post:
-      operationId: createTrigger
-      description: 管理员登录即可创建触发器，并记录审计；启用时仍要求已发布的活动工作流版本。
-      security:
-        - bearerAuth: []
-        - sessionAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateTrigger"
-      responses:
-        "201":
-          description: 已创建触发器。
-        "400":
-          $ref: "#/components/responses/Error"
-        "409":
-          $ref: "#/components/responses/Error"
   /api/v1/triggers/preview:
     post:
       operationId: previewTrigger
@@ -2816,75 +2797,6 @@ paths:
                     additionalProperties: false
                 additionalProperties: false
         "400":
-          $ref: "#/components/responses/Error"
-  /api/v1/triggers/{triggerId}:
-    put:
-      operationId: updateTrigger
-      security:
-        - bearerAuth: []
-        - sessionAuth: []
-      parameters:
-        - in: path
-          name: triggerId
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateTrigger"
-      responses:
-        "200":
-          description: 触发器已更新。
-        "404":
-          $ref: "#/components/responses/Error"
-    delete:
-      operationId: deleteTrigger
-      security:
-        - bearerAuth: []
-        - sessionAuth: []
-      parameters:
-        - in: path
-          name: triggerId
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: 触发器已删除。
-        "404":
-          $ref: "#/components/responses/Error"
-    patch:
-      operationId: setTriggerEnabled
-      description: 管理员登录即可启停触发器，并记录审计；启用时仍要求已发布的活动工作流版本。
-      security:
-        - bearerAuth: []
-        - sessionAuth: []
-      parameters:
-        - in: path
-          name: triggerId
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [enabled]
-              properties:
-                enabled:
-                  type: boolean
-      responses:
-        "200":
-          description: 触发器启停状态已更新。
-        "409":
           $ref: "#/components/responses/Error"
   /api/v1/ai/search/status:
     get:

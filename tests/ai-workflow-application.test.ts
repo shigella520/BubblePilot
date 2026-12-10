@@ -332,11 +332,34 @@ describe("AI workflow", () => {
         },
       ],
     } satisfies WorkflowDefinition;
+    const withTrigger: WorkflowDefinition = {
+      ...definition,
+      startNodeId: "message-trigger",
+      maxSteps: definition.maxSteps + 1,
+      nodes: [
+        {
+          id: "message-trigger",
+          type: "message-trigger",
+          version: 1,
+          config: {
+            provider: "bluebubbles",
+            chatIds: [monitoredChatId],
+            senderIds: [],
+            contentTypes: ["text"],
+            includeFromMe: false,
+            enabled: true,
+            text: { kind: "prefix", value: "/ask", caseSensitive: false },
+          },
+          onSuccess: definition.startNodeId,
+        },
+        ...definition.nodes,
+      ],
+    };
     const created = await application.inject({
       method: "POST",
       url: "/api/v1/workflows",
       headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: { name: "Ask AI", definition },
+      payload: { name: "Ask AI", definition: withTrigger },
     });
     expect(created.statusCode).toBe(201);
     const workflow = created.json<{
@@ -348,24 +371,6 @@ describe("AI workflow", () => {
       headers: { authorization: `Bearer ${apiAccessToken}` },
     });
     expect(published.statusCode).toBe(200);
-    const trigger = await application.inject({
-      method: "POST",
-      url: "/api/v1/triggers",
-      headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Ask command",
-        workflowId: workflow.workflowId,
-        workflowVersion: workflow.version,
-        enabled: true,
-        conditions: {
-          chatIds: [monitoredChatId],
-          senderIds: [],
-          contentTypes: ["text"],
-          text: { kind: "prefix", value: "/ask", caseSensitive: false },
-        },
-      },
-    });
-    expect(trigger.statusCode).toBe(201);
 
     await application.inject({
       method: "POST",
@@ -749,9 +754,24 @@ describe("AI workflow", () => {
         definition: {
           schemaVersion: "1",
           name: "json-output",
-          startNodeId: "ask",
-          maxSteps: 2,
+          startNodeId: "message-trigger",
+          maxSteps: 3,
           nodes: [
+            {
+              id: "message-trigger",
+              type: "message-trigger",
+              version: 1,
+              config: {
+                provider: "bluebubbles",
+                chatIds: [monitoredChatId],
+                senderIds: [],
+                contentTypes: ["text"],
+                includeFromMe: false,
+                enabled: true,
+                text: { kind: "prefix", value: "/json", caseSensitive: false },
+              },
+              onSuccess: "ask",
+            },
             {
               id: "ask",
               type: "ai-chat",
@@ -793,27 +813,6 @@ describe("AI workflow", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(
-      (
-        await application.inject({
-          method: "POST",
-          url: "/api/v1/triggers",
-          headers: { authorization: `Bearer ${apiAccessToken}` },
-          payload: {
-            name: "Fictional JSON trigger",
-            workflowId: workflow.workflowId,
-            workflowVersion: workflow.version,
-            enabled: true,
-            conditions: {
-              chatIds: [monitoredChatId],
-              senderIds: [],
-              contentTypes: ["text"],
-              text: { kind: "prefix", value: "/json", caseSensitive: false },
-            },
-          },
-        })
-      ).statusCode,
-    ).toBe(201);
     await application.inject({
       method: "POST",
       url: "/api/v1/webhooks/bluebubbles",
@@ -836,9 +835,28 @@ describe("AI workflow", () => {
     const definition = {
       schemaVersion: "1",
       name: "cache-prefix",
-      startNodeId: "load-history",
-      maxSteps: 4,
+      startNodeId: "message-trigger",
+      maxSteps: 5,
       nodes: [
+        {
+          id: "message-trigger",
+          type: "message-trigger",
+          version: 1,
+          config: {
+            provider: "bluebubbles",
+            chatIds: [monitoredChatId],
+            senderIds: [],
+            contentTypes: ["text" as const],
+            includeFromMe: false,
+            enabled: true,
+            text: {
+              kind: "prefix" as const,
+              value: "/cache",
+              caseSensitive: false,
+            },
+          },
+          onSuccess: "load-history",
+        },
         {
           id: "load-history",
           type: "load-context",
@@ -897,24 +915,6 @@ describe("AI workflow", () => {
       headers: { authorization: `Bearer ${apiAccessToken}` },
     });
     expect(published.statusCode).toBe(200);
-    const trigger = await application.inject({
-      method: "POST",
-      url: "/api/v1/triggers",
-      headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Cache command",
-        workflowId: workflow.workflowId,
-        workflowVersion: workflow.version,
-        enabled: true,
-        conditions: {
-          chatIds: [monitoredChatId],
-          senderIds: [],
-          contentTypes: ["text"],
-          text: { kind: "prefix", value: "/cache", caseSensitive: false },
-        },
-      },
-    });
-    expect(trigger.statusCode).toBe(201);
 
     await application.inject({
       method: "POST",

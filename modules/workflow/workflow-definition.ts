@@ -89,7 +89,7 @@ const messageTriggerNodeSchema = z.object({
       .array(z.enum(["text", "attachment", "mixed", "unknown"]))
       .max(4)
       .default([]),
-    includeFromMe: z.boolean().default(false),
+    includeFromMe: z.literal(false).default(false),
     enabled: z.boolean().default(false),
     text: z
       .object({

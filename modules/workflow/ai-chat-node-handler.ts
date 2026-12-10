@@ -41,6 +41,7 @@ import {
 import { formatContextTimestamp, modelTimestamp } from "./context-time.js";
 import { idleDecisionInstruction } from "./idle-defaults.js";
 import { parseIdleDecision } from "./idle-policy.js";
+import { isScheduledTaskEvent } from "./workflow-event.js";
 import {
   BaseNodeHandler,
   contextText,
@@ -302,9 +303,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     context: NodeExecutionContext,
   ): Promise<NodeHandlerResult> {
     this.assertType(node, this.type);
-    const scheduled =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2";
+    const scheduled = isScheduledTaskEvent(context.envelope);
     try {
       const result = await this.executeCore(node, context);
       if (
@@ -320,12 +319,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         );
       return result;
     } catch (error) {
-      if (
-        !scheduled ||
-        (context.envelope.schemaVersion !== "scheduled-task-v1" &&
-          context.envelope.schemaVersion !== "scheduled-task-v2")
-      )
-        throw error;
+      if (!isScheduledTaskEvent(context.envelope)) throw error;
       const task = context.envelope.scheduled;
       const delayed =
         Date.now() - new Date(task.scheduledAt).getTime() >= 60000;
@@ -351,9 +345,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     context: NodeExecutionContext,
   ): Promise<NodeHandlerResult> {
     this.assertType(node, this.type);
-    const scheduled =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2";
+    const scheduled = isScheduledTaskEvent(context.envelope);
     const runtimeTools =
       context.envelope.message !== null &&
       !context.envelope.metadata.isReplay &&
@@ -464,10 +456,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         ),
       });
     }
-    if (
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-    )
+    if (isScheduledTaskEvent(context.envelope))
       dynamicTask.push({
         role: "user",
         content: JSON.stringify({
@@ -653,7 +642,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
                 provider: context.envelope.provider,
                 messageId: context.envelope.message?.providerMessageId ?? "",
                 ...(context.envelope.message === null
-                  ? { idleExecutionId: context.executionId }
+                  ? { backgroundExecutionId: context.executionId }
                   : {}),
               },
             }

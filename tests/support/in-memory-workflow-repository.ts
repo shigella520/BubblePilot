@@ -228,6 +228,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     conditions: TriggerConditions;
     includeFromMe: boolean;
     enabled: boolean;
+    messageEnabled?: boolean;
+    idleEnabled?: boolean;
+    scheduledEnabled?: boolean;
   }): Promise<TriggerRecord | null> {
     const workflow = this.workflows.get(input.workflowId);
     if (
@@ -249,6 +252,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       conditions: input.conditions,
       includeFromMe: input.includeFromMe,
       enabled: input.enabled,
+      messageEnabled: input.messageEnabled ?? true,
+      idleEnabled: input.idleEnabled ?? false,
+      scheduledEnabled: input.scheduledEnabled ?? false,
       createdAt: now,
       updatedAt: now,
     };
@@ -285,6 +291,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       name: string;
       conditions: TriggerConditions;
       includeFromMe: boolean;
+      messageEnabled?: boolean;
+      idleEnabled?: boolean;
+      scheduledEnabled?: boolean;
     },
   ): Promise<TriggerRecord | null> {
     const trigger = this.triggers.get(triggerId);
@@ -293,6 +302,12 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     trigger.name = input.name;
     trigger.conditions = input.conditions;
     trigger.includeFromMe = input.includeFromMe;
+    if (input.messageEnabled !== undefined)
+      trigger.messageEnabled = input.messageEnabled;
+    if (input.idleEnabled !== undefined)
+      trigger.idleEnabled = input.idleEnabled;
+    if (input.scheduledEnabled !== undefined)
+      trigger.scheduledEnabled = input.scheduledEnabled;
     trigger.updatedAt = new Date().toISOString();
     return trigger;
   }

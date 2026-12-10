@@ -431,7 +431,7 @@ export class NativeImageInputService {
               triggerMessageId:
                 input.envelope.message?.providerMessageId ?? null,
               ...(input.envelope.message === null
-                ? { idleExecutionId: input.executionId }
+                ? { backgroundExecutionId: input.executionId }
                 : {}),
             },
             candidate.providerMessageId,
@@ -502,7 +502,7 @@ export class NativeImageInputService {
               triggerMessageId:
                 input.envelope.message?.providerMessageId ?? null,
               ...(input.envelope.message === null
-                ? { idleExecutionId: input.executionId }
+                ? { backgroundExecutionId: input.executionId }
                 : {}),
             };
             const source = await this.sources.resolve(
