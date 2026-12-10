@@ -25,7 +25,7 @@ afterEach(async () => {
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
-async function fixture(snapshot = false) {
+async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "bp-attachment-unit-"));
   roots.push(root);
   const storage = new AttachmentStore(root);
@@ -80,6 +80,7 @@ async function fixture(snapshot = false) {
   };
   const plugins = {
     attachmentChannel: () => channel,
+    addGuard: () => {},
   } as unknown as PluginSession;
   const input: AttachmentRunInput = {
     config: {
@@ -100,7 +101,7 @@ async function fixture(snapshot = false) {
     plugins,
     {
       resolve,
-      ...(snapshot ? { authorized: () => Promise.resolve(authorized) } : {}),
+      authorized: () => Promise.resolve(authorized),
     },
     { download },
     storage,
@@ -382,7 +383,7 @@ it("extended import time cannot outlive the remaining Agent budget or caller can
 });
 
 it("keeps read bytes when the archive changes before transfer, but still revokes permissions", async () => {
-  const f = await fixture(true);
+  const f = await fixture();
   f.download.mockImplementationOnce(() => {
     f.removeContent();
     return Promise.resolve(new Response(Buffer.from("地区,金额\n东,10\n")));
@@ -400,7 +401,7 @@ it("keeps read bytes when the archive changes before transfer, but still revokes
   expect(f.invalidate).toHaveBeenCalled();
 });
 it("metadata is not a file snapshot; missing fresh content does not cancel the session", async () => {
-  const f = await fixture(true);
+  const f = await fixture();
   f.removeContent();
   expect((await f.call({ attachment_ref: f.ref })).value.errorCode).toBe(
     "ATTACHMENT_REFERENCE_UNAVAILABLE",
@@ -410,7 +411,7 @@ it("metadata is not a file snapshot; missing fresh content does not cancel the s
 });
 
 it("publishes only committed initial history refs and reuses them in subsequent searches", async () => {
-  const f = await fixture(true);
+  const f = await fixture();
   f.input.history = [
     {
       ...f.input.current,
@@ -440,6 +441,7 @@ it("publishes only committed initial history refs and reuses them in subsequent 
 });
 it("does not grant initial history references without authorization or for omitted entries", async () => {
   const f = await fixture();
+  f.revoke();
   f.input.history = [{ ...f.input.current, providerMessageId: "older" }];
   const denied = await f.session.initialCatalogue(20000);
   const c = JSON.parse(
@@ -447,7 +449,7 @@ it("does not grant initial history references without authorization or for omitt
   ) as InitialAttachmentCatalogue;
   expect(c.history[0]!.entries[0]!.attachment_ref).toBeUndefined();
   expect(c.history[0]!.importUnavailableReason).toBe("history-not-authorized");
-  const g = await fixture(true);
+  const g = await fixture();
   g.input.history = [
     {
       ...g.input.current,

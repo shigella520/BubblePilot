@@ -5,7 +5,7 @@ import { imageInputProcessingVersion } from "../modules/ai/image-input-processin
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { describe, expect, it, vi } from "vitest";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { NativeImageInputService } from "../modules/ai/native-image-input.js";
 import type { ImageInputSettingsService } from "../modules/ai/image-input-settings-service.js";
 import type { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
@@ -73,7 +73,7 @@ const envelope: MessageEnvelope = {
 function fixture(overrides: Partial<ImageInputRuntimeSettings> = {}) {
   const resolved = { ...settings, ...overrides };
   const repository = new InMemoryAiRepository();
-  const sources = new ChatImageSourceRepository({} as Pool);
+  const sources = new ChatAttachmentSourceRepository({} as Pool);
   const authorized = vi.spyOn(sources, "authorized").mockResolvedValue(true);
   const resolve = vi.spyOn(sources, "resolve").mockResolvedValue({
     messageId: "11111111-1111-4111-8111-111111111111",

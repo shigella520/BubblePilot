@@ -21,7 +21,7 @@ import { PluginService } from "../modules/plugins/plugin-service.js";
 import { NetworkSettings } from "../modules/shared/network-settings.js";
 import { OpenGraphClient } from "../modules/integrations/bluebubbles/open-graph-client.js";
 import { PluginStorage } from "../modules/plugins/plugin-storage.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { MemeDeliveryService } from "../modules/memes/meme-delivery-service.js";
 import { PostgresMemeRepository } from "../modules/memes/postgres-meme-repository.js";
 import { LocalMemeFileStore } from "../modules/memes/file-store.js";
@@ -322,7 +322,7 @@ const nativeImageInput = new NativeImageInputService(
   blueBubblesSettings,
   aiRepository,
   undefined,
-  new ChatImageSourceRepository(memoryService.repository.pool),
+  new ChatAttachmentSourceRepository(memoryService.repository.pool),
   networkSettings.trustedHosts,
 );
 const imageSummaryWorker = new ImageSummaryWorker(

@@ -2,37 +2,34 @@ import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
 import type { SettingsCipher } from "../shared/settings-cipher.js";
 import type { ReplyGateway, DeliveryResult } from "../integrations/index.js";
+import {
+  claimOutboundDeliveryPart,
+  expireOutboundPlanLeases,
+  PeriodicRecoveryLoop,
+  persistOutboundDeliveryResult,
+  recoverPendingOutboundParts,
+  type OutboundDeliveryPartRow,
+} from "../shared/outbound-reply-delivery.js";
 import type { MemeService } from "./meme-service.js";
 import type { SelectedMeme } from "./meme-types.js";
-interface Part {
-  id: string;
-  execution_id: string;
-  kind: "text" | "meme";
-  status: "pending" | "sending" | "confirmed" | "failed" | "unknown";
-  provider_chat_id: string;
-  provider_temp_guid: string;
-  idempotency_key: string;
-  meme_id: string | null;
-  file_hash: string | null;
-  parent_delivery_id: string | null;
-  closed_at: Date | null;
-  retryable: boolean | null;
-  error_code: string | null;
-}
+
 export class MemeDeliveryService {
   private idleSendGuard?: (executionId: string) => Promise<string | null>;
+  private readonly loop: PeriodicRecoveryLoop;
+
   setIdleSendGuard(guard: (executionId: string) => Promise<string | null>) {
     this.idleSendGuard = guard;
   }
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private active: Promise<void> | undefined;
-  private stopped = true;
+
   constructor(
     private readonly pool: Pool,
     private readonly library: MemeService,
     private readonly gateway: ReplyGateway,
     private readonly cipher: SettingsCipher,
-  ) {}
+  ) {
+    this.loop = new PeriodicRecoveryLoop(() => this.recover());
+  }
+
   async plan(input: {
     executionId: string;
     nodeId: string;
@@ -49,21 +46,34 @@ export class MemeDeliveryService {
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [key],
       );
-      const existing = await client.query<Part>(
+      const existing = await client.query<{
+        text_delivery_id: string | null;
+        image_delivery_id: string;
+        media_kind: string;
+      }>(
+        "SELECT text_delivery_id,image_delivery_id,media_kind FROM outbound_reply_plans WHERE execution_id=$1 AND node_id=$2",
+        [input.executionId, input.nodeId],
+      );
+      if (existing.rows[0]) {
+        const plan = existing.rows[0];
+        if (plan.media_kind !== "meme" || !plan.text_delivery_id) {
+          throw new Error("MEME_PLAN_CONFLICT");
+        }
+        await client.query("COMMIT");
+        return {
+          textId: plan.text_delivery_id,
+          memeId: plan.image_delivery_id,
+        };
+      }
+      const existingDelivery = await client.query<OutboundDeliveryPartRow>(
         "SELECT * FROM outbound_deliveries WHERE idempotency_key=$1",
         [key],
       );
-      if (existing.rows[0]) {
-        const part = await client.query<Part>(
-          "SELECT * FROM outbound_deliveries WHERE parent_delivery_id=$1 AND kind='meme'",
-          [existing.rows[0].id],
-        );
-        if (!part.rows[0]) throw new Error("MEME_PLAN_CONFLICT");
-        await client.query("COMMIT");
-        return { textId: existing.rows[0].id, memeId: part.rows[0].id };
-      }
+      if (existingDelivery.rows[0]) throw new Error("MEME_PLAN_CONFLICT");
+
       const textId = randomUUID(),
-        memeId = randomUUID();
+        memeId = randomUUID(),
+        planId = randomUUID();
       await client.query(
         "INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status,kind) VALUES($1,$2,$3,$4,'bluebubbles',$5,$6,$7,'pending','text')",
         [
@@ -92,8 +102,16 @@ export class MemeDeliveryService {
         ],
       );
       await client.query(
-        "INSERT INTO meme_reply_plans(text_delivery_id,encrypted_text) VALUES($1,$2)",
-        [textId, this.cipher.encrypt(input.text)],
+        `INSERT INTO outbound_reply_plans(id,execution_id,node_id,artifact_id,media_kind,media_optional,encrypted_text,text_delivery_id,image_delivery_id)
+         VALUES($1,$2,$3,NULL,'meme',TRUE,$4,$5,$6)`,
+        [
+          planId,
+          input.executionId,
+          input.nodeId,
+          this.cipher.encrypt(input.text),
+          textId,
+          memeId,
+        ],
       );
       await client.query("COMMIT");
       return { textId, memeId };
@@ -104,6 +122,7 @@ export class MemeDeliveryService {
       client.release();
     }
   }
+
   async send(
     id: string,
     correlationId: string,
@@ -132,14 +151,10 @@ export class MemeDeliveryService {
         };
       }
     }
-    const claim = await this.pool.query<Part>(
-      `UPDATE outbound_deliveries d SET status='sending',attempt_count=attempt_count+1,send_lease_until=now()+interval '5 minutes',updated_at=now() WHERE id=$1 AND closed_at IS NULL AND EXISTS(SELECT 1 FROM workflow_executions e WHERE e.id=d.execution_id AND e.status<>'closed') AND (status='pending' OR ($2 AND status='failed' AND retryable)) AND (kind='text' OR EXISTS(SELECT 1 FROM outbound_deliveries parent WHERE parent.id=d.parent_delivery_id AND parent.status='confirmed')) RETURNING *`,
-      [id, retry],
-    );
-    const part = claim.rows[0];
+    const part = await claimOutboundDeliveryPart(this.pool, id, retry);
     if (!part) {
       const row = (
-        await this.pool.query<Part>(
+        await this.pool.query<OutboundDeliveryPartRow>(
           "SELECT * FROM outbound_deliveries WHERE id=$1",
           [id],
         )
@@ -171,12 +186,12 @@ export class MemeDeliveryService {
     try {
       if (part.kind === "text") {
         const plan = (
-          await this.pool.query<{ encrypted_text: string }>(
-            "SELECT encrypted_text FROM meme_reply_plans WHERE text_delivery_id=$1",
+          await this.pool.query<{ encrypted_text: string | null }>(
+            "SELECT encrypted_text FROM outbound_reply_plans WHERE text_delivery_id=$1 AND media_kind='meme'",
             [id],
           )
         ).rows[0];
-        if (!plan) throw new Error("MISSING_PLAN");
+        if (!plan?.encrypted_text) throw new Error("MISSING_PLAN");
         result =
           (await idleFailure()) ??
           (await this.gateway.sendReply({
@@ -239,27 +254,16 @@ export class MemeDeliveryService {
         summary: "The delivery could not be confirmed.",
       };
     }
-    // Never let a response arriving after recovery or manual closure overwrite evidence.
-    const persisted = await this.pool.query(
-      `UPDATE outbound_deliveries SET status=$2,provider_message_id=$3,error_code=$4,error_summary=$5,retryable=$6,duration_ms=$7,confirmed_at=CASE WHEN $2='confirmed' THEN now() ELSE NULL END,updated_at=now(),send_lease_until=NULL WHERE id=$1 AND status='sending' AND closed_at IS NULL AND send_lease_until>now()`,
-      [
-        id,
-        result.status,
-        result.status === "confirmed" ? result.providerMessageId : null,
-        result.status === "confirmed" ? null : result.code,
-        result.status === "confirmed" ? null : result.summary,
-        result.status === "failed" ? result.retryable : false,
-        Date.now() - started,
-      ],
-    );
-    if (persisted.rowCount !== 1)
-      return {
-        status: "unknown",
-        code: "MEME_DELIVERY_LEASE_EXPIRED",
-        summary: "Delivery lease expired; late response was isolated.",
-      };
-    return result;
+    return persistOutboundDeliveryResult(this.pool, {
+      id,
+      result,
+      startedAt: started,
+      leaseExpiredCode: "MEME_DELIVERY_LEASE_EXPIRED",
+      leaseExpiredSummary:
+        "Delivery lease expired; late response was isolated.",
+    });
   }
+
   async deliver(
     input: Parameters<MemeDeliveryService["plan"]>[0],
     correlationId: string,
@@ -279,6 +283,7 @@ export class MemeDeliveryService {
     }
     return { text, image, ...plan };
   }
+
   async thumbnail(id: string) {
     const row = (
       await this.pool.query<{ storage_key: string }>(
@@ -293,6 +298,7 @@ export class MemeDeliveryService {
       return null;
     }
   }
+
   async list(executionId?: string) {
     const result = await this.pool.query<Record<string, unknown>>(
       `SELECT id,execution_id AS "executionId",node_id AS "nodeId",meme_id AS "memeId",meme_name AS "memeName",(SELECT p.status FROM outbound_deliveries p WHERE p.id=outbound_deliveries.parent_delivery_id) AS "textStatus",kind,status,error_code AS "errorCode",error_summary AS "errorSummary",duration_ms AS "durationMs",retryable,closed_at AS "closedAt",provider_message_id AS "providerMessageId" FROM outbound_deliveries WHERE kind='meme' AND ($1::uuid IS NULL OR execution_id=$1) AND ($1::uuid IS NOT NULL OR (closed_at IS NULL AND status IN ('failed','unknown') AND EXISTS(SELECT 1 FROM outbound_deliveries p WHERE p.id=outbound_deliveries.parent_delivery_id AND p.status='confirmed') AND EXISTS(SELECT 1 FROM workflow_executions e WHERE e.id=outbound_deliveries.execution_id AND (e.status<>'closed' OR e.startup_closure IS NOT NULL)))) ORDER BY created_at DESC LIMIT 100`,
@@ -300,9 +306,10 @@ export class MemeDeliveryService {
     );
     return result.rows;
   }
+
   async retry(id: string, correlationId: string) {
     const part = (
-      await this.pool.query<Part>(
+      await this.pool.query<OutboundDeliveryPartRow>(
         "SELECT * FROM outbound_deliveries WHERE id=$1 AND kind='meme' AND status='failed' AND retryable AND closed_at IS NULL",
         [id],
       )
@@ -310,6 +317,7 @@ export class MemeDeliveryService {
     if (!part) return null;
     return this.send(id, correlationId, true);
   }
+
   async close(id: string) {
     return (
       (
@@ -320,36 +328,24 @@ export class MemeDeliveryService {
       ).rowCount === 1
     );
   }
+
   async recover() {
-    await this.pool.query(
-      "UPDATE outbound_deliveries SET status='unknown',retryable=false,error_code='MEME_SEND_INTERRUPTED',error_summary='Interrupted delivery requires manual confirmation.',updated_at=now() WHERE send_lease_until<now() AND status='sending' AND (kind='meme' OR id IN (SELECT text_delivery_id FROM meme_reply_plans))",
+    await expireOutboundPlanLeases(
+      this.pool,
+      "meme",
+      "MEME_SEND_INTERRUPTED",
+      "Interrupted delivery requires manual confirmation.",
     );
-    const pendingText = await this.pool.query<{ id: string }>(
-      "SELECT d.id FROM outbound_deliveries d JOIN meme_reply_plans p ON p.text_delivery_id=d.id JOIN workflow_executions e ON e.id=d.execution_id WHERE d.status='pending' AND e.status<>'closed' AND d.created_at<now()-interval '30 seconds' ORDER BY d.created_at LIMIT 10",
+    await recoverPendingOutboundParts(this.pool, "meme", (partId) =>
+      this.send(partId, randomUUID()),
     );
-    for (const part of pendingText.rows) await this.send(part.id, randomUUID());
-    const parts = await this.pool.query<{ id: string }>(
-      "SELECT d.id FROM outbound_deliveries d JOIN outbound_deliveries p ON p.id=d.parent_delivery_id JOIN workflow_executions e ON e.id=d.execution_id WHERE e.status<>'closed' AND d.kind='meme' AND d.status='pending' AND d.closed_at IS NULL AND p.status='confirmed' AND d.created_at<now()-interval '30 seconds' ORDER BY d.created_at LIMIT 10",
-    );
-    for (const part of parts.rows) await this.send(part.id, randomUUID());
   }
+
   start() {
-    if (!this.stopped) return;
-    this.stopped = false;
-    const tick = () => {
-      if (this.stopped) return;
-      this.active = this.recover()
-        .catch(() => undefined)
-        .finally(() => {
-          this.active = undefined;
-          if (!this.stopped) this.timer = setTimeout(tick, 10_000);
-        });
-    };
-    tick();
+    this.loop.start();
   }
+
   async stop() {
-    this.stopped = true;
-    clearTimeout(this.timer);
-    await this.active;
+    await this.loop.stop();
   }
 }

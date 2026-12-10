@@ -549,11 +549,6 @@ export interface Database {
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
-  meme_reply_plans: {
-    text_delivery_id: string;
-    encrypted_text: string;
-    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  };
   meme_summary_jobs: {
     id: string;
     meme_id: string;
@@ -924,11 +919,13 @@ export interface Database {
     id: string;
     execution_id: string;
     node_id: string;
-    artifact_id: string;
+    artifact_id: string | null;
     encrypted_text: string | null;
     text_delivery_id: string | null;
     image_delivery_id: string;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    media_kind: Generated<string>;
+    media_optional: Generated<boolean>;
   };
   plugin_imports: {
     id: string;

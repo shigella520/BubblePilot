@@ -15,7 +15,7 @@ export interface ChatImageScope {
   executionId?: string;
 }
 /** The archive, not the gateway, is authoritative for source access. */
-export class ChatImageSourceRepository {
+export class ChatAttachmentSourceRepository {
   constructor(private readonly pool: Pool) {}
   async authorized(
     scope: ChatImageScope,

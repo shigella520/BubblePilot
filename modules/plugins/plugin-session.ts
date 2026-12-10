@@ -122,7 +122,15 @@ export class PluginSession {
         pluginError("PERMISSION_REVOKED", 403);
     }
   }
-  guard?: () => Promise<void>;
+  private readonly guards: Array<() => Promise<void>> = [];
+  addGuard(fn: () => Promise<void>): void {
+    this.guards.push(fn);
+  }
+  private async runGuards(): Promise<void> {
+    for (const guard of this.guards) {
+      await guard();
+    }
+  }
   private async clientFor(
     p: InstalledPlugin,
     tool: ApprovedTool,
@@ -305,7 +313,7 @@ export class PluginSession {
       workspacePrefix: target.workspacePrefix,
       export: async (path: string, signal: AbortSignal, file: boolean) => {
         await check();
-        await this.guard?.();
+        await this.runGuards();
         const client = await this.clientFor(p, anchor, signal);
         const data = await client.exportImage(
           path,
@@ -313,7 +321,7 @@ export class PluginSession {
           file || anchor.imageExportVersion !== 1,
         );
         await check();
-        await this.guard?.();
+        await this.runGuards();
         signal.throwIfAborted();
         return data;
       },
@@ -359,9 +367,9 @@ export class PluginSession {
             if (!args || typeof args !== "object" || Array.isArray(args))
               pluginError("INVALID_ARGUMENTS");
             validateMcpArguments(parameters, args);
-            await this.guard?.();
+            await this.runGuards();
             const result = await fn(args as Record<string, unknown>, ctx);
-            await this.guard?.();
+            await this.runGuards();
             ctx.signal.throwIfAborted();
             if (Date.now() >= ctx.deadline) pluginError("MCP_TIMEOUT");
             if (result.text.length > ctx.maxOutputCharacters)
@@ -383,7 +391,7 @@ export class PluginSession {
               },
               ...(result.media ? { media: result.media } : {}),
               validateCommit: async () => {
-                await this.guard?.();
+                await this.runGuards();
                 await result.authorize?.();
               },
               commitResult: () => {

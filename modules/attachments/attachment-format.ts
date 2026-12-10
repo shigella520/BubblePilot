@@ -44,7 +44,7 @@ const generatorExtensions: Record<string, string> = {
   "image/jpeg": "jpeg",
   "image/webp": "webp",
 };
-function safeBaseName(raw: string) {
+function safeBaseName(raw: string, fallback = "image") {
   return (
     [
       ...[...raw.normalize("NFKC")]
@@ -61,7 +61,7 @@ function safeBaseName(raw: string) {
     ]
       .slice(0, 60)
       .join("")
-      .replace(/\.[^.]*$/u, "") || "image"
+      .replace(/\.[^.]*$/u, "") || fallback
   );
 }
 /** Gateway JPEG rendition of a HEIC/HEIF photo. */
@@ -163,22 +163,8 @@ export function attachmentFilename(attachment: MessageAttachment) {
     (mime && mime !== "application/octet-stream" && !types.includes(mime))
   )
     throw new AttachmentError("ATTACHMENT_TYPE_UNSUPPORTED_OR_CONFLICTING");
-  const safe = [...raw.normalize("NFKC")]
-    .map((c) =>
-      c === "/" || c === "\\" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127
-        ? "_"
-        : c,
-    )
-    .join("")
-    .replace(/^\.+/u, "_");
   return {
-    filename:
-      [...safe]
-        .slice(0, 60)
-        .join("")
-        .replace(/\.[^.]*$/u, "") +
-      "." +
-      extension,
+    filename: `${safeBaseName(raw, "attachment")}.${extension}`,
     extension,
   };
 }

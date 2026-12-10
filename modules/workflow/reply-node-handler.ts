@@ -198,16 +198,18 @@ export class ReplyNodeHandler extends BaseNodeHandler {
           sent.text.status === "failed" && sent.text.retryable,
           sent.text.status === "unknown",
         );
+      const summary = {
+        deliveryId: sent.textId,
+        deliveryStatus: "confirmed",
+        memeDeliveryId: sent.memeId,
+        memeDeliveryStatus: sent.image?.status,
+        selectedMeme: meme,
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: sent.textId,
-          deliveryStatus: "confirmed",
-          memeDeliveryId: sent.memeId,
-          memeDeliveryStatus: sent.image?.status,
-          selectedMeme: meme,
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     const idempotencyKey = `${context.executionId}:${node.id}`;
@@ -223,14 +225,16 @@ export class ReplyNodeHandler extends BaseNodeHandler {
     });
 
     if (claimed.delivery.status === "confirmed") {
+      const summary = {
+        deliveryId: claimed.delivery.id,
+        deliveryStatus: "confirmed",
+        deduplicated: true,
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: claimed.delivery.id,
-          deliveryStatus: "confirmed",
-          deduplicated: true,
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     if (
@@ -308,13 +312,15 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         claimed.delivery.id,
         result.providerMessageId,
       );
+      const summary = {
+        deliveryId: claimed.delivery.id,
+        deliveryStatus: "confirmed",
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: claimed.delivery.id,
-          deliveryStatus: "confirmed",
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     if (result.status === "unknown") {

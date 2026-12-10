@@ -6,7 +6,7 @@ import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { PostgresArchiveRepository } from "../modules/archive/postgres-archive-repository.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
 import { ConversationContextService } from "../modules/workflow/conversation-context-service.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { MemoryRepository } from "../modules/memory/memory-repository.js";
 import { defaultMemoryConfig } from "../modules/memory/memory-types.js";
 import {
@@ -258,7 +258,7 @@ describe.runIf(!!url)(
         image.guid,
       ]);
       expect(loaded.contextSnapshot.contract).toBe("raw-context-v2");
-      const sources = new ChatImageSourceRepository(db);
+      const sources = new ChatAttachmentSourceRepository(db);
       expect(
         await sources.resolve(f.scope, image.guid, 0, false),
       ).not.toBeNull();
@@ -366,7 +366,7 @@ describe.runIf(!!url)(
         [f.earlier.guid],
       );
       expect(
-        await new ChatImageSourceRepository(db).authorized(
+        await new ChatAttachmentSourceRepository(db).authorized(
           f.scope,
           image.guid,
           false,

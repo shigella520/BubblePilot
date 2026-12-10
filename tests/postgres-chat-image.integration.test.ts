@@ -7,7 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { MemoryRepository } from "../modules/memory/memory-repository.js";
 import { MemoryService } from "../modules/memory/memory-service.js";
 import { defaultMemoryConfig } from "../modules/memory/memory-types.js";
@@ -16,7 +16,7 @@ describe.runIf(!!url)("chat image archive authorization", () => {
   let pool: Pool;
   let admin: Pool;
   const databaseName = `bubblepilot_image_${randomUUID().replaceAll("-", "")}_test`;
-  let sources: ChatImageSourceRepository;
+  let sources: ChatAttachmentSourceRepository;
   let memory: MemoryRepository;
   beforeAll(async () => {
     admin = new Pool({ connectionString: url });
@@ -37,7 +37,7 @@ describe.runIf(!!url)("chat image archive authorization", () => {
       );
     await pool.query("CREATE EXTENSION vector");
     for (const statement of memoryEmbeddingsDdl) await pool.query(statement);
-    sources = new ChatImageSourceRepository(pool);
+    sources = new ChatAttachmentSourceRepository(pool);
     memory = new MemoryRepository(connection.toString(), "fictional-image-key");
     const current = await memory.settings();
     await memory.saveSettings(
@@ -188,6 +188,7 @@ describe.runIf(!!url)("chat image archive authorization", () => {
         check: async () => {},
         invalidate: async () => {},
       }),
+      addGuard: () => {},
     } as unknown as PluginSession;
     const session = new AttachmentSession(
       input,

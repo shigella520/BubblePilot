@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AttachmentSession } from "../modules/attachments/attachment-session.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { AgentToolRegistry } from "../modules/ai/agent-tool-registry.js";
 import type {
   AttachmentDownloader,
@@ -235,7 +235,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
           current: { providerMessageId: current, attachments: [] },
         },
         { attachmentChannel: () => channel } as unknown as PluginSession,
-        new ChatImageSourceRepository(repo.pool),
+        new ChatAttachmentSourceRepository(repo.pool),
         { download },
         storage,
       );

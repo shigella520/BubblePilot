@@ -7,7 +7,7 @@ import type { WorkflowEvent } from "../workflow/index.js";
 import type { ImageInputDiagnostic } from "./ai-types.js";
 import { randomUUID } from "node:crypto";
 import { ChatImageSession } from "./chat-image-session.js";
-import type { ChatImageSourceRepository } from "./chat-image-source.js";
+import type { ChatAttachmentSourceRepository } from "./chat-image-source.js";
 import { sha256 } from "../shared/canonical-json.js";
 import type { ContextMessage } from "../archive/index.js";
 import type { BlueBubblesSettingsService } from "../integrations/index.js";
@@ -181,7 +181,7 @@ export class NativeImageInputService {
     private readonly blueBubbles: BlueBubblesSettingsService,
     private readonly repository?: Pick<AiRepository, "recordImageInput">,
     private readonly fetchImplementation: typeof fetch = fetch,
-    readonly sources?: ChatImageSourceRepository,
+    readonly sources?: ChatAttachmentSourceRepository,
     private readonly trustedHosts: TrustedHostsProvider = () =>
       Promise.resolve([]),
   ) {}

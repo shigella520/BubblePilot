@@ -31,7 +31,7 @@ export type {
   AiToolDefinition,
 } from "./ai-types.js";
 export type { HistoricalImageCandidate } from "./chat-image-session.js";
-export { ChatImageSourceRepository } from "./chat-image-source.js";
+export { ChatAttachmentSourceRepository } from "./chat-image-source.js";
 export type { ChatImageScope } from "./chat-image-source.js";
 export {
   executionPolicy,
