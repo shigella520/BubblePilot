@@ -90,10 +90,10 @@ export class WorkflowStartupRecovery {
             SELECT e.id,e.status,
             (EXISTS(SELECT 1 FROM scheduled_task_runs r WHERE r.execution_id=e.id AND r.outcome IS NULL)
              OR EXISTS(SELECT 1 FROM idle_attempts a
-               JOIN workflow_versions v ON v.id=a.workflow_version_id
-               WHERE a.execution_id=e.id AND a.state IN ('accepted','reserved')
+               JOIN workflows w ON w.id=a.workflow_id
+               WHERE a.execution_id=e.id AND a.state='reserved'
                  AND e.trigger_event->>'schemaVersion'='chat-idle-v1' AND e.recovery_attempt<3
-                 AND EXISTS(SELECT 1 FROM jsonb_array_elements(v.definition->'nodes') n
+                 AND EXISTS(SELECT 1 FROM jsonb_array_elements(e.definition_snapshot->'nodes') n
                    WHERE n->>'type'='message-trigger' AND n->'config'->'idle'->>'enabled'='true')
                  AND NOT EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=e.id))) AS managed
             FROM workflow_executions e WHERE e.status IN ('created','running','retrying')
@@ -155,7 +155,7 @@ export class WorkflowStartupRecovery {
               WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status IN ('sending','unknown')) THEN 'unknown'
               WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status='confirmed') THEN 'confirmed'
               ELSE 'released' END,updated_at=now()
-              WHERE a.execution_id=ANY($1::uuid[]) AND a.state IN ('accepted','reserved')`,
+              WHERE a.execution_id=ANY($1::uuid[]) AND a.state='reserved'`,
               [ids],
             );
           }

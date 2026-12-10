@@ -7,7 +7,10 @@ import { ApplicationError } from "../shared/errors.js";
 import type { AiToolDefinition } from "../ai/index.js";
 import { randomUUID } from "node:crypto";
 import type { MessageAttachment } from "../ingestion/index.js";
-import type { ChatImageScope, ChatImageSourceRepository } from "../ai/index.js";
+import type {
+  ChatAttachmentSourceRepository,
+  ChatImageScope,
+} from "../ai/index.js";
 import type { AgentToolRegistry } from "../ai/index.js";
 import type { AgentToolContext } from "../ai/index.js";
 import type { PluginSession } from "../plugins/index.js";
@@ -125,8 +128,10 @@ export class AttachmentSession {
   constructor(
     readonly input: AttachmentRunInput,
     plugins: PluginSession,
-    private readonly sources: Pick<ChatImageSourceRepository, "resolve"> &
-      Partial<Pick<ChatImageSourceRepository, "authorized">>,
+    private readonly sources: Pick<
+      ChatAttachmentSourceRepository,
+      "resolve" | "authorized"
+    >,
     private readonly downloader: AttachmentDownloader,
     private readonly storage: AttachmentStore,
   ) {
@@ -142,7 +147,7 @@ export class AttachmentSession {
     if (!this.channels.size)
       throw new AttachmentError("ATTACHMENT_TARGET_UNAVAILABLE");
     this.limits = input.config?.limits ?? attachmentLimitsSchema.parse({});
-    plugins.guard = () => this.validate();
+    plugins.addGuard(() => this.validate());
   }
   /** Targets in routing order; the first is the default import target. */
   targetNames(): AttachmentTargetName[] {
@@ -300,12 +305,11 @@ export class AttachmentSession {
         // fallback when a repository does not implement the authorization contract.
         if (
           !current &&
-          (!this.sources.authorized ||
-            !(await this.sources.authorized(
-              this.input.scope,
-              message.providerMessageId,
-              true,
-            )))
+          !(await this.sources.authorized(
+            this.input.scope,
+            message.providerMessageId,
+            true,
+          ))
         )
           return null;
         return stage.catalogue(
@@ -336,19 +340,17 @@ export class AttachmentSession {
     if (this.ended) throw new AttachmentError("ATTACHMENT_SESSION_INVALIDATED");
     for (const channel of this.channels.values()) await channel.check();
     if (candidate) {
-      if (this.sources.authorized) {
-        if (
-          !(await this.sources.authorized(
-            this.input.scope,
-            candidate.providerMessageId,
-            candidate.historical,
-          ))
-        ) {
-          await this.close();
-          throw new AttachmentError("ATTACHMENT_PERMISSION_REVOKED");
-        }
-        if (snapshot) return null;
+      if (
+        !(await this.sources.authorized(
+          this.input.scope,
+          candidate.providerMessageId,
+          candidate.historical,
+        ))
+      ) {
+        await this.close();
+        throw new AttachmentError("ATTACHMENT_PERMISSION_REVOKED");
       }
+      if (snapshot) return null;
       const source = await this.sources.resolve(
         this.input.scope,
         candidate.providerMessageId,
@@ -363,12 +365,7 @@ export class AttachmentSession {
       ) {
         // Source revision is not permission revocation. Previously read files
         // continue to use their task snapshot; fresh reads report unavailable.
-        if (!this.sources.authorized) await this.close();
-        throw new AttachmentError(
-          this.sources.authorized
-            ? "ATTACHMENT_REFERENCE_UNAVAILABLE"
-            : "ATTACHMENT_PERMISSION_REVOKED",
-        );
+        throw new AttachmentError("ATTACHMENT_REFERENCE_UNAVAILABLE");
       }
       return source;
     }

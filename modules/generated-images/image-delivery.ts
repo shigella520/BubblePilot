@@ -2,41 +2,31 @@ import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
 import type { SettingsCipher } from "../shared/settings-cipher.js";
 import type { ReplyGateway, DeliveryResult } from "../integrations/index.js";
+import {
+  claimOutboundDeliveryPart,
+  expireOutboundPlanLeases,
+  isOutboundDeliveryLeaseValid,
+  PeriodicRecoveryLoop,
+  persistOutboundDeliveryResult,
+  recoverPendingOutboundParts,
+  type OutboundDeliveryPartRow,
+  type OutboundReplyPlanRow,
+} from "../shared/outbound-reply-delivery.js";
 import { GeneratedImageError, type GeneratedImageRef } from "./image-policy.js";
 import type { GeneratedImageStore, ImageArtifact } from "./image-store.js";
-interface Plan {
-  id: string;
-  execution_id: string;
-  node_id: string;
-  artifact_id: string;
-  text_delivery_id: string | null;
-  image_delivery_id: string;
-  encrypted_text: string | null;
-}
-interface Part {
-  id: string;
-  execution_id: string;
-  kind: string;
-  status: string;
-  provider_message_id: string | null;
-  provider_chat_id: string;
-  provider_temp_guid: string;
-  idempotency_key: string;
-  error_code: string | null;
-  error_summary: string | null;
-  retryable: boolean | null;
-  closed_at: Date | null;
-}
+
 export class GeneratedImageDelivery {
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private active: Promise<void> | undefined;
-  private stopped = true;
+  private readonly loop: PeriodicRecoveryLoop;
+
   constructor(
     private readonly pool: Pool,
     readonly store: GeneratedImageStore,
     private readonly gateway: ReplyGateway,
     private readonly cipher: SettingsCipher,
-  ) {}
+  ) {
+    this.loop = new PeriodicRecoveryLoop(() => this.recover());
+  }
+
   async plan(input: {
     executionId: string;
     nodeId: string;
@@ -53,7 +43,7 @@ export class GeneratedImageDelivery {
         [key],
       );
       const existing = (
-        await client.query<Plan>(
+        await client.query<OutboundReplyPlanRow>(
           "SELECT * FROM outbound_reply_plans WHERE execution_id=$1 AND node_id=$2",
           [input.executionId, input.nodeId],
         )
@@ -115,8 +105,9 @@ export class GeneratedImageDelivery {
         ],
       );
       const plan = (
-        await client.query<Plan>(
-          `INSERT INTO outbound_reply_plans(id,execution_id,node_id,artifact_id,encrypted_text,text_delivery_id,image_delivery_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        await client.query<OutboundReplyPlanRow>(
+          `INSERT INTO outbound_reply_plans(id,execution_id,node_id,artifact_id,media_kind,media_optional,encrypted_text,text_delivery_id,image_delivery_id)
+           VALUES($1,$2,$3,$4,'generated_image',FALSE,$5,$6,$7) RETURNING *`,
           [
             planId,
             input.executionId,
@@ -141,7 +132,8 @@ export class GeneratedImageDelivery {
       client.release();
     }
   }
-  private result(part: Part | undefined): DeliveryResult {
+
+  private result(part: OutboundDeliveryPartRow | undefined): DeliveryResult {
     if (part?.status === "confirmed")
       return {
         status: "confirmed",
@@ -160,23 +152,25 @@ export class GeneratedImageDelivery {
       summary: "Delivery requires verification; do not resend.",
     };
   }
+
   async send(
     id: string,
     correlationId: string,
     retry = false,
   ): Promise<DeliveryResult> {
     const client = await this.pool.connect();
-    let part: Part | undefined;
-    let plan: Plan | undefined;
+    let part: OutboundDeliveryPartRow | undefined;
+    let plan: OutboundReplyPlanRow | undefined;
     try {
       await client.query("BEGIN");
       plan = (
-        await client.query<Plan>(
-          "SELECT * FROM outbound_reply_plans WHERE text_delivery_id=$1 OR image_delivery_id=$1",
+        await client.query<OutboundReplyPlanRow>(
+          "SELECT * FROM outbound_reply_plans WHERE (text_delivery_id=$1 OR image_delivery_id=$1) AND media_kind='generated_image'",
           [id],
         )
       ).rows[0];
-      if (!plan) throw new GeneratedImageError("IMAGE_PLAN_MISSING");
+      if (!plan?.artifact_id)
+        throw new GeneratedImageError("IMAGE_PLAN_MISSING");
       const asset = (
         await client.query<ImageArtifact>(
           "SELECT * FROM generated_image_artifacts WHERE id=$1 FOR UPDATE",
@@ -184,12 +178,7 @@ export class GeneratedImageDelivery {
         )
       ).rows[0];
       if (asset?.state === "bound" && asset.expires_at.getTime() > Date.now())
-        part = (
-          await client.query<Part>(
-            `UPDATE outbound_deliveries d SET status='sending',attempt_count=attempt_count+1,send_lease_until=now()+interval '5 minutes',updated_at=now() WHERE id=$1 AND closed_at IS NULL AND EXISTS(SELECT 1 FROM workflow_executions e WHERE e.id=d.execution_id AND e.status<>'closed') AND (status='pending' OR ($2 AND status='failed' AND retryable)) AND (parent_delivery_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries parent WHERE parent.id=d.parent_delivery_id AND parent.status='confirmed')) RETURNING *`,
-            [id, retry],
-          )
-        ).rows[0];
+        part = await claimOutboundDeliveryPart(client, id, retry);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -200,7 +189,7 @@ export class GeneratedImageDelivery {
     if (!part)
       return this.result(
         (
-          await this.pool.query<Part>(
+          await this.pool.query<OutboundDeliveryPartRow>(
             "SELECT * FROM outbound_deliveries WHERE id=$1",
             [id],
           )
@@ -210,11 +199,7 @@ export class GeneratedImageDelivery {
     let result: DeliveryResult;
     let dispatched = false;
     const checkLease = async () => {
-      const valid = await this.pool.query(
-        "SELECT d.id FROM outbound_deliveries d JOIN workflow_executions e ON e.id=d.execution_id WHERE d.id=$1 AND d.status='sending' AND d.closed_at IS NULL AND d.send_lease_until>now() AND e.status<>'closed'",
-        [id],
-      );
-      if (!valid.rowCount)
+      if (!(await isOutboundDeliveryLeaseValid(this.pool, id)))
         throw new GeneratedImageError("IMAGE_EXECUTION_CLOSED");
     };
     try {
@@ -268,26 +253,16 @@ export class GeneratedImageDelivery {
             retryable: false,
           };
     }
-    const persisted = await this.pool.query(
-      `UPDATE outbound_deliveries SET status=$2,provider_message_id=$3,error_code=$4,error_summary=$5,retryable=$6,duration_ms=$7,confirmed_at=CASE WHEN $2='confirmed' THEN now() ELSE NULL END,updated_at=now(),send_lease_until=NULL WHERE id=$1 AND status='sending' AND closed_at IS NULL AND send_lease_until>now()`,
-      [
-        id,
-        result.status,
-        result.status === "confirmed" ? result.providerMessageId : null,
-        result.status === "confirmed" ? null : result.code,
-        result.status === "confirmed" ? null : result.summary,
-        result.status === "failed" ? result.retryable : false,
-        Date.now() - started,
-      ],
-    );
-    return persisted.rowCount === 1
-      ? result
-      : {
-          status: "unknown",
-          code: "IMAGE_DELIVERY_LEASE_EXPIRED",
-          summary: "The delivery lease expired; late result was isolated.",
-        };
+    return persistOutboundDeliveryResult(this.pool, {
+      id,
+      result,
+      startedAt: started,
+      leaseExpiredCode: "IMAGE_DELIVERY_LEASE_EXPIRED",
+      leaseExpiredSummary:
+        "The delivery lease expired; late result was isolated.",
+    });
   }
+
   async deliver(
     input: Parameters<GeneratedImageDelivery["plan"]>[0],
     correlationId: string,
@@ -308,33 +283,25 @@ export class GeneratedImageDelivery {
       image,
     };
   }
+
   async recover() {
-    await this.pool.query(
-      `UPDATE outbound_deliveries SET status='unknown',retryable=false,error_code='IMAGE_SEND_INTERRUPTED',error_summary='Interrupted attachment reply requires verification.',updated_at=now(),send_lease_until=NULL WHERE status='sending' AND send_lease_until<now() AND id IN (SELECT image_delivery_id FROM outbound_reply_plans UNION SELECT text_delivery_id FROM outbound_reply_plans)`,
+    await expireOutboundPlanLeases(
+      this.pool,
+      "generated_image",
+      "IMAGE_SEND_INTERRUPTED",
+      "Interrupted attachment reply requires verification.",
     );
     await this.store.cleanup();
-    const pending = await this.pool.query<{ id: string }>(
-      `SELECT d.id FROM outbound_deliveries d JOIN outbound_reply_plans p ON d.id=p.image_delivery_id OR d.id=p.text_delivery_id JOIN workflow_executions e ON e.id=d.execution_id WHERE d.status='pending' AND d.closed_at IS NULL AND e.status<>'closed' AND d.created_at<now()-interval '30 seconds' AND (d.parent_delivery_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries parent WHERE parent.id=d.parent_delivery_id AND parent.status='confirmed')) ORDER BY d.created_at LIMIT 10`,
+    await recoverPendingOutboundParts(this.pool, "generated_image", (partId) =>
+      this.send(partId, randomUUID()),
     );
-    for (const row of pending.rows) await this.send(row.id, randomUUID());
   }
+
   start() {
-    if (!this.stopped) return;
-    this.stopped = false;
-    const tick = () => {
-      if (this.stopped) return;
-      this.active = this.recover()
-        .catch(() => undefined)
-        .finally(() => {
-          this.active = undefined;
-          if (!this.stopped) this.timer = setTimeout(tick, 10_000);
-        });
-    };
-    tick();
+    this.loop.start();
   }
+
   async stop() {
-    this.stopped = true;
-    clearTimeout(this.timer);
-    await this.active;
+    await this.loop.stop();
   }
 }

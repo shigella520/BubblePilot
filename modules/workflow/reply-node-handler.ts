@@ -8,7 +8,7 @@ import { waitForReplyOrder } from "./execution-lane.js";
 import {
   BaseNodeHandler,
   contextText,
-  renderTemplate,
+  renderContextTemplate,
   resolveInput,
   type NodeExecutionContext,
   type NodeHandlerResult,
@@ -16,13 +16,14 @@ import {
 } from "./node-handler-base.js";
 import type { WorkflowNode } from "./workflow-definition.js";
 import { WorkflowExecutionError } from "./workflow-errors.js";
+import { isScheduledTaskEvent } from "./workflow-event.js";
 import type { WorkflowRepository } from "./workflow-repository.js";
 
 function renderReplyTemplate(
   template: string,
   context: NodeExecutionContext,
 ): string {
-  const rendered = renderTemplate(template, context);
+  const rendered = renderContextTemplate(template, context);
   if (rendered.length === 0 || rendered.length > maxReplyCharacters) {
     throw new WorkflowExecutionError(
       "INVALID_REPLY_OUTPUT",
@@ -110,7 +111,7 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         .strict()
         .parse(generated);
       const input = resolveInput(node, "text", context);
-      const text = renderTemplate(
+      const text = renderContextTemplate(
         input === undefined ? node.config.text : contextText(input),
         context,
       );
@@ -163,11 +164,9 @@ export class ReplyNodeHandler extends BaseNodeHandler {
     );
     // Shared message workflows may wire memes; scheduled reminders stay text-only
     // and must pass the scheduled-send fence below.
-    const selected =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-        ? null
-        : resolveInput(node, "meme", context);
+    const selected = isScheduledTaskEvent(context.envelope)
+      ? null
+      : resolveInput(node, "meme", context);
     if (selected !== undefined && selected !== null) {
       const meme = z
         .object({
@@ -199,16 +198,18 @@ export class ReplyNodeHandler extends BaseNodeHandler {
           sent.text.status === "failed" && sent.text.retryable,
           sent.text.status === "unknown",
         );
+      const summary = {
+        deliveryId: sent.textId,
+        deliveryStatus: "confirmed",
+        memeDeliveryId: sent.memeId,
+        memeDeliveryStatus: sent.image?.status,
+        selectedMeme: meme,
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: sent.textId,
-          deliveryStatus: "confirmed",
-          memeDeliveryId: sent.memeId,
-          memeDeliveryStatus: sent.image?.status,
-          selectedMeme: meme,
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     const idempotencyKey = `${context.executionId}:${node.id}`;
@@ -224,14 +225,16 @@ export class ReplyNodeHandler extends BaseNodeHandler {
     });
 
     if (claimed.delivery.status === "confirmed") {
+      const summary = {
+        deliveryId: claimed.delivery.id,
+        deliveryStatus: "confirmed",
+        deduplicated: true,
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: claimed.delivery.id,
-          deliveryStatus: "confirmed",
-          deduplicated: true,
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     if (
@@ -274,10 +277,7 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         };
       }
     }
-    if (
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-    ) {
+    if (isScheduledTaskEvent(context.envelope)) {
       const reason = context.commitScheduledSend
         ? await context.commitScheduledSend(claimed.delivery.id)
         : "task-send-guard-unavailable";
@@ -312,13 +312,15 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         claimed.delivery.id,
         result.providerMessageId,
       );
+      const summary = {
+        deliveryId: claimed.delivery.id,
+        deliveryStatus: "confirmed",
+      };
       return {
         status: "succeeded",
         nextNodeId: node.onSuccess,
-        outputSummary: {
-          deliveryId: claimed.delivery.id,
-          deliveryStatus: "confirmed",
-        },
+        outputSummary: summary,
+        outputs: { delivery: summary },
       };
     }
     if (result.status === "unknown") {

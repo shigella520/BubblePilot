@@ -1,5 +1,9 @@
-import { triggerType, type BackgroundWorkflowEvent } from "./workflow-event.js";
-import type { WorkflowEvent } from "./workflow-event.js";
+import {
+  isScheduledTaskEvent,
+  triggerType,
+  type BackgroundWorkflowEvent,
+  type WorkflowEvent,
+} from "./workflow-event.js";
 import type { MessageEnvelope } from "../ingestion/index.js";
 import type { ContextMessage } from "../archive/index.js";
 import {
@@ -108,9 +112,7 @@ function executionIsolationKey(
 }
 
 function replyTriggerEnabled(binding: TriggerBinding): boolean {
-  return !binding.definition.nodes.some(
-    (node) => node.type === "message-trigger" && !node.config.enabled,
-  );
+  return binding.messageEnabled;
 }
 
 export class WorkflowEngine implements MessageAutomation {
@@ -144,16 +146,7 @@ export class WorkflowEngine implements MessageAutomation {
     options: AutomationOptions = {},
   ): Promise<AutomationResult> {
     const bindings = await this.repository.listActiveTriggerBindings();
-    const candidates = bindings.filter(
-      (binding) =>
-        !binding.definition.nodes.some(
-          (node) =>
-            node.type === "message-trigger" &&
-            (node.config.idle !== undefined ||
-              node.config.scheduled !== undefined) &&
-            !node.config.enabled,
-        ),
-    );
+    const candidates = bindings.filter((binding) => binding.messageEnabled);
     let ordinary = candidates.filter(
       (binding) =>
         matchTrigger(envelope, binding.conditions, binding.includeFromMe)
@@ -200,7 +193,7 @@ export class WorkflowEngine implements MessageAutomation {
               ? {
                   decision: snapshot.decision,
                   triggerId: snapshot.triggerId ?? null,
-                  workflowVersionId: snapshot.workflowVersionId ?? null,
+                  workflowRevision: snapshot.workflowRevision ?? null,
                 }
               : await withinReplyWakeBudget(
                   () =>
@@ -211,12 +204,12 @@ export class WorkflowEngine implements MessageAutomation {
                           ? "reply"
                           : "blocked",
                       triggerId: potential?.id ?? null,
-                      workflowVersionId: potential?.workflowVersionId ?? null,
+                      workflowRevision: potential?.workflowVersion ?? null,
                     }),
                   deadline,
                 );
             if (choice?.decision === "reply") {
-              // A retry must not reinterpret this event using a later trigger/version.
+              // A retry must not reinterpret this event using a later trigger/revision.
               ordinary = ordinary.filter(
                 (binding) => binding.workflowId !== snapshot.workflowId,
               );
@@ -224,7 +217,7 @@ export class WorkflowEngine implements MessageAutomation {
                 (binding) =>
                   binding.workflowId === snapshot.workflowId &&
                   binding.id === choice.triggerId &&
-                  binding.workflowVersionId === choice.workflowVersionId &&
+                  binding.workflowVersion === choice.workflowRevision &&
                   replyTriggerEnabled(binding) &&
                   matchTrigger(
                     envelope,
@@ -316,10 +309,7 @@ export class WorkflowEngine implements MessageAutomation {
     staleRetryBefore: Date,
   ): Promise<ExecutionRecoveryClaim> {
     const source = await this.repository.getExecution(executionId);
-    if (
-      source?.triggerEvent?.schemaVersion === "scheduled-task-v1" ||
-      source?.triggerEvent?.schemaVersion === "scheduled-task-v2"
-    )
+    if (isScheduledTaskEvent(source?.triggerEvent))
       return { status: "conflict", reason: "execution-not-recoverable" };
     if (
       source?.status === "retrying" &&
@@ -369,7 +359,7 @@ export class WorkflowEngine implements MessageAutomation {
     trigger: TriggerBinding;
     event: BackgroundWorkflowEvent;
     accept: () => Promise<WorkflowExecutionRecord | null>;
-    guard: (executionId: string, sending: boolean) => Promise<string | null>;
+    guard: (executionId: string) => Promise<string | null>;
     afterSend?: (executionId: string, knownFailed: boolean) => Promise<void>;
     commitSend?: (
       executionId: string,
@@ -384,7 +374,7 @@ export class WorkflowEngine implements MessageAutomation {
           execution,
           input.trigger,
           execution.triggerEvent ?? input.event,
-          (sending) => input.guard(execution.id, sending),
+          () => input.guard(execution.id),
           input.commitSend
             ? (deliveryId) => input.commitSend!(execution.id, deliveryId)
             : undefined,
@@ -405,21 +395,19 @@ export class WorkflowEngine implements MessageAutomation {
     execution: WorkflowExecutionRecord,
     trigger: TriggerBinding,
     envelope: WorkflowEvent,
-    idleGuard?: (sending: boolean) => Promise<string | null>,
+    idleGuard?: () => Promise<string | null>,
     commitScheduledSend?: (deliveryId: string) => Promise<string | null>,
     afterScheduledSend?: (knownFailed: boolean) => Promise<void>,
   ): Promise<void> {
     const definition = trigger.definition;
     const nodes = new Map(definition.nodes.map((node) => [node.id, node]));
-    const variables: Record<string, string> = {};
     const history: ContextMessage[] = [];
     let historyCoverage: HistoryCoverage | undefined;
     let contextIncompleteReasons: string[] | undefined;
     const participantIdentities = {};
     const outputs: Record<string, Record<string, unknown>> = {};
     const timeZone =
-      (envelope.schemaVersion === "scheduled-task-v1" ||
-      envelope.schemaVersion === "scheduled-task-v2"
+      (isScheduledTaskEvent(envelope)
         ? envelope.scheduled.timeZone
         : undefined) ??
       (envelope.message === null
@@ -444,7 +432,7 @@ export class WorkflowEngine implements MessageAutomation {
 
     while (currentNodeId !== null) {
       if (idleGuard) {
-        const reason = await idleGuard(false);
+        const reason = await idleGuard();
         if (reason) {
           await this.repository.finishExecution(execution.id, "skipped", {
             code: reason,
@@ -476,10 +464,7 @@ export class WorkflowEngine implements MessageAutomation {
       try {
         handler = this.registry.resolve(node);
         retry = handler.retryPolicy(node);
-        if (
-          envelope.schemaVersion === "scheduled-task-v1" ||
-          envelope.schemaVersion === "scheduled-task-v2"
-        )
+        if (isScheduledTaskEvent(envelope))
           retry = { ...retry, maxAttempts: Math.min(3, retry.maxAttempts) };
       } catch (error) {
         const workflowError = safeError(error);
@@ -510,7 +495,6 @@ export class WorkflowEngine implements MessageAutomation {
             attachmentCount: envelope.message?.attachments.length ?? 0,
             linkPreviewStatus: envelope.message?.linkPreview.status ?? null,
             linkPreviewCount: envelope.message?.linkPreview.items.length ?? 0,
-            variableCount: Object.keys(variables).length,
             historyMessageCount: history.length,
           },
         });
@@ -529,10 +513,9 @@ export class WorkflowEngine implements MessageAutomation {
             set idleDecisionAccepted(value) {
               idleDecisionAccepted = value ?? false;
             },
-            ...(idleGuard ? { beforeIdleSend: () => idleGuard(true) } : {}),
+            ...(idleGuard ? { beforeIdleSend: () => idleGuard() } : {}),
             ...(commitScheduledSend ? { commitScheduledSend } : {}),
             ...(afterScheduledSend ? { afterScheduledSend } : {}),
-            variables,
             history,
             get historyCoverage() {
               return historyCoverage;

@@ -1,8 +1,9 @@
+import { chatDisplayNameSql } from "../archive/index.js";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { WorkflowEngine } from "../workflow/index.js";
 import type { ScheduledTaskEvent } from "../workflow/index.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "../shared/context-settings.js";
+import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
 import { type TaskService, taskConfig, type TaskRow } from "./task-service.js";
 
 import { nextScheduledTime } from "./task-schedule.js";
@@ -13,7 +14,8 @@ interface Run {
   task_id: string;
   task_version: number;
   execution_id: string;
-  workflow_version_id: string;
+  workflow_id: string;
+  workflow_revision: number;
   phase: string;
   lease_owner: string;
   lease_generation: number;
@@ -256,9 +258,10 @@ export class TaskScheduler {
         type: "direct" | "group" | "unknown";
         display_name: string | null;
         next_message_index: string;
-      }>("SELECT * FROM chats WHERE id=$1 AND enabled AND deleted_at IS NULL", [
-        task.chat_id,
-      ])
+      }>(
+        `SELECT c.provider_chat_id, c.type, ${chatDisplayNameSql("c")} AS display_name, c.next_message_index FROM chats c WHERE c.id=$1 AND c.enabled AND c.deleted_at IS NULL`,
+        [task.chat_id],
+      )
     ).rows[0];
     let binding;
     try {
@@ -310,7 +313,10 @@ export class TaskScheduler {
       )
     ).rows[0];
     if (recovering) {
-      if (recovering.workflow_version_id !== binding.workflowVersionId) {
+      if (
+        recovering.workflow_id !== binding.workflowId ||
+        recovering.workflow_revision !== binding.workflowVersion
+      ) {
         await this.service.transaction(async (db) => {
           const locked = (
             await db.query<TaskRow>(
@@ -429,7 +435,10 @@ export class TaskScheduler {
                   );
                 return undefined;
               }
-              if (existing.workflow_version_id !== binding.workflowVersionId) {
+              if (
+                existing.workflow_id !== binding.workflowId ||
+                existing.workflow_revision !== binding.workflowVersion
+              ) {
                 await this.endLocked(
                   db,
                   current,
@@ -453,27 +462,21 @@ export class TaskScheduler {
             ).rows[0]!.next_message_index;
             event.scheduled.upperMessageIndex = boundary;
             event.scheduled.triggeredAt = current.now.toISOString();
-            const snapshot = (
-              await db.query<{ snapshot: unknown }>(
-                `SELECT COALESCE((SELECT snapshot FROM conversation_context_windows WHERE chat_id=$1 AND trigger_message_index<$2 ORDER BY trigger_message_index DESC LIMIT 1),jsonb_build_object('contract','raw-context-v1','afterMessageIndex',(SELECT COALESCE(min(message_index)-1,0)::text FROM (SELECT message_index FROM messages WHERE chat_id=$1 AND message_index<$2 AND (s.include_from_me OR NOT is_from_me) AND content_redacted_at IS NULL ORDER BY message_index DESC LIMIT s.base_message_window) m),'settings',jsonb_build_object('includeFromMe',s.include_from_me,'baseMessageWindow',s.base_message_window,'redundancyMessageWindow',s.redundancy_message_window,'characterLimit',s.character_limit),'settingsVersion',s.version,'compatibilityInitialized',true)) || jsonb_build_object('chatId',$1::text,'triggerMessageIndex',$2::text) AS snapshot FROM (SELECT include_from_me,base_message_window,redundancy_message_window,character_limit,version FROM conversation_context_settings WHERE id=1 UNION ALL SELECT $3::boolean,$4::int,$5::int,$6::int,0 WHERE NOT EXISTS(SELECT 1 FROM conversation_context_settings WHERE id=1)) s`,
-                [
-                  task.chat_id,
-                  boundary,
-                  DEFAULT_CONTEXT_SETTINGS.includeFromMe,
-                  DEFAULT_CONTEXT_SETTINGS.baseMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.redundancyMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.characterLimit,
-                ],
-              )
-            ).rows[0]!.snapshot;
+            const snapshot = await loadBackgroundContextSnapshot(
+              db,
+              task.chat_id,
+              boundary,
+            );
             const id = randomUUID();
             await db.query(
-              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot) VALUES($1,'bluebubbles',$2,$3,$4,$5,'created',$6,$7::jsonb,$8,$9::jsonb)`,
+              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot) VALUES($1,'bluebubbles',$2,$3,$4,$5,$6::jsonb,$7,'created',$8,$9::jsonb,$10,$11::jsonb)`,
               [
                 id,
                 event.eventId,
                 binding.id,
-                binding.workflowVersionId,
+                binding.workflowId,
+                binding.workflowVersion,
+                JSON.stringify(binding.definition),
                 event.correlationId,
                 task.chat_id,
                 JSON.stringify(event),
@@ -482,13 +485,14 @@ export class TaskScheduler {
               ],
             );
             await db.query(
-              `INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_version_id,task_snapshot,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,now()+interval '60 seconds',$9)`,
+              `INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_id,workflow_revision,task_snapshot,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,now()+interval '60 seconds',$10)`,
               [
                 randomUUID(),
                 task.id,
                 task.execution_version,
                 id,
-                binding.workflowVersionId,
+                binding.workflowId,
+                binding.workflowVersion,
                 JSON.stringify(event.scheduled),
                 boundary,
                 this.owner,
@@ -540,8 +544,10 @@ export class TaskScheduler {
   }
   async guard(executionId: string, generation: number): Promise<string | null> {
     const row = (
-      await this.service.pool.query<TaskRow & { workflow_version_id: string }>(
-        `SELECT t.*,r.workflow_version_id FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id JOIN chats c ON c.id=t.chat_id JOIN workflow_executions e ON e.id=r.execution_id WHERE e.status IN ('created','running','retrying') AND r.execution_id=$1 AND r.lease_owner=$2 AND r.lease_generation=$3 AND r.lease_expires_at>now() AND r.outcome IS NULL AND t.execution_version=r.task_version AND t.status='running' AND t.resume_after IS NULL AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1)`,
+      await this.service.pool.query<
+        TaskRow & { workflow_id: string; workflow_revision: number }
+      >(
+        `SELECT t.*,r.workflow_id,r.workflow_revision FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id JOIN chats c ON c.id=t.chat_id JOIN workflow_executions e ON e.id=r.execution_id WHERE e.status IN ('created','running','retrying') AND r.execution_id=$1 AND r.lease_owner=$2 AND r.lease_generation=$3 AND r.lease_expires_at>now() AND r.outcome IS NULL AND t.execution_version=r.task_version AND t.status='running' AND t.resume_after IS NULL AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1)`,
         [executionId, this.owner, generation],
       )
     ).rows[0];
@@ -551,7 +557,7 @@ export class TaskScheduler {
     ).find(
       (t) =>
         t.workflowId === row.workflow_id &&
-        t.workflowVersionId === row.workflow_version_id,
+        t.workflowVersion === row.workflow_revision,
     );
     const chat = (
       await this.service.pool.query<{ provider_chat_id: string }>(
@@ -585,7 +591,7 @@ export class TaskScheduler {
       ).rows[0];
       if (!task || task.status !== "running") return "task-cancelled";
       const claimed = await db.query(
-        `UPDATE scheduled_task_runs SET phase='sending' WHERE execution_id=$1 AND task_version=$2 AND lease_owner=$3 AND lease_generation=$4 AND lease_expires_at>now() AND outcome IS NULL AND EXISTS(SELECT 1 FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id JOIN bot_triggers b ON b.workflow_version_id=w.published_version_id WHERE t.id=scheduled_task_runs.task_id AND t.resume_after IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1) AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND w.status='active' AND w.deleted_at IS NULL AND b.enabled AND b.deleted_at IS NULL AND b.workflow_version_id=scheduled_task_runs.workflow_version_id) RETURNING id`,
+        `UPDATE scheduled_task_runs SET phase='sending' WHERE execution_id=$1 AND task_version=$2 AND lease_owner=$3 AND lease_generation=$4 AND lease_expires_at>now() AND outcome IS NULL AND EXISTS(SELECT 1 FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id JOIN bot_triggers b ON b.workflow_id=w.id WHERE t.id=scheduled_task_runs.task_id AND t.resume_after IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1) AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND w.status='active' AND w.deleted_at IS NULL AND b.enabled AND b.deleted_at IS NULL AND w.id=scheduled_task_runs.workflow_id AND w.revision=scheduled_task_runs.workflow_revision) RETURNING id`,
         [executionId, task.execution_version, this.owner, generation],
       );
       if (!claimed.rowCount) return "task-no-longer-eligible";
@@ -761,7 +767,7 @@ export class TaskScheduler {
         );
       });
     await this.service.pool.query(
-      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.execution_id=e.id AND r.finished_at<now()-($1::int * interval '1 day') AND e.trigger_event->>'schemaVersion' IN ('scheduled-task-v1','scheduled-task-v2') AND (e.trigger_event->'scheduled'->>'content'<>'' OR e.trigger_event->'scheduled'->>'requestSnapshot'<>'')`,
+      `UPDATE workflow_executions e SET trigger_event=jsonb_set(jsonb_set(e.trigger_event,'{scheduled,content}','""'::jsonb),'{scheduled,requestSnapshot}','""'::jsonb) FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.execution_id=e.id AND r.finished_at<now()-($1::int * interval '1 day') AND e.trigger_event->>'schemaVersion'='scheduled-task-v2' AND (e.trigger_event->'scheduled'->>'content'<>'' OR e.trigger_event->'scheduled'->>'requestSnapshot'<>'')`,
       [retentionDays],
     );
     await this.service.pool.query(

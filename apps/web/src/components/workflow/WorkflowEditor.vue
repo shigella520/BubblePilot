@@ -100,15 +100,20 @@ function defaultConfig(block: Block): Record<string, unknown> {
       maxOutputTokens: executionPolicy.chat.maxTokens,
       targetOutputCharacters: executionPolicy.chat.targetCharacters,
       temperature: null,
-      outputVariable: "aiReply",
       includeLoadedContext: true,
     });
-  if (block.type === "reply")
+  if (block.type === "reply") {
+    const aiNode = nodes.value.find(
+      (item) => item.data.block.type === "ai-chat",
+    );
     Object.assign(values, {
-      text: "{{variables.aiReply}}",
+      text: aiNode
+        ? `{{context.outputs.${aiNode.id}.text}}`
+        : "{{context.event.message.text}}",
       replyToSourceMessage: false,
       retry: { maxAttempts: 2, initialDelayMs: 250 },
     });
+  }
   if (block.type === "end") values.result = "succeeded";
   if (block.type === "message-trigger")
     Object.assign(values, {

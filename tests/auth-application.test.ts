@@ -723,7 +723,6 @@ describe("Web admin authentication", () => {
               providerRouteId: route.value.id,
               systemPrompt: "Fictional role",
               promptTemplate: "Respond naturally",
-              outputVariable: "answer",
               outputFormat: "text",
             },
             onSuccess: "reply",
@@ -732,7 +731,7 @@ describe("Web admin authentication", () => {
             id: "reply",
             type: "reply",
             version: 1,
-            config: { text: "{{variables.answer}}" },
+            config: { text: "{{context.outputs.ai.text}}" },
             onSuccess: "end",
           },
           { id: "end", type: "end", version: 1, config: {} },
@@ -837,33 +836,6 @@ describe("Web admin authentication", () => {
             })
           ).statusCode,
         ).toBe(200);
-      const triggerPayload = {
-        name: "Fictional extra trigger",
-        workflowId,
-        workflowVersion: 2,
-        enabled: true,
-        conditions: { chatIds: [chatId] },
-      };
-      const trigger = await application.inject({
-        method: "POST",
-        url: "/api/v1/triggers",
-        headers,
-        payload: triggerPayload,
-      });
-      expect(trigger.statusCode).toBe(201);
-      const triggerId = trigger.json<{ data: { id: string } }>().data.id;
-      const triggerUrl = `/api/v1/triggers/${triggerId}`;
-      for (const enabled of [false, true])
-        expect(
-          (
-            await application.inject({
-              method: "PATCH",
-              url: triggerUrl,
-              headers,
-              payload: { enabled },
-            })
-          ).statusCode,
-        ).toBe(200);
       const exportUrl = `/api/v1/workflows/${workflowId}/versions/2/export?mode=instance-bound`;
       const exported = await application.inject({
         method: "GET",
@@ -882,41 +854,9 @@ describe("Web admin authentication", () => {
           url: enabledUrl,
           payload: { enabled: true },
         },
-        {
-          method: "POST" as const,
-          url: "/api/v1/triggers",
-          payload: triggerPayload,
-        },
-        {
-          method: "PATCH" as const,
-          url: triggerUrl,
-          payload: { enabled: true },
-        },
         { method: "GET" as const, url: exportUrl },
       ])
         expect((await application.inject(request)).statusCode).toBe(401);
-      expect(
-        (
-          await application.inject({
-            method: "PUT",
-            url: triggerUrl,
-            headers,
-            payload: {
-              name: "Updated fictional trigger",
-              conditions: { chatIds: [chatId] },
-            },
-          })
-        ).statusCode,
-      ).toBe(200);
-      expect(
-        (
-          await application.inject({
-            method: "DELETE",
-            url: triggerUrl,
-            headers,
-          })
-        ).statusCode,
-      ).toBe(200);
       expect(
         (
           await application.inject({
@@ -931,12 +871,8 @@ describe("Web admin authentication", () => {
         "workflow.version.create",
         "workflow.enabled.update",
         "workflow.delete",
-        "workflow.idle.publish",
-        "workflow.idle.enable",
-        "workflow.idle.trigger.create",
-        "workflow.idle.trigger.enable",
-        "trigger.update",
-        "trigger.delete",
+        `workflow.${kind}.publish`,
+        `workflow.${kind}.enable`,
         "workflow.export",
       ])
         expect(authRepository.auditEvents).toContainEqual(
@@ -944,7 +880,7 @@ describe("Web admin authentication", () => {
         );
       expect(authRepository.auditEvents).toContainEqual(
         expect.objectContaining({
-          action: "workflow.idle.publish",
+          action: `workflow.${kind}.publish`,
           outcome: "failed",
         }),
       );

@@ -5,7 +5,12 @@ export type {
 } from "./conversation-context-service.js";
 export type { PendingAutomation } from "./inbound-automation.js";
 export type { WorkflowEngine } from "./workflow-engine.js";
-export type { ScheduledTaskEvent, WorkflowEvent } from "./workflow-event.js";
+export {
+  isBackgroundWorkflowEvent,
+  isScheduledTaskEvent,
+  type ScheduledTaskEvent,
+  type WorkflowEvent,
+} from "./workflow-event.js";
 export type {
   TriggerBinding,
   WorkflowRepository,

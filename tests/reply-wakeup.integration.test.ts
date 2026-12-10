@@ -338,11 +338,11 @@ describe.runIf(url !== undefined)("PostgreSQL reply wakeup", () => {
         await repo.freezeReplyWakeChoice(reply, {
           decision: "reply",
           triggerId: f.trigger.id,
-          workflowVersionId: f.trigger.workflowVersionId,
+          workflowRevision: f.trigger.workflowVersion,
         }),
       ).toMatchObject({
         decision: "reply",
-        workflowVersionId: f.trigger.workflowVersionId,
+        workflowRevision: f.trigger.workflowVersion,
       });
       const next = await repo.createWorkflowVersion(
         f.version.workflowId,

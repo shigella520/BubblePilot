@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AttachmentSession } from "../modules/attachments/attachment-session.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { AgentToolRegistry } from "../modules/ai/agent-tool-registry.js";
 import type {
   AttachmentDownloader,
@@ -234,8 +234,11 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
           },
           current: { providerMessageId: current, attachments: [] },
         },
-        { attachmentChannel: () => channel } as unknown as PluginSession,
-        new ChatImageSourceRepository(repo.pool),
+        {
+          attachmentChannel: () => channel,
+          addGuard: () => {},
+        } as unknown as PluginSession,
+        new ChatAttachmentSourceRepository(repo.pool),
         { download },
         storage,
       );
@@ -315,6 +318,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     );
     const pluginSession = {
       attachmentChannel: () => ({}),
+      addGuard: () => {},
     } as unknown as PluginSession;
     const attachmentInput = {
       config: {
@@ -337,7 +341,10 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
       attachmentService.create(
         {
           ...attachmentInput,
-          scope: { ...attachmentInput.scope, idleExecutionId: randomUUID() },
+          scope: {
+            ...attachmentInput.scope,
+            backgroundExecutionId: randomUUID(),
+          },
         },
         pluginSession,
       ),
@@ -487,6 +494,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     );
     const pluginSession = {
       attachmentChannel: () => ({}),
+      addGuard: () => {},
     } as unknown as PluginSession;
     const quotedOf = async (quotedMessageId: string) =>
       (
@@ -2130,7 +2138,7 @@ describe.runIf(!!url)("PostgreSQL memory lifecycle", () => {
     for (let i = 0; i < 4; i++) await message(id, "虚构重建消息".repeat(10));
     const identity = new BotIdentityService(url!);
     try {
-      await identity.rebuild(id, "memory");
+      await identity.rebuild(id);
     } finally {
       await identity.close();
     }

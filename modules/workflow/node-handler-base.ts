@@ -28,7 +28,6 @@ export interface NodeExecutionContext {
   correlationId: string;
   timeZone: string;
   envelope: WorkflowEvent;
-  variables: Record<string, string>;
   history: ContextMessage[];
   historyCoverage?: HistoryCoverage | undefined;
   contextIncompleteReasons?: string[] | undefined;
@@ -150,45 +149,6 @@ export function messageField(
   }
 }
 
-export function templateValues(
-  context: NodeExecutionContext,
-): Record<string, string> {
-  return {
-    "event.type": triggerType(context.envelope),
-    "message.text": context.envelope.message?.text ?? "",
-    "message.senderId": context.envelope.message?.senderId ?? "",
-    "message.providerMessageId":
-      context.envelope.message?.providerMessageId ?? "",
-    "message.contentType": context.envelope.message?.contentType ?? "",
-    "message.linkPreviewStatus":
-      context.envelope.message?.linkPreview.status ?? "",
-    "message.linkPreviewUrl":
-      context.envelope.message?.linkPreview.items[0]?.url ?? "",
-    "message.linkPreviewTitle":
-      context.envelope.message?.linkPreview.items[0]?.title ?? "",
-    "message.linkPreviewSummary":
-      context.envelope.message?.linkPreview.items[0]?.summary ?? "",
-    "chat.providerChatId": context.envelope.chat.providerChatId,
-    ...Object.fromEntries(
-      Object.entries(context.variables).map(([key, value]) => [
-        `variables.${key}`,
-        value,
-      ]),
-    ),
-  };
-}
-
-export function renderTemplate(
-  template: string,
-  context: NodeExecutionContext,
-): string {
-  const values = templateValues(context);
-  return template.replace(
-    /\{\{\s*([a-zA-Z][a-zA-Z0-9._]*)\s*\}\}/gu,
-    (_match, key: string) => values[key] ?? "",
-  );
-}
-
 export function resolveContextPath(
   path: string,
   context: NodeExecutionContext,
@@ -254,8 +214,6 @@ export function resolveContextPath(
     case "context.history.participants":
       return Object.values(context.participantIdentities);
   }
-  if (path.startsWith("context.variables."))
-    return context.variables[path.slice("context.variables.".length)];
   if (path.startsWith("context.outputs.")) {
     const [, , blockId, port] = path.split(".");
     return blockId && port ? context.outputs[blockId]?.[port] : undefined;
@@ -292,31 +250,4 @@ export function renderContextTemplate(
     /\{\{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*\}\}/gu,
     (_match, path: string) => contextText(resolveContextPath(path, context)),
   );
-}
-
-export function setVariable(
-  context: NodeExecutionContext,
-  name: string,
-  value: string,
-): void {
-  const nextVariables = { ...context.variables, [name]: value };
-  if (Object.keys(nextVariables).length > 64) {
-    throw new WorkflowExecutionError(
-      "WORKFLOW_VARIABLE_LIMIT_EXCEEDED",
-      "The workflow execution contains too many variables.",
-      false,
-    );
-  }
-  const totalCharacters = Object.values(nextVariables).reduce(
-    (total, candidate) => total + candidate.length,
-    0,
-  );
-  if (totalCharacters > 32_000) {
-    throw new WorkflowExecutionError(
-      "WORKFLOW_CONTEXT_TOO_LARGE",
-      "The workflow variable context exceeds its character limit.",
-      false,
-    );
-  }
-  context.variables[name] = value;
 }

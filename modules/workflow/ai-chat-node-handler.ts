@@ -41,14 +41,15 @@ import {
 import { formatContextTimestamp, modelTimestamp } from "./context-time.js";
 import { idleDecisionInstruction } from "./idle-defaults.js";
 import { parseIdleDecision } from "./idle-policy.js";
+import { isScheduledTaskEvent } from "./workflow-event.js";
 import {
   BaseNodeHandler,
+  contextText,
   generatorBinding,
-  renderTemplate,
+  renderContextTemplate,
+  resolveContextPath,
   resolveInput,
   scheduledTaskProjection,
-  setVariable,
-  templateValues,
   type NodeExecutionContext,
   type NodeHandlerResult,
 } from "./node-handler-base.js";
@@ -261,7 +262,7 @@ function dynamicInputPrompt(node: WorkflowNode, value: string): string {
 }
 
 function templateContainsCurrentMessage(template: string): boolean {
-  return /\{\{\s*message\.text\s*\}\}/u.test(template);
+  return /\{\{\s*context\.event\.message\.text\s*\}\}/u.test(template);
 }
 
 function templateContainsContextToken(template: string): boolean {
@@ -302,9 +303,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     context: NodeExecutionContext,
   ): Promise<NodeHandlerResult> {
     this.assertType(node, this.type);
-    const scheduled =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2";
+    const scheduled = isScheduledTaskEvent(context.envelope);
     try {
       const result = await this.executeCore(node, context);
       if (
@@ -320,17 +319,11 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         );
       return result;
     } catch (error) {
-      if (
-        !scheduled ||
-        (context.envelope.schemaVersion !== "scheduled-task-v1" &&
-          context.envelope.schemaVersion !== "scheduled-task-v2")
-      )
-        throw error;
+      if (!isScheduledTaskEvent(context.envelope)) throw error;
       const task = context.envelope.scheduled;
       const delayed =
         Date.now() - new Date(task.scheduledAt).getTime() >= 60000;
       const text = `${delayed ? `原定 ${formatContextTimestamp(task.scheduledAt, task.timeZone)} 的提醒（延迟送达）：` : "⏰ 提醒："}${task.content}`;
-      setVariable(context, node.config.outputVariable, text);
       await this.tasks?.pool.query(
         "UPDATE scheduled_task_runs SET generation_mode='fallback' WHERE execution_id=$1 AND outcome IS NULL",
         [context.executionId],
@@ -352,9 +345,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     context: NodeExecutionContext,
   ): Promise<NodeHandlerResult> {
     this.assertType(node, this.type);
-    const scheduled =
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2";
+    const scheduled = isScheduledTaskEvent(context.envelope);
     const runtimeTools =
       context.envelope.message !== null &&
       !context.envelope.metadata.isReplay &&
@@ -363,9 +354,8 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         : [];
     const generationPolicy = resolveGenerationPolicy(node.config);
     const systemPrompt = node.config.systemPrompt;
-    const templateData = systemTemplateData(
-      systemPrompt,
-      templateValues(context),
+    const templateData = systemTemplateData(systemPrompt, (path) =>
+      contextText(resolveContextPath(path, context)),
     );
     const inputPrompt =
       context.envelope.message === null &&
@@ -376,7 +366,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     const idleDecision =
       context.envelope.schemaVersion === "chat-idle-v1" &&
       !context.idleDecisionAccepted;
-    const configuredPrompt = renderTemplate(
+    const configuredPrompt = renderContextTemplate(
       node.config.promptTemplate,
       context,
     ).trim();
@@ -466,10 +456,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         ),
       });
     }
-    if (
-      context.envelope.schemaVersion === "scheduled-task-v1" ||
-      context.envelope.schemaVersion === "scheduled-task-v2"
-    )
+    if (isScheduledTaskEvent(context.envelope))
       dynamicTask.push({
         role: "user",
         content: JSON.stringify({
@@ -655,7 +642,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
                 provider: context.envelope.provider,
                 messageId: context.envelope.message?.providerMessageId ?? "",
                 ...(context.envelope.message === null
-                  ? { idleExecutionId: context.executionId }
+                  ? { backgroundExecutionId: context.executionId }
                   : {}),
               },
             }
@@ -807,7 +794,6 @@ export class AiChatNodeHandler extends BaseNodeHandler {
       context.idleDecisionAccepted = true;
       result = { ...result, text: decision.text };
     }
-    setVariable(context, node.config.outputVariable, result.text);
     let jsonOutput: unknown;
     if (node.config.outputFormat === "json") {
       try {
@@ -833,7 +819,6 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         selectedMeme: result.selectedMeme ?? null,
         generatedImage: result.generatedImage ?? null,
         ...(result.agentBudget ? { agentBudget: result.agentBudget } : {}),
-        outputVariable: node.config.outputVariable,
         imageInputCount: preparedImages?.selectedCount ?? 0,
         imageInputBytes: preparedImages?.totalBytes ?? 0,
         imageInputFailedCount: preparedImages?.failedCount ?? 0,

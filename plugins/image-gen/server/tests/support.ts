@@ -189,9 +189,9 @@ export async function importImage(
   };
 }
 
-/** Run BP's image export: ticket, then POST with the token. */
+/** Run BP's unified file export: ticket, then POST with the token. */
 export async function exportImage(h: Harness, session: string, path: string) {
-  const ticket = await h.post("/mcp/image-exports/tickets", session, {
+  const ticket = await h.post("/mcp/file-exports/tickets", session, {
     body: JSON.stringify({ path }),
     headers: { "content-type": "application/json" },
   });
@@ -201,7 +201,7 @@ export async function exportImage(h: Harness, session: string, path: string) {
       error: ((await ticket.json()) as { error: string }).error,
     };
   const { token: exportToken } = (await ticket.json()) as { token: string };
-  const response = await h.post("/mcp/image-exports", session, {
+  const response = await h.post("/mcp/file-exports", session, {
     headers: { "x-bp-transfer-token": exportToken },
   });
   if (!response.ok)

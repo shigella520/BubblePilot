@@ -258,14 +258,15 @@ describe("AI workflow", () => {
           version: 1,
           config: {
             providerRouteId: routeId,
-            systemPrompt: "Answer safely for {{message.senderId}}.",
-            promptTemplate: "Question: {{message.text}}",
+            systemPrompt:
+              "Answer safely for {{context.event.message.senderId}}.",
+            promptTemplate: "Question: {{context.event.message.text}}",
             includeLoadedContext: true,
+            maxOutputTokens: 8_192,
             targetOutputCharacters: 2_000,
             temperature: 0.2,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "aiReply",
           },
           inputs: {
             messages: {
@@ -288,11 +289,10 @@ describe("AI workflow", () => {
             promptTemplate: "Return a concise final answer.",
             includeLoadedContext: false,
             maxOutputTokens: 256,
-            maxOutputCharacters: 2_000,
+            targetOutputCharacters: 2_000,
             temperature: 0.2,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "finalReply",
           },
           inputs: {
             prompt: {
@@ -309,7 +309,7 @@ describe("AI workflow", () => {
           type: "reply",
           version: 1,
           config: {
-            text: "{{variables.aiReply}}",
+            text: "{{context.outputs.ask-ai.text}}",
             replyToSourceMessage: true,
             retry: { maxAttempts: 1, initialDelayMs: 0 },
           },
@@ -332,11 +332,34 @@ describe("AI workflow", () => {
         },
       ],
     } satisfies WorkflowDefinition;
+    const withTrigger: WorkflowDefinition = {
+      ...definition,
+      startNodeId: "message-trigger",
+      maxSteps: definition.maxSteps + 1,
+      nodes: [
+        {
+          id: "message-trigger",
+          type: "message-trigger",
+          version: 1,
+          config: {
+            provider: "bluebubbles",
+            chatIds: [monitoredChatId],
+            senderIds: [],
+            contentTypes: ["text"],
+            includeFromMe: false,
+            enabled: true,
+            text: { kind: "prefix", value: "/ask", caseSensitive: false },
+          },
+          onSuccess: definition.startNodeId,
+        },
+        ...definition.nodes,
+      ],
+    };
     const created = await application.inject({
       method: "POST",
       url: "/api/v1/workflows",
       headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: { name: "Ask AI", definition },
+      payload: { name: "Ask AI", definition: withTrigger },
     });
     expect(created.statusCode).toBe(201);
     const workflow = created.json<{
@@ -348,24 +371,6 @@ describe("AI workflow", () => {
       headers: { authorization: `Bearer ${apiAccessToken}` },
     });
     expect(published.statusCode).toBe(200);
-    const trigger = await application.inject({
-      method: "POST",
-      url: "/api/v1/triggers",
-      headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Ask command",
-        workflowId: workflow.workflowId,
-        workflowVersion: workflow.version,
-        enabled: true,
-        conditions: {
-          chatIds: [monitoredChatId],
-          senderIds: [],
-          contentTypes: ["text"],
-          text: { kind: "prefix", value: "/ask", caseSensitive: false },
-        },
-      },
-    });
-    expect(trigger.statusCode).toBe(201);
 
     await application.inject({
       method: "POST",
@@ -749,9 +754,24 @@ describe("AI workflow", () => {
         definition: {
           schemaVersion: "1",
           name: "json-output",
-          startNodeId: "ask",
-          maxSteps: 2,
+          startNodeId: "message-trigger",
+          maxSteps: 3,
           nodes: [
+            {
+              id: "message-trigger",
+              type: "message-trigger",
+              version: 1,
+              config: {
+                provider: "bluebubbles",
+                chatIds: [monitoredChatId],
+                senderIds: [],
+                contentTypes: ["text"],
+                includeFromMe: false,
+                enabled: true,
+                text: { kind: "prefix", value: "/json", caseSensitive: false },
+              },
+              onSuccess: "ask",
+            },
             {
               id: "ask",
               type: "ai-chat",
@@ -762,11 +782,10 @@ describe("AI workflow", () => {
                 promptTemplate: "Classify the fictional message.",
                 includeLoadedContext: false,
                 maxOutputTokens: 128,
-                maxOutputCharacters: 1000,
+                targetOutputCharacters: 1000,
                 temperature: 0,
                 webSearchSources: "full",
                 outputFormat: "json",
-                outputVariable: "answer",
               },
               onSuccess: "done",
               onFailure: "done",
@@ -794,27 +813,6 @@ describe("AI workflow", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(
-      (
-        await application.inject({
-          method: "POST",
-          url: "/api/v1/triggers",
-          headers: { authorization: `Bearer ${apiAccessToken}` },
-          payload: {
-            name: "Fictional JSON trigger",
-            workflowId: workflow.workflowId,
-            workflowVersion: workflow.version,
-            enabled: true,
-            conditions: {
-              chatIds: [monitoredChatId],
-              senderIds: [],
-              contentTypes: ["text"],
-              text: { kind: "prefix", value: "/json", caseSensitive: false },
-            },
-          },
-        })
-      ).statusCode,
-    ).toBe(201);
     await application.inject({
       method: "POST",
       url: "/api/v1/webhooks/bluebubbles",
@@ -837,9 +835,28 @@ describe("AI workflow", () => {
     const definition = {
       schemaVersion: "1",
       name: "cache-prefix",
-      startNodeId: "load-history",
-      maxSteps: 4,
+      startNodeId: "message-trigger",
+      maxSteps: 5,
       nodes: [
+        {
+          id: "message-trigger",
+          type: "message-trigger",
+          version: 1,
+          config: {
+            provider: "bluebubbles",
+            chatIds: [monitoredChatId],
+            senderIds: [],
+            contentTypes: ["text" as const],
+            includeFromMe: false,
+            enabled: true,
+            text: {
+              kind: "prefix" as const,
+              value: "/cache",
+              caseSensitive: false,
+            },
+          },
+          onSuccess: "load-history",
+        },
         {
           id: "load-history",
           type: "load-context",
@@ -858,11 +875,10 @@ describe("AI workflow", () => {
             promptTemplate: "Answer the latest fictional message.",
             includeLoadedContext: true,
             maxOutputTokens: 128,
-            maxOutputCharacters: 1_000,
+            targetOutputCharacters: 1_000,
             temperature: 0,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "answer",
           },
           inputs: {
             messages: {
@@ -899,24 +915,6 @@ describe("AI workflow", () => {
       headers: { authorization: `Bearer ${apiAccessToken}` },
     });
     expect(published.statusCode).toBe(200);
-    const trigger = await application.inject({
-      method: "POST",
-      url: "/api/v1/triggers",
-      headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Cache command",
-        workflowId: workflow.workflowId,
-        workflowVersion: workflow.version,
-        enabled: true,
-        conditions: {
-          chatIds: [monitoredChatId],
-          senderIds: [],
-          contentTypes: ["text"],
-          text: { kind: "prefix", value: "/cache", caseSensitive: false },
-        },
-      },
-    });
-    expect(trigger.statusCode).toBe(201);
 
     await application.inject({
       method: "POST",
@@ -1033,11 +1031,10 @@ describe("AI workflow", () => {
             promptTemplate: "Inspect the frozen history.",
             includeLoadedContext: true,
             maxOutputTokens: 128,
-            maxOutputCharacters: 1_000,
+            targetOutputCharacters: 1_000,
             temperature: 0,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "answer",
           },
           inputs: {
             messages: {
@@ -1169,11 +1166,10 @@ describe("AI workflow", () => {
             promptTemplate: "Fictional prompt",
             includeLoadedContext: false,
             maxOutputTokens: 128,
-            maxOutputCharacters: 2_000,
+            targetOutputCharacters: 2_000,
             temperature: null,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "aiReply",
           },
           onSuccess: "done",
           onFailure: "done",

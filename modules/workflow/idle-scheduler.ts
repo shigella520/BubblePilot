@@ -1,7 +1,7 @@
 import { chatDisplayNameSql } from "../archive/index.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
 import { parseTriggerConditions } from "./trigger-matcher.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "./context-settings-types.js";
+import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import {
@@ -120,17 +120,17 @@ export class IdleScheduler {
       provider: string | null;
       model: string | null;
     }>(
-      `SELECT e.id,c.provider_chat_id AS "chatId",${chatDisplayNameSql("c")} AS "chatName",e.created_at AS "createdAt",e.completed_at AS "completedAt",v.version,
+      `SELECT e.id,c.provider_chat_id AS "chatId",${chatDisplayNameSql("c")} AS "chatName",e.created_at AS "createdAt",e.completed_at AS "completedAt",e.workflow_revision AS version,
       CASE WHEN a.state='unknown' THEN 'unknown' ELSE e.status END AS status,
       COALESCE(n.output_summary->>'reason',e.error_code) AS reason,n.output_summary->>'skipReason' AS "skipReason",
       (SELECT count(*)::int FROM ai_provider_attempts p WHERE p.execution_id=e.id) AS "requestCount",
       p.provider_name AS provider,p.model,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('provider',r.provider_name,'model',r.model,'status',r.status,'httpStatus',r.http_status) ORDER BY r.created_at) FROM ai_provider_attempts r WHERE r.execution_id=e.id),'[]'::jsonb) AS requests
       FROM idle_attempts a JOIN workflow_executions e ON e.id=a.execution_id
-      JOIN workflow_versions v ON v.id=e.workflow_version_id JOIN chats c ON c.id=a.chat_id
+      JOIN chats c ON c.id=a.chat_id
       LEFT JOIN LATERAL (SELECT output_summary FROM node_executions WHERE execution_id=e.id AND node_type='ai-chat' ORDER BY started_at DESC LIMIT 1) n ON true
       LEFT JOIN LATERAL (SELECT provider_name,model FROM ai_provider_attempts WHERE execution_id=e.id ORDER BY created_at DESC LIMIT 1) p ON true
-      WHERE v.workflow_id=$1 AND ($2::text IS NULL OR c.provider_chat_id=$2)
+      WHERE e.workflow_id=$1 AND ($2::text IS NULL OR c.provider_chat_id=$2)
       AND ($3::text IS NULL OR CASE WHEN a.state='unknown' THEN 'unknown' ELSE e.status END=$3)
       ORDER BY e.created_at DESC,e.id DESC LIMIT $4 OFFSET $5`,
       [
@@ -171,7 +171,7 @@ export class IdleScheduler {
               await this.pool.query<{
                 workflow_count: string;
               }>(
-                `SELECT count(*) FILTER(WHERE workflow_day=$2 AND workflow_version_id IN(SELECT id FROM workflow_versions WHERE workflow_id=$3))::text AS workflow_count
+                `SELECT count(*) FILTER(WHERE workflow_day=$2 AND workflow_id=$3)::text AS workflow_count
            FROM idle_attempts WHERE chat_id=$1 AND state IN ('reserved','confirmed','unknown')`,
                 [activity.chat_id, idleDay(now, config.timeZone), workflowId],
               )
@@ -241,13 +241,14 @@ export class IdleScheduler {
           continue;
         const due = idleDueAt(activity.last_activity_at, config, now);
         await this.pool.query(
-          `INSERT INTO idle_trigger_checks(trigger_id,chat_id,workflow_version_id,generation,next_check_at)
-          VALUES($1,$2,$3,$4,$5) ON CONFLICT(trigger_id,chat_id) DO UPDATE SET workflow_version_id=$3,generation=$4,next_check_at=$5,updated_at=now()
-          WHERE (idle_trigger_checks.workflow_version_id,idle_trigger_checks.generation,idle_trigger_checks.next_check_at) IS DISTINCT FROM ($3::uuid,$4::bigint,$5::timestamptz)`,
+          `INSERT INTO idle_trigger_checks(trigger_id,chat_id,workflow_id,workflow_revision,generation,next_check_at)
+          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(trigger_id,chat_id) DO UPDATE SET workflow_id=$3,workflow_revision=$4,generation=$5,next_check_at=$6,updated_at=now()
+          WHERE (idle_trigger_checks.workflow_id,idle_trigger_checks.workflow_revision,idle_trigger_checks.generation,idle_trigger_checks.next_check_at) IS DISTINCT FROM ($3::uuid,$4::int,$5::bigint,$6::timestamptz)`,
           [
             trigger.id,
             activity.chat_id,
-            trigger.workflowVersionId,
+            trigger.workflowId,
+            trigger.workflowVersion,
             activity.generation,
             due,
           ],
@@ -287,11 +288,10 @@ export class IdleScheduler {
       conditions: unknown;
       definition: unknown;
       include_from_me: boolean;
-    }>(`SELECT a.execution_id,a.trigger_updated_at,t.conditions,t.include_from_me,v.definition
+    }>(`SELECT a.execution_id,a.trigger_updated_at,t.conditions,t.include_from_me,e.definition_snapshot AS definition
       FROM idle_attempts a JOIN workflow_executions e ON e.id=a.execution_id
       JOIN bot_triggers t ON t.id=a.trigger_id
-      JOIN workflow_versions v ON v.id=a.workflow_version_id
-      WHERE a.state IN ('accepted','reserved') AND e.status IN ('created','running','retrying')
+      WHERE a.state='reserved' AND e.status IN ('created','running','retrying')
       ORDER BY a.created_at,a.id`);
     const candidates: Candidate[] = [];
     for (const row of pending.rows) {
@@ -308,6 +308,9 @@ export class IdleScheduler {
         conditions: parseTriggerConditions(row.conditions),
         includeFromMe: row.include_from_me,
         enabled: true,
+        messageEnabled: false,
+        idleEnabled: true,
+        scheduledEnabled: false,
         createdAt: execution.createdAt,
         updatedAt: row.trigger_updated_at.toISOString(),
       };
@@ -359,7 +362,7 @@ export class IdleScheduler {
         chat: {
           providerChatId: activity.provider_chat_id,
           type: activity.type,
-          displayName: activity.display_name,
+          displayName: activity.resolved_display_name ?? activity.display_name,
         },
         idle: {
           chatId: activity.chat_id,
@@ -392,7 +395,7 @@ export class IdleScheduler {
               await db.query("COMMIT");
               if (
                 existing.trigger_id !== trigger.id ||
-                !["accepted", "reserved"].includes(existing.state) ||
+                existing.state !== "reserved" ||
                 !existing.execution_id
               )
                 return null;
@@ -439,14 +442,6 @@ export class IdleScheduler {
                 );
                 return null;
               }
-              // Preserve reservations for accepted rows from earlier releases.
-              await db.query(
-                "UPDATE idle_attempts SET state='reserved',workflow_day=COALESCE(workflow_day,$2),updated_at=now() WHERE execution_id=$1 AND state='accepted'",
-                [
-                  existing.execution_id,
-                  idleDay(new Date(event.idle.triggeredAt), config.timeZone),
-                ],
-              );
               await db.query(
                 "UPDATE node_executions SET status='failed',completed_at=now(),error_code='IDLE_EXECUTION_INTERRUPTED',error_summary='进程中断后恢复' WHERE execution_id=$1 AND status='running'",
                 [existing.execution_id],
@@ -477,18 +472,19 @@ export class IdleScheduler {
               return null;
             }
             const authorized = await db.query(
-              `SELECT 1 FROM bot_triggers t JOIN workflow_versions v ON v.id=t.workflow_version_id JOIN workflows w ON w.id=v.workflow_id
+              `SELECT 1 FROM bot_triggers t JOIN workflows w ON w.id=t.workflow_id
               JOIN chats c ON c.id=$2
               WHERE t.id=$1 AND t.enabled AND t.deleted_at IS NULL
               AND w.status='active' AND w.deleted_at IS NULL
               AND c.enabled AND c.deleted_at IS NULL
-              AND t.workflow_version_id=$3
-              AND date_trunc('milliseconds',GREATEST(t.updated_at,w.updated_at))=$4
-              AND EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.message_index=$5 AND m.content_redacted_at IS NULL)`,
+              AND w.id=$3 AND w.revision=$4
+              AND date_trunc('milliseconds',GREATEST(t.updated_at,w.updated_at))=$5
+              AND EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.message_index=$6 AND m.content_redacted_at IS NULL)`,
               [
                 trigger.id,
                 activity.chat_id,
-                trigger.workflowVersionId,
+                trigger.workflowId,
+                trigger.workflowVersion,
                 trigger.updatedAt,
                 activity.last_message_index,
               ],
@@ -509,8 +505,8 @@ export class IdleScheduler {
             }
             const workflowDay = idleDay(now, config.timeZone);
             const counts = await db.query<{ count: string }>(
-              `SELECT count(*)::text AS count FROM idle_attempts a JOIN workflow_versions v ON v.id=a.workflow_version_id
-              WHERE a.chat_id=$1 AND v.workflow_id=$2 AND a.workflow_day=$3
+              `SELECT count(*)::text AS count FROM idle_attempts a
+              WHERE a.chat_id=$1 AND a.workflow_id=$2 AND a.workflow_day=$3
               AND a.state IN ('reserved','confirmed','unknown')`,
               [activity.chat_id, trigger.workflowId, workflowDay],
             );
@@ -525,43 +521,22 @@ export class IdleScheduler {
               return null;
             }
             const id = randomUUID();
-            const snapshot = (
-              await db.query<{ snapshot: unknown }>(
-                `SELECT
-              COALESCE((SELECT snapshot FROM conversation_context_windows WHERE chat_id=$1 AND trigger_message_index<$2 ORDER BY trigger_message_index DESC LIMIT 1),
-                jsonb_build_object('contract','raw-context-v1','afterMessageIndex',
-                  (SELECT COALESCE(min(message_index)-1,0)::text FROM (SELECT message_index FROM messages WHERE chat_id=$1 AND message_index<$2 AND (s.include_from_me OR NOT is_from_me) AND content_redacted_at IS NULL ORDER BY message_index DESC LIMIT s.base_message_window) recent),
-                  'settings',jsonb_build_object('includeFromMe',s.include_from_me,'baseMessageWindow',s.base_message_window,'redundancyMessageWindow',s.redundancy_message_window,'characterLimit',s.character_limit),
-                  'settingsVersion',s.version,'compatibilityInitialized',true))
-                || jsonb_build_object('chatId',$1::text,'triggerMessageIndex',$2::text) AS snapshot
-              FROM (
-                SELECT include_from_me,base_message_window,redundancy_message_window,character_limit,version
-                FROM conversation_context_settings WHERE id=1
-                UNION ALL
-                SELECT $3::boolean,$4::integer,$5::integer,$6::integer,0
-                WHERE NOT EXISTS (SELECT 1 FROM conversation_context_settings WHERE id=1)
-              ) s`,
-                [
-                  activity.chat_id,
-                  activity.next_message_index,
-                  DEFAULT_CONTEXT_SETTINGS.includeFromMe,
-                  DEFAULT_CONTEXT_SETTINGS.baseMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.redundancyMessageWindow,
-                  DEFAULT_CONTEXT_SETTINGS.characterLimit,
-                ],
-              )
-            ).rows[0]?.snapshot;
-            if (!snapshot)
-              throw new Error("Idle context settings unavailable.");
+            const snapshot = await loadBackgroundContextSnapshot(
+              db,
+              activity.chat_id,
+              activity.next_message_index,
+            );
             // Execution and qualification consumption commit together.
             await db.query(
-              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot)
-              VALUES($1,'bluebubbles',$2,$3,$4,$5,'created',$6,$7::jsonb,$8,$9::jsonb)`,
+              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot)
+              VALUES($1,'bluebubbles',$2,$3,$4,$5,$6::jsonb,$7,'created',$8,$9::jsonb,$10,$11::jsonb)`,
               [
                 id,
                 event.eventId,
                 trigger.id,
-                trigger.workflowVersionId,
+                trigger.workflowId,
+                trigger.workflowVersion,
+                JSON.stringify(trigger.definition),
                 event.correlationId,
                 activity.chat_id,
                 JSON.stringify(event),
@@ -570,14 +545,15 @@ export class IdleScheduler {
               ],
             );
             await db.query(
-              `INSERT INTO idle_attempts(id,chat_id,generation,trigger_id,workflow_version_id,execution_id,trigger_updated_at,state,workflow_day)
-              VALUES($1,$2,$3,$4,$5,$6,$7,'reserved',$8)`,
+              `INSERT INTO idle_attempts(id,chat_id,generation,trigger_id,workflow_id,workflow_revision,execution_id,trigger_updated_at,state,workflow_day)
+              VALUES($1,$2,$3,$4,$5,$6,$7,$8,'reserved',$9)`,
               [
                 randomUUID(),
                 activity.chat_id,
                 activity.generation,
                 trigger.id,
-                trigger.workflowVersionId,
+                trigger.workflowId,
+                trigger.workflowVersion,
                 id,
                 trigger.updatedAt,
                 workflowDay,
@@ -618,7 +594,7 @@ export class IdleScheduler {
     )
       return "idle-execution-ended";
     const attempt = await this.pool.query(
-      "SELECT 1 FROM idle_attempts WHERE execution_id=$1 AND state IN ('accepted','reserved','confirmed','unknown')",
+      "SELECT 1 FROM idle_attempts WHERE execution_id=$1 AND state IN ('reserved','confirmed','unknown')",
       [executionId],
     );
     return attempt.rowCount ? null : "idle-execution-unavailable";
@@ -629,7 +605,7 @@ export class IdleScheduler {
       WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status='confirmed') THEN 'confirmed'
       WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status IN ('sending','unknown','pending')) THEN 'unknown'
       ELSE 'released' END,updated_at=now()
-      FROM workflow_executions e WHERE e.id=a.execution_id AND ($1::uuid IS NULL OR a.chat_id=$1) AND a.state IN ('accepted','reserved')
+      FROM workflow_executions e WHERE e.id=a.execution_id AND ($1::uuid IS NULL OR a.chat_id=$1) AND a.state='reserved'
       AND e.status NOT IN ('created','running','retrying')`,
       [chatId],
     );

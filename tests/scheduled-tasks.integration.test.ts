@@ -120,7 +120,6 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
             providerRouteId: randomUUID(),
             systemPrompt: "Fictional friendly role",
             promptTemplate: "Respond naturally",
-            outputVariable: "reply",
             includeLoadedContext: loadContext,
             allowMemes: sharedMeme,
             ...(sharedMeme
@@ -133,7 +132,7 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
           id: "reply",
           type: "reply",
           version: 1,
-          config: { text: "{{variables.reply}}" },
+          config: { text: "{{context.outputs.ai.text}}" },
           ...(sharedMeme
             ? {
                 inputs: {
@@ -1109,41 +1108,33 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
       "UPDATE scheduled_task_settings SET paused=false WHERE id=1",
     );
   });
-  it.each(["scheduled-task-v1", "scheduled-task-v2"])(
-    "recovers the same %s execution after an interrupted claim",
-    async (schemaVersion) => {
-      const s = await setup();
-      const c = await create(s);
-      await due(c.task.id);
-      const claim = vi
-        .spyOn(s.engine, "handleBackground")
-        .mockImplementationOnce(async (input) => {
-          await input.accept();
-          throw new Error("fixture crash");
-        });
-      await expect(s.scheduler.tick()).rejects.toThrow();
-      claim.mockRestore();
-      const before = (await s.tasks.detail(c.task.id)).runs[0]!;
-      if (schemaVersion === "scheduled-task-v1")
-        await pool.query(
-          `UPDATE workflow_executions SET trigger_event=jsonb_set(trigger_event #- '{scheduled,occurrenceId}' #- '{scheduled,occurrenceNumber}','{schemaVersion}','"scheduled-task-v1"'::jsonb) WHERE id=$1`,
-          [before.execution_id],
-        );
-      await pool.query(
-        "UPDATE scheduled_task_runs SET lease_expires_at=now()-interval '1 second' WHERE task_id=$1",
-        [c.task.id],
-      );
-      vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue(
-        success("恢复后的提醒"),
-      );
-      await new TaskScheduler(s.tasks, s.engine).tick();
-      const after = (await s.tasks.detail(c.task.id)).runs;
-      expect(after).toHaveLength(1);
-      expect(after[0]?.execution_id).toBe(before.execution_id);
-      expect(after[0]?.lease_generation).toBe(2);
-      expect(s.send).toHaveBeenCalledTimes(1);
-    },
-  );
+  it("recovers the same scheduled-task-v2 execution after an interrupted claim", async () => {
+    const s = await setup();
+    const c = await create(s);
+    await due(c.task.id);
+    const claim = vi
+      .spyOn(s.engine, "handleBackground")
+      .mockImplementationOnce(async (input) => {
+        await input.accept();
+        throw new Error("fixture crash");
+      });
+    await expect(s.scheduler.tick()).rejects.toThrow();
+    claim.mockRestore();
+    const before = (await s.tasks.detail(c.task.id)).runs[0]!;
+    await pool.query(
+      "UPDATE scheduled_task_runs SET lease_expires_at=now()-interval '1 second' WHERE task_id=$1",
+      [c.task.id],
+    );
+    vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue(
+      success("恢复后的提醒"),
+    );
+    await new TaskScheduler(s.tasks, s.engine).tick();
+    const after = (await s.tasks.detail(c.task.id)).runs;
+    expect(after).toHaveLength(1);
+    expect(after[0]?.execution_id).toBe(before.execution_id);
+    expect(after[0]?.lease_generation).toBe(2);
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
   it("registers tools in the real agent loop even without web search or plugins", async () => {
     const s = await setup();
     const c = await create(s);

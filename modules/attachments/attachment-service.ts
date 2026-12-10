@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { ChatImageSourceRepository } from "../ai/index.js";
+import { ChatAttachmentSourceRepository } from "../ai/index.js";
 import type { PluginSession } from "../plugins/index.js";
 import {
   AttachmentError,
@@ -65,7 +65,7 @@ export class AttachmentService {
     readonly downloader: AttachmentDownloader,
     readonly storage: AttachmentStore,
   ) {
-    this.sources = new ChatImageSourceRepository(pool);
+    this.sources = new ChatAttachmentSourceRepository(pool);
   }
   async create(input: AttachmentRunInput, plugins: PluginSession) {
     // Never grant file access for a fabricated/idle/scheduled or Bot trigger.
@@ -80,7 +80,7 @@ export class AttachmentService {
         input.scope.providerChatId,
       ],
     );
-    if (!result.rows[0]?.allowed || input.scope.idleExecutionId)
+    if (!result.rows[0]?.allowed || input.scope.backgroundExecutionId)
       throw new AttachmentError("ATTACHMENT_TRIGGER_NOT_AUTHORIZED");
     const quoted = await this.quoted(input);
     return new AttachmentSession(

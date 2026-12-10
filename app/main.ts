@@ -21,7 +21,7 @@ import { PluginService } from "../modules/plugins/plugin-service.js";
 import { NetworkSettings } from "../modules/shared/network-settings.js";
 import { OpenGraphClient } from "../modules/integrations/bluebubbles/open-graph-client.js";
 import { PluginStorage } from "../modules/plugins/plugin-storage.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { MemeDeliveryService } from "../modules/memes/meme-delivery-service.js";
 import { PostgresMemeRepository } from "../modules/memes/postgres-meme-repository.js";
 import { LocalMemeFileStore } from "../modules/memes/file-store.js";
@@ -76,6 +76,7 @@ import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js"
 import { InProcessWorkflowExecutionDispatcher } from "../modules/workflow/execution-dispatcher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
 import { WorkflowEngine } from "../modules/workflow/workflow-engine.js";
+import { isScheduledTaskEvent } from "../modules/workflow/workflow-event.js";
 import { ConversationContextService } from "../modules/workflow/conversation-context-service.js";
 import { PostgresContextSettingsRepository } from "../modules/workflow/postgres-context-settings-repository.js";
 import { ContextSettingsService } from "../modules/workflow/context-settings-service.js";
@@ -142,7 +143,6 @@ const imageInputSettings = new ImageInputSettingsService(
     enabled: false,
     includeAttachments: true,
     includeLinkPreviewImages: true,
-    trustedLinkPreviewHosts: [],
     maxCurrentAttachments: 4,
     maxHistoryImages: 2,
     maxTotalImages: 6,
@@ -151,7 +151,6 @@ const imageInputSettings = new ImageInputSettingsService(
     fetchTimeoutMs: 15_000,
     detail: "high",
   },
-  networkSettings.trustedHosts,
 );
 const authRepository = new PostgresAuthRepository(
   config.databaseUrl,
@@ -323,7 +322,8 @@ const nativeImageInput = new NativeImageInputService(
   blueBubblesSettings,
   aiRepository,
   undefined,
-  new ChatImageSourceRepository(memoryService.repository.pool),
+  new ChatAttachmentSourceRepository(memoryService.repository.pool),
+  networkSettings.trustedHosts,
 );
 const imageSummaryWorker = new ImageSummaryWorker(
   imageSummaryRepository,
@@ -393,8 +393,7 @@ const taskScheduler = new TaskScheduler(tasks, workflowEngine, () =>
 );
 memeDelivery.setIdleSendGuard(async (id) => {
   const event = (await workflowRepository.getExecution(id))?.triggerEvent;
-  return event?.schemaVersion === "scheduled-task-v1" ||
-    event?.schemaVersion === "scheduled-task-v2"
+  return isScheduledTaskEvent(event)
     ? "scheduled-manual-redelivery-not-supported"
     : idleScheduler.guardExecution(id);
 });

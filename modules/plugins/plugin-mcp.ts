@@ -36,7 +36,7 @@ import {
   validateMcpArguments,
 } from "./plugin-schema.js";
 import { safeFetch } from "./plugin-network.js";
-import { digest } from "./plugin-package.js";
+import { toolContractHash } from "./plugin-tool-sync.js";
 import {
   orderingMetaKey,
   pluginError,
@@ -110,7 +110,10 @@ export class PluginMcp {
   private capability(protocol: string) {
     return parseTransportCapability(
       this.client.getServerCapabilities()?.experimental?.[protocol],
-      { mimeTypes: protocol === attachmentProtocol },
+      {
+        mimeTypes: protocol === attachmentProtocol,
+        fileTypes: protocol === fileExportProtocol,
+      },
     );
   }
   imageExportVersion() {
@@ -124,8 +127,11 @@ export class PluginMcp {
     signal: AbortSignal,
     file = false,
   ): Promise<Buffer> {
+    const hasFileExport = this.fileExportVersion() === 1;
+    const hasLegacyImageExport = this.imageExportVersion() === 1;
+    const useFileEndpoint = hasFileExport;
     if (
-      (file ? this.fileExportVersion() : this.imageExportVersion()) !== 1 ||
+      (!hasFileExport && (file || !hasLegacyImageExport)) ||
       !this.transport?.sessionId ||
       !this.binaryFetch ||
       !this.connectionUrl
@@ -133,7 +139,7 @@ export class PluginMcp {
       throw new GeneratedImageError("IMAGE_EXPORT_UNSUPPORTED");
     const url =
       this.connectionUrl.replace(/\/$/u, "") +
-      (file ? "/file-exports" : "/image-exports");
+      (useFileEndpoint ? "/file-exports" : "/image-exports");
     const headers = {
       ...this.authHeaders,
       "mcp-session-id": this.transport.sessionId,
@@ -411,9 +417,18 @@ export class PluginMcp {
           (c) => c?.anchorTool === tool.name,
         );
         const prefixes = new Set(anchored.map((c) => c!.workspacePrefix));
-        if (prefixes.size > 1) pluginError("TRANSPORT_CAPABILITY_INVALID");
+        const kinds = new Set(anchored.map((c) => c!.kind));
+        if (prefixes.size > 1 || kinds.size > 1)
+          pluginError("TRANSPORT_CAPABILITY_INVALID");
         const workspacePrefix = [...prefixes][0];
-        tools.push({
+        const declaredKind = [...kinds][0];
+        const exportCap =
+          file?.anchorTool === tool.name
+            ? file
+            : image?.anchorTool === tool.name
+              ? image
+              : null;
+        const baseTool: ApprovedTool = {
           ...(file?.anchorTool === tool.name
             ? { fileExportVersion: 1 as const }
             : {}),
@@ -422,6 +437,18 @@ export class PluginMcp {
             : {}),
           ...(attachment?.anchorTool === tool.name
             ? { attachmentTransferVersion: 1 as const }
+            : {}),
+          ...(declaredKind ? { transportKind: declaredKind } : {}),
+          ...(exportCap?.requiredTools
+            ? { transportExportRequiredTools: [...exportCap.requiredTools] }
+            : {}),
+          ...(attachment?.anchorTool === tool.name && attachment.requiredTools
+            ? {
+                transportAttachmentRequiredTools: [...attachment.requiredTools],
+              }
+            : {}),
+          ...(file?.anchorTool === tool.name && file.fileTypes
+            ? { exportFileTypes: [...file.fileTypes] }
             : {}),
           ...(workspacePrefix && workspacePrefix !== sandboxWorkspacePrefix
             ? { transportWorkspacePrefix: workspacePrefix }
@@ -437,14 +464,13 @@ export class PluginMcp {
           server,
           definition,
           ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
-          // Transport extensions are approved separately by workflow binding;
-          // adding one must not invalidate previously approved ordinary tools.
-          hash: digest(
-            tool.outputSchema
-              ? { definition, outputSchema: tool.outputSchema }
-              : definition,
-          ),
-        });
+          hash: "",
+        };
+        // Transport version extensions are approved separately by workflow binding;
+        // toolContractHash pins server, canonical definition/outputSchema, ordering,
+        // workspacePrefix, and attachmentMimeTypes while excluding transport version flags.
+        baseTool.hash = toolContractHash(baseTool);
+        tools.push(baseTool);
         if (tools.length > pluginLimits.tools) pluginError("TOO_MANY_TOOLS");
       }
       cursor = result.nextCursor;

@@ -31,10 +31,13 @@ describe("generation and retrieval policy", () => {
       { id: "done", type: "end", version: 1, config: { result: "succeeded" } },
     ],
   });
-  it("preserves omitted legacy limits and explicitly opts into new defaults", () => {
+  it("uses unified chat generation defaults and validates bounds", () => {
     expect(resolveGenerationPolicy({})).toMatchObject({
-      maxOutputTokens: 1024,
-      maxOutputCharacters: 4000,
+      targetOutputCharacters: executionPolicy.chat.targetCharacters,
+      maxOutputTokens: executionPolicy.chat.maxTokens,
+      maxOutputCharacters:
+        executionPolicy.chat.targetCharacters *
+        executionPolicy.protectionFactor,
     });
     expect(
       resolveGenerationPolicy({
@@ -46,11 +49,6 @@ describe("generation and retrieval policy", () => {
         definition({ targetOutputCharacters: 2000 }),
       ).success,
     ).toBe(true);
-    expect(
-      workflowDefinitionSchema.safeParse(
-        definition({ targetOutputCharacters: 2000, maxOutputCharacters: 4000 }),
-      ).success,
-    ).toBe(false);
     expect(
       workflowDefinitionSchema.safeParse(
         definition({ targetOutputCharacters: 4001 }),

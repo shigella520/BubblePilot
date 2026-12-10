@@ -114,12 +114,6 @@ const workflowExportBusyIds = reactive(new Set<string>());
 let versionsRequestId = 0;
 const createForm = reactive({ name: "", definition: "" });
 const versionDefinition = ref("");
-const aiFlowForm = reactive({
-  providerRouteId: "",
-  systemPrompt: "你是群聊助手，请严格根据提供的聊天上下文回答。",
-  promptTemplate: "请根据前面的聊天记录执行以下任务：\n{{message.text}}",
-  replyTemplate: "{{variables.aiReply}}",
-});
 
 interface ImportIssue {
   path: string;
@@ -416,14 +410,6 @@ async function load() {
           }
         : block,
     );
-    if (!aiFlowForm.providerRouteId) {
-      aiFlowForm.providerRouteId =
-        aiRoutes.value.find(
-          (route) => route.enabled && route.effectiveProviderIds.length > 0,
-        )?.id ??
-        aiRoutes.value[0]?.id ??
-        "";
-    }
     // Start in create mode. Existing workflows are loaded only after the user
     // explicitly clicks “编辑” in the management list.
   } catch (cause) {

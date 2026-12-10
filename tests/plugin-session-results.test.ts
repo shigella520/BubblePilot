@@ -106,8 +106,9 @@ describe("MCP large-result session lifecycle", () => {
       structuredContent: {
         status: "command_failed",
         exitCode: 1,
+        failureReason: "svg_path_denied",
         stdout:
-          '{"status":"failed","code":"svg_path_denied","private":"fictional hidden"}',
+          '{"status":"failed","code":"private","private":"fictional hidden"}',
         stderr: "fictional private stderr",
       },
     });

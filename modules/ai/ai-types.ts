@@ -141,8 +141,7 @@ export type AiReasoningEffort =
   "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type AiReasoningPassthrough = "disabled" | "same-provider";
 export type AiCapabilityProbeState = "verified" | "failed" | "unknown";
-/** `required` is accepted only as a legacy alias of `auto`. */
-export type WebSearchPolicy = "disabled" | "auto" | "required";
+export type WebSearchPolicy = "disabled" | "auto";
 export type WebSearchSourceDisplay = "full" | "compact" | "hidden";
 export type WebSearchFailurePolicy = "mode-default" | "fail" | "continue";
 export interface WebSearchExecutionOptions {
@@ -238,7 +237,6 @@ export interface AiRouteConfiguration {
 
 export interface AiProviderRouteRecord extends AiRouteConfiguration {
   id: string;
-  versionId: string;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -463,7 +461,6 @@ export interface AiRequestTraceItem {
   prefixHash: string;
   region:
     | "system"
-    | "summary"
     | "history"
     | "participants"
     | "link-previews"
@@ -491,7 +488,6 @@ export interface AiRequestTrace {
     | "append-only-growth"
     | "request-configuration-changed"
     | "cache-key-changed"
-    | "summary-changed"
     | "system-prompt-changed"
     | "history-window-shifted"
     | "history-message-changed"
@@ -700,7 +696,7 @@ export interface AiRouteRequest {
     provider: string;
     messageId: string;
     timeZone?: string;
-    idleExecutionId?: string;
+    backgroundExecutionId?: string;
   };
   routeId: string;
   messages: readonly AiChatMessage[];

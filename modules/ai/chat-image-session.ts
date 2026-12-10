@@ -19,7 +19,7 @@ import type {
 } from "./native-image-input.js";
 import type {
   ChatImageScope,
-  ChatImageSourceRepository,
+  ChatAttachmentSourceRepository,
 } from "./chat-image-source.js";
 import {
   attachmentImageReference,
@@ -79,7 +79,7 @@ export class ChatImageSession {
       prepared: PreparedImageInput;
     },
     private readonly loader: NativeImageInputService,
-    private readonly sources: ChatImageSourceRepository,
+    private readonly sources: ChatAttachmentSourceRepository,
     private readonly repository?: Pick<AiRepository, "recordImageInput">,
   ) {
     this.settings = structuredClone(input.prepared.settings!);
@@ -89,7 +89,7 @@ export class ChatImageSession {
       providerChatId: input.envelope.chat.providerChatId,
       triggerMessageId: input.envelope.message?.providerMessageId ?? null,
       ...(input.envelope.message === null
-        ? { idleExecutionId: input.executionId }
+        ? { backgroundExecutionId: input.executionId }
         : {}),
     };
     this.visual = new RunImageSession(input.prepared);

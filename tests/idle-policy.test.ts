@@ -150,7 +150,6 @@ const definition = () => ({
         providerRouteId: "00000000-0000-4000-8000-000000000001",
         systemPrompt: "Fictional role",
         promptTemplate: "Respond naturally",
-        outputVariable: "answer",
         outputFormat: "text",
       },
       onSuccess: "reply",
@@ -159,7 +158,7 @@ const definition = () => ({
       id: "reply",
       type: "reply",
       version: 1,
-      config: { text: "{{variables.answer}}" },
+      config: { text: "{{context.outputs.ai.text}}" },
       onSuccess: "end",
     },
     { id: "end", type: "end", version: 1, config: {} },
@@ -185,7 +184,7 @@ describe("idle workflow validation", () => {
   it("rejects current message templates and reply paths bypassing AI", () => {
     const input = definition();
     Object.assign(input.nodes[1]!.config, {
-      promptTemplate: "{{message.text}}",
+      promptTemplate: "{{context.event.message.text}}",
     });
     expect(() => parseWorkflowDefinition(input)).toThrow(/current message/);
     const bypass = definition();
@@ -200,7 +199,7 @@ describe("idle workflow validation", () => {
       idle: { ...config, enabled: false },
     });
     Object.assign(input.nodes[1]!.config, {
-      promptTemplate: "{{message.text}}",
+      promptTemplate: "{{context.event.message.text}}",
     });
     expect(() => parseWorkflowDefinition(input)).not.toThrow();
   });

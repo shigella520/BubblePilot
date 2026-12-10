@@ -192,7 +192,7 @@ export interface components {
       to?: string;
     };
     MemoryJobAction: {
-      action: "pause" | "resume" | "cancel" | "activate";
+      action: "pause" | "resume" | "cancel";
       expectedVersion: number;
     };
     NetworkSettingsUpdate: {
@@ -208,7 +208,6 @@ export interface components {
       enabled: boolean;
       includeAttachments: boolean;
       includeLinkPreviewImages: boolean;
-      trustedLinkPreviewHosts?: Array<string>;
       maxCurrentAttachments: number;
       maxHistoryImages: number;
       maxTotalImages: number;
@@ -222,7 +221,6 @@ export interface components {
       enabled: boolean;
       includeAttachments: boolean;
       includeLinkPreviewImages: boolean;
-      trustedLinkPreviewHosts: Array<string>;
       maxCurrentAttachments: number;
       maxHistoryImages: number;
       maxTotalImages: number;
@@ -369,7 +367,7 @@ export interface components {
       apiKind: "chat-completions" | "responses";
       baseUrl: string;
       model: string;
-      secret: string;
+      secret?: string;
       parameters?: {
         [key: string]: string | number | boolean;
       };
@@ -1293,10 +1291,6 @@ export interface paths {
         data: Array<components["schemas"]["TriggerView"]>;
       };
     };
-    post: {
-      body: components["schemas"]["CreateTrigger"];
-      response: void;
-    };
   };
   "/api/v1/triggers/preview": {
     post: {
@@ -1317,24 +1311,6 @@ export interface paths {
           }>;
         };
       };
-    };
-  };
-  "/api/v1/triggers/{triggerId}": {
-    put: {
-      params: { triggerId: string };
-      body: components["schemas"]["UpdateTrigger"];
-      response: void;
-    };
-    patch: {
-      params: { triggerId: string };
-      body: {
-        enabled: boolean;
-      };
-      response: void;
-    };
-    delete: {
-      params: { triggerId: string };
-      response: void;
     };
   };
   "/api/v1/ai/search/status": {

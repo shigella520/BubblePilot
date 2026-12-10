@@ -213,21 +213,25 @@ export function currentAttachments(references: readonly string[]): string {
 }
 export function systemTemplateData(
   template: string,
-  values: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, string>> | ((name: string) => string),
 ): string | null {
   const names = [
     ...new Set(
-      [...template.matchAll(/\{\{\s*([a-zA-Z][a-zA-Z0-9._]*)\s*\}\}/gu)].map(
+      [...template.matchAll(/\{\{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*\}\}/gu)].map(
         (match) => match[1]!,
       ),
     ),
   ].sort();
+  const resolveValue =
+    typeof values === "function"
+      ? values
+      : (name: string) => values[name] ?? "";
   return names.length
     ? serialize({
         system_template_data: {
           variable: names.map((name) => ({
             "@name": name,
-            "#": values[name] ?? "",
+            "#": resolveValue(name),
           })),
         },
       })

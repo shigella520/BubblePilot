@@ -316,17 +316,13 @@ it("publishes legacy required search with the same mixed-provider rules as auto"
     new OpenAiCompatibleClient(secrets, fetcher),
     secrets,
   );
-  for (const policy of ["auto", "required"] as const)
-    expect(await service.isRoutePublishable(route.value.id, policy)).toBe(true);
+  expect(await service.isRoutePublishable(route.value.id, "auto")).toBe(true);
   await repository.updateProviderCapabilityProbe(providerIds[0]!, {
     functionCalling: "unknown",
     hostedWebSearch: "unknown",
     checkedAt: new Date(0).toISOString(),
   });
-  for (const policy of ["auto", "required"] as const)
-    expect(await service.isRoutePublishable(route.value.id, policy)).toBe(
-      false,
-    );
+  expect(await service.isRoutePublishable(route.value.id, "auto")).toBe(false);
   expect(fetcher).not.toHaveBeenCalled();
 });
 

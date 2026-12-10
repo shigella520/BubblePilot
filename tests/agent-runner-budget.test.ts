@@ -392,7 +392,7 @@ describe("AgentRunner shared quota integration", () => {
     });
     expect(f.requests[1]?.tools).toEqual(f.requests[0]?.tools);
     f.requests.length = 0;
-    const required = runner.run({ ...request, webSearch: "required" });
+    const required = runner.run({ ...request, webSearch: "auto" });
     await vi.advanceTimersByTimeAsync(5000);
     expect(await required).toMatchObject({
       status: "succeeded",

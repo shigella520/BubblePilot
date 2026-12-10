@@ -255,9 +255,8 @@ export class PluginService {
         "v.encrypted_config",
         sql<string[] | null>`v.metadata->'pendingReview'`.as("pending_review"),
         sql<number>`(SELECT count(*)::int FROM workflows w
-         JOIN workflow_versions wv ON wv.id=w.published_version_id
          WHERE w.status='active' AND w.deleted_at IS NULL AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(wv.definition->'nodes') node
+           SELECT 1 FROM jsonb_array_elements(w.definition->'nodes') node
            WHERE node->>'type'='ai-chat'
              AND (node->'config'->'pluginIds') @> jsonb_build_array(p.id::text)
          ))`.as("active_workflow_count"),
@@ -364,8 +363,9 @@ export class PluginService {
       .orderBy("created_at", "desc")
       .execute();
     const references = await this.db
-      .selectFrom("workflow_versions")
-      .select(["workflow_id", "version"])
+      .selectFrom("workflows")
+      .select(["id as workflow_id", "revision as version"])
+      .where("deleted_at", "is", null)
       .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
       .execute();
     return {
@@ -648,9 +648,8 @@ export class PluginService {
   private async inUse(id: string) {
     const result = await sql<{ used: boolean }>`SELECT EXISTS (
          SELECT 1 FROM workflows w
-         JOIN workflow_versions wv ON wv.id = w.published_version_id
          WHERE w.deleted_at IS NULL AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(wv.definition->'nodes') node
+           SELECT 1 FROM jsonb_array_elements(w.definition->'nodes') node
            WHERE node->>'type' = 'ai-chat'
              AND (node->'config'->'pluginIds') @> jsonb_build_array(${id}::text)
          )
@@ -713,7 +712,7 @@ export class PluginService {
   }
   async assertImageExportAvailable(ids: string[], config: ImageReply) {
     const plugins = await Promise.all(ids.map((id) => this.get(id)));
-    assertImageExportBinding(plugins, config);
+    const target = assertImageExportBinding(plugins, config);
     const p = plugins.find((p) => p.id === config.pluginId)!;
     const client = new PluginMcp(this.trustedHosts);
     try {
@@ -725,13 +724,21 @@ export class PluginService {
             client.fileExportVersion() !== 1
       )
         pluginError("IMAGE_EXPORT_UNSUPPORTED");
+      await this.assertTransportToolsUnchanged(
+        client,
+        p,
+        config.server,
+        target.anchorTool,
+        "export",
+        "IMAGE_EXPORT_TOOL_REVIEW_REQUIRED",
+      );
     } finally {
       await client.close();
     }
   }
   async assertAttachmentAvailable(ids: string[], config: AttachmentHandling) {
     const plugins = await Promise.all(ids.map((id) => this.get(id)));
-    assertAttachmentBinding(plugins, config);
+    const target = assertAttachmentBinding(plugins, config);
     const plugin = plugins.find((p) => p.id === config.pluginId)!;
     const client = new PluginMcp(this.trustedHosts);
     try {
@@ -742,7 +749,7 @@ export class PluginService {
         client,
         plugin,
         config.server,
-        "prepare_sandbox",
+        target.anchorTool,
         "attachment",
         "ATTACHMENT_TOOL_REVIEW_REQUIRED",
       );
@@ -769,7 +776,10 @@ export class PluginService {
     const client = new PluginMcp(this.trustedHosts);
     try {
       await client.connect(plugin.config.connections[binding.server]!);
-      if (client.attachmentVersion() !== 1 || client.imageExportVersion() !== 1)
+      if (
+        client.attachmentVersion() !== 1 ||
+        (client.fileExportVersion() !== 1 && client.imageExportVersion() !== 1)
+      )
         pluginError("IMAGE_GENERATION_TARGET_UPGRADE_REQUIRED", 409);
       await this.assertTransportToolsUnchanged(
         client,
@@ -804,7 +814,6 @@ export class PluginService {
       if (
         !approved ||
         !current ||
-        current.hash !== approved.hash ||
         toolContractHash(current) !== toolContractHash(approved)
       )
         pluginError(code, 409);
@@ -838,10 +847,11 @@ export class PluginService {
   }
   async remove(id: string, version: number) {
     await this.db.transaction().execute(async (trx) => {
-      await sql`LOCK TABLE workflow_versions IN SHARE MODE`.execute(trx);
+      await sql`LOCK TABLE workflows IN SHARE MODE`.execute(trx);
       const refs = await trx
-        .selectFrom("workflow_versions")
-        .select(["workflow_id", "version"])
+        .selectFrom("workflows")
+        .select(["id as workflow_id", "revision as version"])
+        .where("deleted_at", "is", null)
         .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
         .execute();
       if (refs.length) pluginError("WORKFLOW_REFERENCES_EXIST", 409);

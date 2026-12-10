@@ -8,7 +8,10 @@ import {
   createKysely,
   type Database,
 } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 
 import type { AuthRepository } from "./auth-repository.js";
 import type {
@@ -210,16 +213,7 @@ export class PostgresAuthRepository implements AuthRepository {
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      const row = await this.db
-        .selectFrom("schema_migrations")
-        .select("name")
-        .where("name", "=", "0004_web_admin.sql")
-        .executeTakeFirst();
-      return row !== undefined;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

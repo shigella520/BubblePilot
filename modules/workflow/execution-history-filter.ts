@@ -62,7 +62,7 @@ export async function readExecutionHistoryBoundary(
          e.history_boundary->>'beforeSentAt' AS before_sent_at,
          e.history_boundary->>'triggerIndex' AS boundary_trigger_index,
          e.target_chat_id,
-         e.trigger_event->>'schemaVersion' IN ('chat-idle-v1','scheduled-task-v1','scheduled-task-v2') AS window_trigger,
+         e.trigger_event->>'schemaVersion' IN ('chat-idle-v1','scheduled-task-v2') AS window_trigger,
          COALESCE(e.trigger_event->'idle'->>'upperMessageIndex',e.trigger_event->'scheduled'->>'upperMessageIndex') AS window_upper_index
        FROM workflow_executions e LEFT JOIN messages t ON t.id=e.source_message_id
        WHERE e.id=$1::uuid`,

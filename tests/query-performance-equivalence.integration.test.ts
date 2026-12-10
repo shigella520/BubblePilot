@@ -79,7 +79,7 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     archive = new PostgresArchiveRepository(url!);
     context = new ConversationContextService(url!);
     workflow = new PostgresWorkflowRepository(url!);
-    ai = new PostgresAiRepository(url!);
+    ai = new PostgresAiRepository(url!, "fictional-test-encryption-key");
   });
   afterAll(async () => {
     await Promise.all([
@@ -136,19 +136,14 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
 
   async function executionFixture() {
     const w = randomUUID(),
-      v = randomUUID(),
       t = randomUUID();
     await db.query(
-      "INSERT INTO workflows(id,name,status) VALUES($1,'fictional','draft')",
+      "INSERT INTO workflows(id,name,status,revision,definition) VALUES($1,'fictional','draft',1,'{}')",
       [w],
     );
     await db.query(
-      "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'draft','{}')",
-      [v, w],
-    );
-    await db.query(
-      "INSERT INTO bot_triggers(id,name,workflow_version_id,conditions) VALUES($1,'fictional',$2,'{}')",
-      [t, v],
+      "INSERT INTO bot_triggers(id,name,workflow_id,conditions) VALUES($1,'fictional',$2,'{}')",
+      [t, w],
     );
     return async (input: {
       source?: string | null;
@@ -159,13 +154,13 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     }) => {
       const id = randomUUID();
       await db.query(
-        `INSERT INTO workflow_executions(id,provider,external_event_id,source_message_id,trigger_id,workflow_version_id,correlation_id,status,history_boundary,target_chat_id,trigger_event)
-         VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$4,$1::uuid,$5,COALESCE($6::jsonb,'{"contract":"sent-time-v1"}'::jsonb),$7,$8::jsonb)`,
+        `INSERT INTO workflow_executions(id,provider,external_event_id,source_message_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,history_boundary,target_chat_id,trigger_event)
+         VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$4,1,'{}'::jsonb,$1::uuid,$5,COALESCE($6::jsonb,'{"contract":"sent-time-v1"}'::jsonb),$7,$8::jsonb)`,
         [
           id,
           input.source ?? null,
           t,
-          v,
+          w,
           input.status ?? "created",
           input.boundary === undefined ? null : JSON.stringify(input.boundary),
           input.targetChatId ?? null,

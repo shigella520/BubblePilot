@@ -75,6 +75,7 @@ import { registerScheduledTaskRoutes } from "../modules/scheduled-tasks/task-rou
 import type { TaskScheduler } from "../modules/scheduled-tasks/task-scheduler.js";
 import type { TaskService } from "../modules/scheduled-tasks/task-service.js";
 import { sha256 } from "../modules/shared/canonical-json.js";
+import { PeriodicRecoveryLoop } from "../modules/shared/outbound-reply-delivery.js";
 import { ApplicationError } from "../modules/shared/errors.js";
 import {
   createHttpRouteKit,
@@ -327,14 +328,20 @@ export function buildApplication(
     config.rateLimitWindowSeconds * 1_000,
   );
 
+  const deliveryRecovery =
+    options.memeDelivery || options.imageDelivery
+      ? new PeriodicRecoveryLoop(async () => {
+          await options.imageDelivery?.recover();
+          await options.memeDelivery?.recover();
+        })
+      : undefined;
   application.addHook("onReady", () => {
     inboundAutomation?.start();
     messageReconciler?.start();
     options.blueBubbles?.revisions?.start();
     options.memory?.start();
     options.memes?.start();
-    options.memeDelivery?.start();
-    options.imageDelivery?.start();
+    deliveryRecovery?.start();
     options.messageRetention?.start();
     options.imageSummary?.worker.start();
   });
@@ -788,6 +795,7 @@ export function buildApplication(
     await options.blueBubbles?.revisions?.stop();
     await options.memory?.stop();
     await options.imageSummary?.worker.stop();
+    await deliveryRecovery?.stop();
     await options.memeDelivery?.stop();
     await options.imageDelivery?.stop();
     await options.memes?.stop();

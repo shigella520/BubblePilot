@@ -123,37 +123,12 @@ export function pluginFailureDetails(value: unknown): {
     v.exitCode <= 255
   )
     details.exitCode = v.exitCode;
+  const safeFailureCode = /^[a-z][a-z0-9_]{1,47}$/u;
   if (
-    v.status === "command_failed" &&
-    typeof v.stdout === "string" &&
-    v.stdout.length <= 4096
+    typeof v.failureReason === "string" &&
+    safeFailureCode.test(v.failureReason)
   ) {
-    try {
-      const output = JSON.parse(v.stdout) as { status?: string; code?: string };
-      if (
-        output.status === "failed" &&
-        typeof output.code === "string" &&
-        [
-          "svg_path_denied",
-          "svg_namespace_required",
-          "svg_not_regular",
-          "svg_entities_unsupported",
-          "svg_element_unsupported",
-          "svg_attribute_unsupported",
-          "svg_external_resource_denied",
-          "svg_source_too_large",
-          "svg_dimensions_invalid",
-          "svg_dimensions_exceeded",
-          "svg_complexity_exceeded",
-          "svg_render_failed",
-          "png_too_large",
-          "png_dimensions_invalid",
-        ].includes(output.code ?? "")
-      )
-        details.failureReason = output.code;
-    } catch {
-      /* Arbitrary command output stays private. */
-    }
+    details.failureReason = v.failureReason;
   }
   return details;
 }

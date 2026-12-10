@@ -17,21 +17,16 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
   });
   async function fixture() {
     const workflow = randomUUID(),
-      version = randomUUID(),
       trigger = randomUUID(),
       chat = randomUUID(),
       event = randomUUID();
     await db.query(
-      `INSERT INTO workflows(id,name,status) VALUES($1,'Fictional role','draft')`,
+      `INSERT INTO workflows(id,name,status,revision,definition) VALUES($1,'Fictional role','draft',1,'{}')`,
       [workflow],
     );
     await db.query(
-      `INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'validated','{}')`,
-      [version, workflow],
-    );
-    await db.query(
-      `INSERT INTO bot_triggers(id,name,workflow_version_id,conditions) VALUES($1,'fictional',$2,'{}')`,
-      [trigger, version],
+      `INSERT INTO bot_triggers(id,name,workflow_id,conditions) VALUES($1,'fictional',$2,'{}')`,
+      [trigger, workflow],
     );
     await db.query(
       `INSERT INTO chats(id,provider,provider_chat_id,type,enabled,next_message_index) VALUES($1::uuid,'bluebubbles',$1::text,'group',TRUE,100)`,
@@ -45,8 +40,8 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     async function execution() {
       const id = randomUUID();
       await db.query(
-        `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$1,'created')`,
-        [id, trigger, version],
+        `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,1,'{}'::jsonb,$1,'created')`,
+        [id, trigger, workflow],
       );
       return id;
     }
@@ -78,7 +73,6 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     }
     return {
       workflow,
-      version,
       trigger,
       chat,
       execution,

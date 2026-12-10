@@ -30,10 +30,11 @@ import type {
 } from "../../modules/ingestion/reply-wakeup.js";
 
 interface StoredWorkflow extends WorkflowRecord {
-  versions: WorkflowVersionRecord[];
+  current: WorkflowVersionRecord;
 }
 
 interface StoredExecution extends WorkflowExecutionRecord {
+  definitionSnapshot: WorkflowDefinition;
   sourceProviderMessageId: string;
   sourceEnvelope: MessageEnvelope;
   nodes: NodeExecutionRecord[];
@@ -56,12 +57,12 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     const now = new Date().toISOString();
     const workflowId = randomUUID();
     const version: WorkflowVersionRecord = {
-      id: randomUUID(),
+      id: workflowId,
       workflowId,
       workflowName: name,
       version: 1,
       status: "validated",
-      definition,
+      definition: structuredClone(definition),
       createdAt: now,
       publishedAt: null,
     };
@@ -72,9 +73,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       publishedVersion: null,
       createdAt: now,
       updatedAt: now,
-      versions: [version],
+      current: version,
     });
-    return version;
+    return structuredClone(version);
   }
 
   async createWorkflowVersion(
@@ -86,25 +87,27 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     if (workflow === undefined || this.deletedWorkflowIds.has(workflowId)) {
       return null;
     }
+    const now = new Date().toISOString();
     if (name !== undefined) {
       workflow.name = name;
-      workflow.updatedAt = new Date().toISOString();
-      for (const existingVersion of workflow.versions) {
-        existingVersion.workflowName = name;
-      }
     }
-    const version: WorkflowVersionRecord = {
-      id: randomUUID(),
+    workflow.updatedAt = now;
+    if (workflow.status === "active") {
+      workflow.status = "draft";
+    }
+    workflow.publishedVersion = null;
+    const nextVersion = workflow.current.version + 1;
+    workflow.current = {
+      id: workflowId,
       workflowId,
       workflowName: workflow.name,
-      version: workflow.versions.length + 1,
+      version: nextVersion,
       status: "validated",
-      definition,
-      createdAt: new Date().toISOString(),
+      definition: structuredClone(definition),
+      createdAt: workflow.createdAt,
       publishedAt: null,
     };
-    workflow.versions.push(version);
-    return version;
+    return structuredClone(workflow.current);
   }
 
   async publishWorkflowVersion(
@@ -112,35 +115,40 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     versionNumber: number,
   ): Promise<WorkflowVersionRecord | null> {
     const workflow = this.workflows.get(workflowId);
-    if (this.deletedWorkflowIds.has(workflowId)) return null;
-    const version = workflow?.versions.find(
-      (candidate) => candidate.version === versionNumber,
-    );
     if (
       workflow === undefined ||
-      version === undefined ||
-      !["validated", "published"].includes(version.status)
+      this.deletedWorkflowIds.has(workflowId) ||
+      workflow.current.version !== versionNumber
     ) {
       return null;
     }
-    for (const candidate of workflow.versions) {
-      if (candidate.status === "published" && candidate.id !== version.id) {
-        candidate.status = "superseded";
-        for (const trigger of this.triggers.values()) {
-          if (trigger.workflowVersionId === candidate.id) {
-            trigger.workflowVersionId = version.id;
-            trigger.workflowVersion = version.version;
-            trigger.updatedAt = new Date().toISOString();
-          }
+    const now = new Date().toISOString();
+    workflow.current.status = "published";
+    workflow.current.publishedAt ??= now;
+    workflow.status = "active";
+    workflow.publishedVersion = workflow.current.version;
+    workflow.updatedAt = now;
+    const triggerNode = workflow.current.definition.nodes.find(
+      (node) => node.type === "message-trigger",
+    );
+    for (const trigger of this.triggers.values()) {
+      if (
+        trigger.workflowId === workflowId &&
+        !this.deletedTriggerIds.has(trigger.id)
+      ) {
+        trigger.workflowVersionId = workflowId;
+        trigger.workflowVersion = workflow.current.version;
+        if (triggerNode?.type === "message-trigger") {
+          trigger.messageEnabled = triggerNode.config.enabled;
+          trigger.idleEnabled = Boolean(triggerNode.config.idle?.enabled);
+          trigger.scheduledEnabled = Boolean(
+            triggerNode.config.scheduled?.enabled,
+          );
         }
+        trigger.updatedAt = now;
       }
     }
-    version.status = "published";
-    version.publishedAt ??= new Date().toISOString();
-    workflow.status = "active";
-    workflow.publishedVersion = version.version;
-    workflow.updatedAt = new Date().toISOString();
-    return version;
+    return structuredClone(workflow.current);
   }
 
   setWorkflowEnabled(
@@ -149,12 +157,19 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
   ): Promise<WorkflowRecord | null> {
     const workflow = this.workflows.get(workflowId);
     if (this.deletedWorkflowIds.has(workflowId)) return Promise.resolve(null);
-    if (workflow === undefined || workflow.publishedVersion === null) {
+    if (workflow === undefined || workflow.current.publishedAt === null) {
       return Promise.resolve(null);
     }
     workflow.status = enabled ? "active" : "inactive";
     workflow.updatedAt = new Date().toISOString();
-    return Promise.resolve(structuredClone(workflow));
+    return Promise.resolve({
+      id: workflow.id,
+      name: workflow.name,
+      status: workflow.status,
+      publishedVersion: workflow.current.version,
+      createdAt: workflow.createdAt,
+      updatedAt: workflow.updatedAt,
+    });
   }
 
   async deleteWorkflow(
@@ -163,13 +178,15 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     const workflow = this.workflows.get(workflowId);
     if (workflow === undefined || this.deletedWorkflowIds.has(workflowId))
       return "not-found";
-    const versionIds = new Set(workflow.versions.map((version) => version.id));
     this.deletedWorkflowIds.add(workflowId);
     workflow.status = "inactive";
     workflow.publishedVersion = null;
+    workflow.current.publishedAt = null;
     for (const trigger of this.triggers.values()) {
-      if (versionIds.has(trigger.workflowVersionId))
+      if (trigger.workflowId === workflowId) {
+        trigger.enabled = false;
         this.deletedTriggerIds.add(trigger.id);
+      }
     }
     return "deleted";
   }
@@ -178,25 +195,25 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     workflowId: string,
     versionNumber: number,
   ): Promise<WorkflowVersionRecord | null> {
-    const version = this.workflows
-      .get(workflowId)
-      ?.versions.find((candidate) => candidate.version === versionNumber);
-    if (this.deletedWorkflowIds.has(workflowId)) return Promise.resolve(null);
-    return Promise.resolve(
-      version === undefined ? null : structuredClone(version),
-    );
+    const workflow = this.workflows.get(workflowId);
+    if (
+      workflow === undefined ||
+      this.deletedWorkflowIds.has(workflowId) ||
+      workflow.current.version !== versionNumber
+    ) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(structuredClone(workflow.current));
   }
 
   listWorkflowVersions(
     workflowId: string,
   ): Promise<readonly WorkflowVersionRecord[]> {
-    if (this.deletedWorkflowIds.has(workflowId)) return Promise.resolve([]);
-    const versions = this.workflows.get(workflowId)?.versions ?? [];
-    return Promise.resolve(
-      structuredClone(
-        [...versions].sort((left, right) => right.version - left.version),
-      ),
-    );
+    const workflow = this.workflows.get(workflowId);
+    if (workflow === undefined || this.deletedWorkflowIds.has(workflowId)) {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve([structuredClone(workflow.current)]);
   }
 
   listWorkflows(): Promise<readonly WorkflowRecord[]> {
@@ -221,14 +238,18 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     conditions: TriggerConditions;
     includeFromMe: boolean;
     enabled: boolean;
+    messageEnabled?: boolean;
+    idleEnabled?: boolean;
+    scheduledEnabled?: boolean;
   }): Promise<TriggerRecord | null> {
     const workflow = this.workflows.get(input.workflowId);
-    const version = workflow?.versions.find(
-      (candidate) =>
-        candidate.version === input.workflowVersion &&
-        candidate.status === "published",
-    );
-    if (workflow?.status !== "active" || version === undefined) {
+    if (
+      workflow === undefined ||
+      this.deletedWorkflowIds.has(input.workflowId) ||
+      workflow.status !== "active" ||
+      workflow.current.publishedAt === null ||
+      workflow.current.version !== input.workflowVersion
+    ) {
       return null;
     }
     const now = new Date().toISOString();
@@ -236,11 +257,14 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       id: randomUUID(),
       name: input.name,
       workflowId: input.workflowId,
-      workflowVersionId: version.id,
-      workflowVersion: version.version,
+      workflowVersionId: input.workflowId,
+      workflowVersion: workflow.current.version,
       conditions: input.conditions,
       includeFromMe: input.includeFromMe,
       enabled: input.enabled,
+      messageEnabled: input.messageEnabled ?? true,
+      idleEnabled: input.idleEnabled ?? false,
+      scheduledEnabled: input.scheduledEnabled ?? false,
       createdAt: now,
       updatedAt: now,
     };
@@ -257,12 +281,12 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       return null;
     }
     const workflow = this.workflows.get(trigger.workflowId);
-    const version = workflow?.versions.find(
-      (candidate) => candidate.id === trigger.workflowVersionId,
-    );
     if (
       enabled &&
-      (workflow?.status !== "active" || version?.status !== "published")
+      (workflow === undefined ||
+        this.deletedWorkflowIds.has(trigger.workflowId) ||
+        workflow.status !== "active" ||
+        workflow.current.publishedAt === null)
     ) {
       return null;
     }
@@ -277,6 +301,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       name: string;
       conditions: TriggerConditions;
       includeFromMe: boolean;
+      messageEnabled?: boolean;
+      idleEnabled?: boolean;
+      scheduledEnabled?: boolean;
     },
   ): Promise<TriggerRecord | null> {
     const trigger = this.triggers.get(triggerId);
@@ -285,6 +312,12 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     trigger.name = input.name;
     trigger.conditions = input.conditions;
     trigger.includeFromMe = input.includeFromMe;
+    if (input.messageEnabled !== undefined)
+      trigger.messageEnabled = input.messageEnabled;
+    if (input.idleEnabled !== undefined)
+      trigger.idleEnabled = input.idleEnabled;
+    if (input.scheduledEnabled !== undefined)
+      trigger.scheduledEnabled = input.scheduledEnabled;
     trigger.updatedAt = new Date().toISOString();
     return trigger;
   }
@@ -316,17 +349,18 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     for (const trigger of this.triggers.values()) {
       if (this.deletedTriggerIds.has(trigger.id)) continue;
       const workflow = this.workflows.get(trigger.workflowId);
-      const version = workflow?.versions.find(
-        (candidate) => candidate.id === trigger.workflowVersionId,
-      );
       if (
         trigger.enabled &&
-        workflow?.status === "active" &&
-        version?.status === "published"
+        workflow !== undefined &&
+        !this.deletedWorkflowIds.has(workflow.id) &&
+        workflow.status === "active" &&
+        workflow.current.publishedAt !== null
       ) {
         bindings.push({
           ...structuredClone(trigger),
-          definition: version.definition,
+          workflowVersionId: workflow.id,
+          workflowVersion: workflow.current.version,
+          definition: structuredClone(workflow.current.definition),
         });
       }
     }
@@ -372,7 +406,7 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       return {
         decision: snapshot.decision,
         triggerId: snapshot.triggerId ?? null,
-        workflowVersionId: snapshot.workflowVersionId ?? null,
+        workflowRevision: snapshot.workflowRevision ?? null,
       };
     Object.assign(snapshot, choice);
     return choice;
@@ -389,7 +423,8 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
         execution.provider === input.envelope.provider &&
         execution.externalEventId === input.envelope.eventId &&
         execution.triggerId === input.trigger.id &&
-        execution.workflowVersionId === input.trigger.workflowVersionId,
+        execution.workflowId === input.trigger.workflowId &&
+        execution.workflowVersion === input.trigger.workflowVersion,
     );
     if (existing !== undefined) {
       return { execution: this.executionRecord(existing), created: false };
@@ -406,8 +441,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       workflowId: input.trigger.workflowId,
       workflowName:
         this.workflows.get(input.trigger.workflowId)?.name ?? "unknown",
-      workflowVersionId: input.trigger.workflowVersionId,
+      workflowVersionId: input.trigger.workflowId,
       workflowVersion: input.trigger.workflowVersion,
+      definitionSnapshot: structuredClone(input.trigger.definition),
       retryOfExecutionId: null,
       recoveryAttempt: 0,
       correlationId: input.envelope.correlationId,
@@ -492,14 +528,7 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     }
     const trigger = this.triggers.get(source.triggerId);
     const workflow = this.workflows.get(source.workflowId);
-    const version = workflow?.versions.find(
-      (candidate) => candidate.id === source.workflowVersionId,
-    );
-    if (
-      trigger === undefined ||
-      workflow === undefined ||
-      version === undefined
-    ) {
+    if (trigger === undefined || workflow === undefined) {
       return Promise.resolve({
         status: "conflict",
         reason: "source-message-unavailable",
@@ -526,8 +555,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       triggerName: source.triggerName,
       workflowId: source.workflowId,
       workflowName: source.workflowName,
-      workflowVersionId: source.workflowVersionId,
+      workflowVersionId: source.workflowId,
       workflowVersion: source.workflowVersion,
+      definitionSnapshot: structuredClone(source.definitionSnapshot),
       retryOfExecutionId: source.id,
       recoveryAttempt: source.recoveryAttempt + 1,
       correlationId,
@@ -561,7 +591,9 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       execution: this.executionRecord(recovery),
       trigger: {
         ...structuredClone(trigger),
-        definition: structuredClone(version.definition),
+        workflowVersionId: source.workflowId,
+        workflowVersion: source.workflowVersion,
+        definition: structuredClone(source.definitionSnapshot),
       },
       envelope: structuredClone(recovery.sourceEnvelope),
     });

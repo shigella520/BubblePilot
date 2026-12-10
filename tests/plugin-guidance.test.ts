@@ -41,7 +41,7 @@ describe("plugin failure classification", () => {
         pluginFailureDetails({
           status: "command_failed",
           exitCode: 1,
-          stdout: JSON.stringify({ status: "failed", code }),
+          failureReason: code,
         }),
       ).toMatchObject({ failureReason: code });
   });
@@ -50,8 +50,9 @@ describe("plugin failure classification", () => {
       status: "command_failed",
       exitCode: 1,
       sessionUsable: true,
+      failureReason: "svg_path_denied",
       stdout:
-        '{"status":"failed","code":"svg_path_denied","private":"fictional secret"}',
+        '{"status":"failed","code":"private","private":"fictional secret"}',
       stderr: "private error",
     };
     expect(pluginResultErrorCode(result)).toBe("PLUGIN_COMMAND_FAILED");
@@ -62,7 +63,8 @@ describe("plugin failure classification", () => {
     });
     expect(
       pluginFailureDetails({
-        ...result,
+        status: "command_failed",
+        exitCode: 1,
         stdout: '{"status":"failed","code":"private"}',
       }),
     ).not.toHaveProperty("failureReason");

@@ -21,7 +21,10 @@ describe.runIf(testDatabaseUrl !== undefined)(
     beforeAll(() => {
       repository = new PostgresImageSummaryRepository(testDatabaseUrl ?? "");
       archive = new PostgresArchiveRepository(testDatabaseUrl ?? "");
-      ai = new PostgresAiRepository(testDatabaseUrl ?? "");
+      ai = new PostgresAiRepository(
+        testDatabaseUrl ?? "",
+        "fictional-test-encryption-key",
+      );
     });
 
     afterAll(async () => {

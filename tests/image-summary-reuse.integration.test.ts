@@ -202,7 +202,10 @@ describe.runIf(!!url)(
       }
       repository = new PostgresImageSummaryRepository(isolatedUrl);
       archive = new PostgresArchiveRepository(isolatedUrl);
-      ai = new PostgresAiRepository(isolatedUrl);
+      ai = new PostgresAiRepository(
+        isolatedUrl,
+        "fictional-test-encryption-key",
+      );
       legacy = await fixture();
       await db.query<Record<string, unknown>>(
         "UPDATE message_image_summaries SET status='succeeded',summary='虚构旧摘要',image_content_hash=$1,generated_at=now()",

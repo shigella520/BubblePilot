@@ -37,7 +37,7 @@ it("requires bearer auth, rejects browser origins and unknown routes", async () 
   ).toBe(403);
   expect(
     (
-      await fetch(new URL("/mcp/file-exports/tickets", h.url), {
+      await fetch(new URL("/mcp/unknown-route", h.url), {
         method: "POST",
         headers: {
           authorization: "Bearer fictional-image-gen-token-0123456789",
@@ -51,19 +51,24 @@ it("declares generator capabilities anchored to generate_image", async () => {
   h = await harness();
   const { client } = await h.connect();
   expect(client.getServerCapabilities()?.experimental).toEqual({
-    "io.bubblepilot/image-export": {
+    "io.bubblepilot/file-export": {
       version: 1,
-      fileBytes: 8388608,
+      kind: "generator",
       anchorTool: "generate_image",
       workspacePrefix: "/workspace/image-gen/",
+      requiredTools: ["generate_image"],
+      fileBytes: 8388608,
+      fileTypes: ["png"],
     },
     "io.bubblepilot/attachments": {
       version: 1,
+      kind: "generator",
+      anchorTool: "generate_image",
+      workspacePrefix: "/workspace/image-gen/",
+      requiredTools: ["generate_image"],
       fileBytes: 20971520,
       files: 5,
       totalBytes: 52428800,
-      anchorTool: "generate_image",
-      workspacePrefix: "/workspace/image-gen/",
       mimeTypes: ["image/png", "image/jpeg", "image/webp"],
     },
   });
@@ -129,7 +134,7 @@ it("generates, previews and exports a PNG through a single-use session-bound tic
     sha256(exported.data!),
   );
   // Replaying the same token is denied.
-  const replay = await h.post("/mcp/image-exports", sessionA, {
+  const replay = await h.post("/mcp/file-exports", sessionA, {
     headers: { "x-bp-transfer-token": exported.token! },
   });
   expect(replay.status).toBe(403);
@@ -163,13 +168,13 @@ it("rejects traversal, expired and excess export tickets", async () => {
   const tickets = [];
   for (let i = 0; i < 4; i++)
     tickets.push(
-      await h.post("/mcp/image-exports/tickets", session, {
+      await h.post("/mcp/file-exports/tickets", session, {
         body: JSON.stringify({ path: `/workspace/image-gen/out/${i}.png` }),
         headers: { "content-type": "application/json" },
       }),
     );
   expect(tickets.every((t) => t.ok)).toBe(true);
-  const fifth = await h.post("/mcp/image-exports/tickets", session, {
+  const fifth = await h.post("/mcp/file-exports/tickets", session, {
     body: JSON.stringify({ path: "/workspace/image-gen/out/x.png" }),
     headers: { "content-type": "application/json" },
   });
@@ -177,7 +182,7 @@ it("rejects traversal, expired and excess export tickets", async () => {
   const { token: stale } = (await tickets[0]!.json()) as { token: string };
   const now = Date.now();
   vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
-  const expired = await h.post("/mcp/image-exports", session, {
+  const expired = await h.post("/mcp/file-exports", session, {
     headers: { "x-bp-transfer-token": stale },
   });
   expect(expired.status).toBe(403);

@@ -1,6 +1,9 @@
 import type { Pool, QueryResultRow } from "pg";
 
-import { createPostgresPool } from "./postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "./postgres-pool.js";
 
 export type SettingsSaveResult<TRecord> =
   { status: "ok"; value: TRecord } | { status: "conflict" };
@@ -23,7 +26,6 @@ export interface PostgresSingletonSettingsSpec<
   readonly table: string;
   readonly columns: readonly string[];
   readonly poolMax?: number;
-  readonly requiredMigration?: string;
   readonly insertValueExpr?: (column: string, placeholder: string) => string;
   readonly updateValueExpr?: (column: string, placeholder: string) => string;
   toValues(input: TUpdate): readonly unknown[];
@@ -42,7 +44,6 @@ export class PostgresSingletonSettingsRepository<
   private readonly selectSql: string;
   private readonly insertSql: string;
   private readonly updateSql: string;
-  private readonly readySql: string;
 
   constructor(
     databaseUrl: string,
@@ -83,9 +84,6 @@ export class PostgresSingletonSettingsRepository<
     this.selectSql = `SELECT ${returning} FROM ${spec.table} WHERE id = 1`;
     this.insertSql = `INSERT INTO ${spec.table} (${insertCols}) VALUES (${insertPlaceholders}) ON CONFLICT (id) DO NOTHING RETURNING ${returning}`;
     this.updateSql = `UPDATE ${spec.table} SET ${updateAssignments} WHERE id = 1 AND version = ${versionPlaceholder} RETURNING ${returning}`;
-    this.readySql = spec.requiredMigration
-      ? `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = $1) AS present`
-      : `SELECT 1 FROM ${spec.table} LIMIT 1`;
   }
 
   async find(): Promise<TRecord | null> {
@@ -110,19 +108,7 @@ export class PostgresSingletonSettingsRepository<
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      if (this.spec.requiredMigration) {
-        const result = await this.pool.query<{ present: boolean }>(
-          this.readySql,
-          [this.spec.requiredMigration],
-        );
-        return result.rows[0]?.present === true;
-      }
-      await this.pool.query(this.readySql);
-      return true;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

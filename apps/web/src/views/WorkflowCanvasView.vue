@@ -224,11 +224,17 @@ async function saveVersion(
     definition.value = version.definition ?? nextDefinition;
     workflowName.value = name;
     if (workflowStatus.value === "active") {
-      await apiRequest(
-        `/api/v1/workflows/${workflowId.value}/versions/${version.version}/publish`,
-        { method: "POST" },
-      );
-      publishedVersion.value = version.version;
+      try {
+        await apiRequest(
+          `/api/v1/workflows/${workflowId.value}/versions/${version.version}/publish`,
+          { method: "POST" },
+        );
+        publishedVersion.value = version.version;
+      } catch (publishError) {
+        workflowStatus.value = "draft";
+        publishedVersion.value = null;
+        throw publishError;
+      }
     }
     saveState.value = "saved";
     message.value =

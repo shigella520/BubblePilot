@@ -46,7 +46,6 @@ const domains = {
   memoryGeneration: {
     active: { label: "当前", tone: "success" },
     retired: { label: "已停用", tone: "neutral" },
-    building: { label: "旧版构建中", tone: "info" },
     purged: { label: "已清理", tone: "neutral" },
   },
   dataExport: {

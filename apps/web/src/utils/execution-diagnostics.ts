@@ -329,7 +329,6 @@ const cacheDivergenceReasonLabels: Readonly<Record<string, string>> = {
   "append-only-growth": "历史仅追加",
   "request-configuration-changed": "请求配置变化",
   "cache-key-changed": "缓存键变化",
-  "summary-changed": "历史摘要变化",
   "system-prompt-changed": "系统提示词变化",
   "history-window-shifted": "历史窗口移位",
   "history-message-changed": "历史消息内容变化",

@@ -181,7 +181,7 @@ class LoadContextNodeHandler extends BaseNodeHandler {
             beforeProviderMessageId:
               context.envelope.message?.providerMessageId ?? "",
             ...(context.envelope.message === null
-              ? { idleExecutionId: context.executionId }
+              ? { backgroundExecutionId: context.executionId }
               : {}),
             settings,
             settingsVersion: settings.version,

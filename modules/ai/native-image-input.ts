@@ -7,10 +7,11 @@ import type { WorkflowEvent } from "../workflow/index.js";
 import type { ImageInputDiagnostic } from "./ai-types.js";
 import { randomUUID } from "node:crypto";
 import { ChatImageSession } from "./chat-image-session.js";
-import type { ChatImageSourceRepository } from "./chat-image-source.js";
+import type { ChatAttachmentSourceRepository } from "./chat-image-source.js";
 import { sha256 } from "../shared/canonical-json.js";
 import type { ContextMessage } from "../archive/index.js";
 import type { BlueBubblesSettingsService } from "../integrations/index.js";
+import type { TrustedHostsProvider } from "../shared/network-settings.js";
 import {
   fetchPublicResource,
   OpenGraphFetchError,
@@ -180,7 +181,9 @@ export class NativeImageInputService {
     private readonly blueBubbles: BlueBubblesSettingsService,
     private readonly repository?: Pick<AiRepository, "recordImageInput">,
     private readonly fetchImplementation: typeof fetch = fetch,
-    readonly sources?: ChatImageSourceRepository,
+    readonly sources?: ChatAttachmentSourceRepository,
+    private readonly trustedHosts: TrustedHostsProvider = () =>
+      Promise.resolve([]),
   ) {}
 
   async loadForSummary(
@@ -243,7 +246,7 @@ export class NativeImageInputService {
           settings.fetchTimeoutMs,
           settings.maxImageBytes,
           "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.8",
-          { trustedProxyHosts: settings.trustedLinkPreviewHosts },
+          { trustedProxyHosts: await this.trustedHosts() },
         );
         body = resource.body;
       }
@@ -428,7 +431,7 @@ export class NativeImageInputService {
               triggerMessageId:
                 input.envelope.message?.providerMessageId ?? null,
               ...(input.envelope.message === null
-                ? { idleExecutionId: input.executionId }
+                ? { backgroundExecutionId: input.executionId }
                 : {}),
             },
             candidate.providerMessageId,
@@ -475,7 +478,7 @@ export class NativeImageInputService {
             settings.fetchTimeoutMs,
             settings.maxImageBytes,
             "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.8",
-            { trustedProxyHosts: settings.trustedLinkPreviewHosts },
+            { trustedProxyHosts: await this.trustedHosts() },
           );
           body = resource.body;
         }
@@ -499,7 +502,7 @@ export class NativeImageInputService {
               triggerMessageId:
                 input.envelope.message?.providerMessageId ?? null,
               ...(input.envelope.message === null
-                ? { idleExecutionId: input.executionId }
+                ? { backgroundExecutionId: input.executionId }
                 : {}),
             };
             const source = await this.sources.resolve(

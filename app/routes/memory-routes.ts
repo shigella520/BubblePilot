@@ -26,7 +26,7 @@ const memoryJobCreateBodySchema = z
   .refine((v) => !v.from || !v.to || Date.parse(v.from) <= Date.parse(v.to));
 const memoryJobParamsSchema = z.object({ jobId: z.string().uuid() });
 const memoryJobActionBodySchema = z.object({
-  action: z.enum(["pause", "resume", "cancel", "activate"]),
+  action: z.enum(["pause", "resume", "cancel"]),
   expectedVersion: z.number().int().min(1),
 });
 const memorySourceParamsSchema = z.object({

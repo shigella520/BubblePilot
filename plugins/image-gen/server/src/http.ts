@@ -14,31 +14,36 @@ import { AttachmentTransfers, ImageExports } from "./transfers.js";
 import {
   attachmentProtocol,
   declaredMimeTypes,
-  imageExportProtocol,
+  fileExportProtocol,
   workspacePrefix,
   Workspace,
   type WorkspaceLimits,
 } from "./workspace.js";
 
-export const serverVersion = "0.1.0";
+export const serverVersion = "0.2.0";
 export const anchorTool = "generate_image";
 
 /** Capabilities BP reads to treat this plugin as an image generator target. */
 export function capabilities() {
   return {
-    [imageExportProtocol]: {
+    [fileExportProtocol]: {
       version: 1,
-      fileBytes: exportLimits.bytes,
+      kind: "generator",
       anchorTool,
       workspacePrefix,
+      requiredTools: [anchorTool],
+      fileBytes: exportLimits.bytes,
+      fileTypes: ["png"],
     },
     [attachmentProtocol]: {
       version: 1,
+      kind: "generator",
+      anchorTool,
+      workspacePrefix,
+      requiredTools: [anchorTool],
       fileBytes: 20 * 1024 * 1024,
       files: 5,
       totalBytes: 50 * 1024 * 1024,
-      anchorTool,
-      workspacePrefix,
       mimeTypes: declaredMimeTypes,
     },
   };
@@ -79,11 +84,11 @@ export function createMcpHttp(
         "/mcp/attachments",
         "/mcp/attachments/tickets",
       ].includes(req.url ?? "");
-      const imageRoute = [
-        "/mcp/image-exports",
-        "/mcp/image-exports/tickets",
+      const fileRoute = [
+        "/mcp/file-exports",
+        "/mcp/file-exports/tickets",
       ].includes(req.url ?? "");
-      if (req.url !== "/mcp" && !attachmentRoute && !imageRoute) {
+      if (req.url !== "/mcp" && !attachmentRoute && !fileRoute) {
         res.writeHead(404).end();
         return;
       }
@@ -109,12 +114,12 @@ export function createMcpHttp(
         res.writeHead(404).end();
         return;
       }
-      if (attachmentRoute || imageRoute) {
+      if (attachmentRoute || fileRoute) {
         if (!pair) {
           res.writeHead(403).end();
           return;
         }
-        await (imageRoute ? pair.images : pair.attachments).handle(req, res);
+        await (fileRoute ? pair.images : pair.attachments).handle(req, res);
         return;
       }
       const parsed = req.method === "POST" ? await body(req) : undefined;

@@ -79,11 +79,11 @@ export function registerBotIdentityRoutes(ctx: AppRouteContext): void {
     access: "sensitive",
     audit: { action: "bot-identity.rebuild", targetType: "chat" },
     schema: { params: botIdentityChatParamsSchema },
-    handler: async (request) => ({
-      data: await identity.rebuild(
-        request.params.chatId,
-        botIdentityRebuildBodySchema.parse(request.body ?? {}).target,
-      ),
-    }),
+    handler: async (request) => {
+      botIdentityRebuildBodySchema.parse(request.body ?? {});
+      return {
+        data: await identity.rebuild(request.params.chatId),
+      };
+    },
   });
 }

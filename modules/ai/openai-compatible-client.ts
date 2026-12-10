@@ -283,8 +283,6 @@ function divergenceReason(
 ): AiRequestTrace["divergenceReason"] {
   const region = current?.region ?? previous?.region;
   switch (region) {
-    case "summary":
-      return "summary-changed";
     case "system":
       return "system-prompt-changed";
     case "history":

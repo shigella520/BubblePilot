@@ -20,7 +20,10 @@ import {
   createKysely,
   type Database,
 } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 
 import type {
   ArchiveRepository,
@@ -540,7 +543,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
         ),
         sql<
           { id: string; workflowName: string; status: string }[] | null
-        >`(SELECT jsonb_agg(jsonb_build_object('id', we.id, 'workflowName', w.name, 'status', we.status) ORDER BY we.created_at DESC, we.id DESC) FROM workflow_executions we INNER JOIN workflow_versions wv ON wv.id = we.workflow_version_id INNER JOIN workflows w ON w.id = wv.workflow_id WHERE we.provider = inbound_events.provider AND we.external_event_id = inbound_events.external_event_id)`.as(
+        >`(SELECT jsonb_agg(jsonb_build_object('id', we.id, 'workflowName', w.name, 'status', we.status) ORDER BY we.created_at DESC, we.id DESC) FROM workflow_executions we INNER JOIN workflows w ON w.id = we.workflow_id WHERE we.provider = inbound_events.provider AND we.external_event_id = inbound_events.external_event_id)`.as(
           "executions",
         ),
       ])
@@ -1114,16 +1117,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      const row = await this.db
-        .selectFrom("schema_migrations")
-        .select("name")
-        .where("name", "=", "0023_message_link_previews.sql")
-        .executeTakeFirst();
-      return row !== undefined;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

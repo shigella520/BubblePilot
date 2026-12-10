@@ -114,7 +114,6 @@ describe("Bot identity administrator API", () => {
       ).toBe(200);
       expect(rebuild).toHaveBeenCalledExactlyOnceWith(
         "22222222-2222-4222-8222-222222222222",
-        "memory",
       );
       const grant = [...authRepository.grants.values()][0];
       if (!grant) throw new Error("Sensitive grant fixture missing");
@@ -272,7 +271,6 @@ describe("Bot identity administrator API", () => {
       ).toBe(200);
       expect(rebuild).toHaveBeenLastCalledWith(
         "22222222-2222-4222-8222-222222222222",
-        "memory",
       );
       expect(
         (await app.inject({ method: "POST", url: rebuildUrl, headers }))
@@ -280,7 +278,6 @@ describe("Bot identity administrator API", () => {
       ).toBe(200);
       expect(rebuild).toHaveBeenLastCalledWith(
         "22222222-2222-4222-8222-222222222222",
-        "memory",
       );
       expect(authRepository.auditEvents).toContainEqual(
         expect.objectContaining({

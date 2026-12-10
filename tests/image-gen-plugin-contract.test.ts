@@ -87,19 +87,23 @@ describe("image-gen adapter contract with BubblePilot's client", () => {
     cleanup.push(() => client.close());
     await client.connect(f.connection);
     expect(client.attachmentVersion()).toBe(1);
-    expect(client.imageExportVersion()).toBe(1);
-    expect(client.fileExportVersion()).toBeNull();
+    expect(client.imageExportVersion()).toBeNull();
+    expect(client.fileExportVersion()).toBe(1);
     const tools = await client.discover("image");
     const anchor = tools.find((t) => t.definition.name === "generate_image")!;
     expect(anchor).toMatchObject({
-      imageExportVersion: 1,
+      fileExportVersion: 1,
+      transportKind: "generator",
+      exportFileTypes: ["png"],
       attachmentTransferVersion: 1,
       transportWorkspacePrefix: "/workspace/image-gen/",
       attachmentMimeTypes: ["image/png", "image/jpeg", "image/webp"],
     });
     for (const other of tools.filter((t) => t !== anchor))
       expect(
-        other.imageExportVersion ?? other.attachmentTransferVersion,
+        other.fileExportVersion ??
+          other.imageExportVersion ??
+          other.attachmentTransferVersion,
       ).toBeUndefined();
 
     const plugin: InstalledPlugin = {

@@ -169,6 +169,7 @@ async function attachmentFixture(withSandbox: boolean) {
         workspacePrefix: "/workspace/image-gen/",
       },
     }),
+    addGuard: vi.fn(),
   } as unknown as PluginSession;
   const input: AttachmentRunInput = {
     ...(withSandbox
@@ -193,6 +194,7 @@ async function attachmentFixture(withSandbox: boolean) {
     input,
     plugins,
     {
+      authorized: () => Promise.resolve(true),
       resolve: (_scope, _message, index) =>
         Promise.resolve({
           messageId: "archive-message",

@@ -1,13 +1,20 @@
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
-import type { ReplyPreview, RevisionState } from "../archive/index.js";
+import {
+  chatDisplayNameSql,
+  type ReplyPreview,
+  type RevisionState,
+} from "../archive/index.js";
 import {
   beforeKeysetCursor,
   createKysely,
   type Database,
 } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 
 import type { DataExportRepository } from "./export-repository.js";
 import type {
@@ -283,12 +290,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      await sql`SELECT 1`.execute(this.db);
-      return true;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {
@@ -381,7 +383,9 @@ export class PostgresDataExportRepository implements DataExportRepository {
               "m.provider_message_id",
               "m.chat_id",
               "c.provider_chat_id",
-              "c.display_name as chat_display_name",
+              sql<string | null>`${sql.raw(chatDisplayNameSql("c"))}`.as(
+                "chat_display_name",
+              ),
               "m.sender_id",
               "m.sent_at",
               "m.body",
@@ -441,12 +445,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
             .innerJoin("messages as m", "m.id", "e.source_message_id")
             .innerJoin("chats as c", "c.id", "m.chat_id")
             .innerJoin("bot_triggers as t", "t.id", "e.trigger_id")
-            .innerJoin(
-              "workflow_versions as v",
-              "v.id",
-              "e.workflow_version_id",
-            )
-            .innerJoin("workflows as w", "w.id", "v.workflow_id")
+            .innerJoin("workflows as w", "w.id", "e.workflow_id")
             .select([
               "e.id",
               "e.source_message_id",
@@ -454,7 +453,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
               "t.name as trigger_name",
               "w.id as workflow_id",
               "w.name as workflow_name",
-              "v.version as workflow_version",
+              "e.workflow_revision as workflow_version",
               "e.correlation_id",
               "e.status",
               "e.current_node_id",

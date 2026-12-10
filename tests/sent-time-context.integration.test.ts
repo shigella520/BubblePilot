@@ -6,7 +6,7 @@ import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { PostgresArchiveRepository } from "../modules/archive/postgres-archive-repository.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
 import { ConversationContextService } from "../modules/workflow/conversation-context-service.js";
-import { ChatImageSourceRepository } from "../modules/ai/chat-image-source.js";
+import { ChatAttachmentSourceRepository } from "../modules/ai/chat-image-source.js";
 import { MemoryRepository } from "../modules/memory/memory-repository.js";
 import { defaultMemoryConfig } from "../modules/memory/memory-types.js";
 import {
@@ -116,24 +116,19 @@ describe.runIf(!!url)(
         })
       ).contextSnapshot;
       const w = randomUUID(),
-        v = randomUUID(),
         t = randomUUID(),
         execution = randomUUID();
       await db.query(
-        "INSERT INTO workflows(id,name,status) VALUES($1,'fictional','draft')",
+        "INSERT INTO workflows(id,name,status,revision,definition) VALUES($1,'fictional','draft',1,'{}')",
         [w],
       );
       await db.query(
-        "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'draft','{}')",
-        [v, w],
+        "INSERT INTO bot_triggers(id,name,workflow_id,conditions) VALUES($1,'fictional',$2,'{}')",
+        [t, w],
       );
       await db.query(
-        "INSERT INTO bot_triggers(id,name,workflow_version_id,conditions) VALUES($1,'fictional',$2,'{}')",
-        [t, v],
-      );
-      await db.query(
-        "INSERT INTO workflow_executions(id,provider,external_event_id,source_message_id,trigger_id,workflow_version_id,correlation_id,status) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$4,$1::uuid,'created')",
-        [execution, trigger.id, t, v],
+        "INSERT INTO workflow_executions(id,provider,external_event_id,source_message_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$4,1,'{}'::jsonb,$1::uuid,'created')",
+        [execution, trigger.id, t, w],
       );
       await memory.authorize(snapshot.chatId, true, 0);
       const scope = {
@@ -263,7 +258,7 @@ describe.runIf(!!url)(
         image.guid,
       ]);
       expect(loaded.contextSnapshot.contract).toBe("raw-context-v2");
-      const sources = new ChatImageSourceRepository(db);
+      const sources = new ChatAttachmentSourceRepository(db);
       expect(
         await sources.resolve(f.scope, image.guid, 0, false),
       ).not.toBeNull();
@@ -371,7 +366,7 @@ describe.runIf(!!url)(
         [f.earlier.guid],
       );
       expect(
-        await new ChatImageSourceRepository(db).authorized(
+        await new ChatAttachmentSourceRepository(db).authorized(
           f.scope,
           image.guid,
           false,

@@ -37,7 +37,6 @@ export class PostgresWebSearchSettingsRepository
           "max_results",
           "failure_policy",
         ],
-        requiredMigration: "0021_ai_web_search_settings.sql",
         toValues: (input) => [
           input.maxAttempts,
           input.attemptTimeoutMs,

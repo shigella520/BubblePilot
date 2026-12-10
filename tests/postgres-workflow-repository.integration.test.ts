@@ -90,7 +90,6 @@ describe.runIf(testDatabaseUrl !== undefined)(
       const db = new Client({ connectionString: connection });
       await db.connect();
       const workflow = randomUUID(),
-        version = randomUUID(),
         trigger = randomUUID(),
         provider = randomUUID(),
         route = randomUUID();
@@ -98,16 +97,12 @@ describe.runIf(testDatabaseUrl !== undefined)(
         empty = randomUUID();
       try {
         await db.query(
-          "INSERT INTO workflows(id,name,status) VALUES($1,$2,'active')",
+          "INSERT INTO workflows(id,name,status,revision,definition,published_at) VALUES($1,$2,'active',1,'{\"nodes\":[]}'::jsonb,NOW())",
           [workflow, `Fictional timing ${workflow}`],
         );
         await db.query(
-          "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'published','{\"nodes\":[]}'::jsonb)",
-          [version, workflow],
-        );
-        await db.query(
-          "INSERT INTO bot_triggers(id,name,workflow_version_id,conditions,include_from_me,enabled) VALUES($1,'Fictional timing',$2,'{}',false,true)",
-          [trigger, version],
+          "INSERT INTO bot_triggers(id,name,workflow_id,conditions,include_from_me,enabled) VALUES($1,'Fictional timing',$2,'{}',false,true)",
+          [trigger, workflow],
         );
         await db.query(
           "INSERT INTO ai_providers(id,name,api_kind,base_url,model,secret_ref,request_timeout_ms,sort_order) VALUES($1,$2,'chat-completions','https://fictional.example.test','fictional','fictional',1000,1)",
@@ -119,8 +114,8 @@ describe.runIf(testDatabaseUrl !== undefined)(
         );
         for (const execution of [id, empty])
           await db.query(
-            "INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status,started_at,completed_at) VALUES($1::uuid,'fictional',$1::text,$2,$3,$4,'succeeded','2026-01-01T00:00:00Z','2026-01-01T00:00:10Z')",
-            [execution, trigger, version, randomUUID()],
+            "INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,started_at,completed_at) VALUES($1::uuid,'fictional',$1::text,$2,$3,1,'{\"nodes\":[]}'::jsonb,$4,'succeeded','2026-01-01T00:00:00Z','2026-01-01T00:00:10Z')",
+            [execution, trigger, workflow, randomUUID()],
           );
         for (const [sequence, duration, status] of [
           [1, 2000, "failed"],
@@ -237,7 +232,6 @@ describe.runIf(testDatabaseUrl !== undefined)(
           [[id, empty]],
         );
         await db.query("DELETE FROM bot_triggers WHERE id=$1", [trigger]);
-        await db.query("DELETE FROM workflow_versions WHERE id=$1", [version]);
         await db.query("DELETE FROM workflows WHERE id=$1", [workflow]);
         await db.query("DELETE FROM ai_providers WHERE id=$1", [provider]);
         await db.query("DELETE FROM ai_provider_routes WHERE id=$1", [route]);
@@ -283,7 +277,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
             config: {
               providerRouteId: routeId,
               systemPrompt: "Fictional prompt",
-              promptTemplate: "{{message.text}}",
+              promptTemplate: "{{context.event.message.text}}",
             },
             onSuccess: "reply",
           },
@@ -292,7 +286,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
             type: "reply",
             version: 1,
             inputs: { text: { kind: "output", blockId: "ai", port: "text" } },
-            config: { text: "{{variables.aiReply}}" },
+            config: { text: "{{context.outputs.ai.text}}" },
             onSuccess: "done",
           },
           {

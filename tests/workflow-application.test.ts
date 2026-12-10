@@ -91,7 +91,7 @@ const workflowDefinition = {
       type: "reply",
       version: 1,
       config: {
-        text: "Pong: {{message.text}}",
+        text: "Pong: {{context.event.message.text}}",
         replyToSourceMessage: true,
         retry: { maxAttempts: 2, initialDelayMs: 0 },
       },
@@ -157,12 +157,50 @@ describe("workflow application", () => {
 
   async function configureWorkflow(
     definition: WorkflowDefinition = workflowDefinition,
+    triggerOverrides?: {
+      chatIds?: string[];
+      text?: { kind: "prefix"; value: string; caseSensitive: boolean } | null;
+    },
   ) {
+    const withTrigger: WorkflowDefinition = definition.nodes.some(
+      (node) => node.type === "message-trigger",
+    )
+      ? definition
+      : {
+          ...definition,
+          startNodeId: "message-trigger",
+          maxSteps: Math.max(definition.maxSteps + 1, 8),
+          nodes: [
+            {
+              id: "message-trigger" as const,
+              type: "message-trigger" as const,
+              version: 1 as const,
+              config: {
+                provider: "bluebubbles",
+                chatIds: triggerOverrides?.chatIds ?? [monitoredChatId],
+                senderIds: [] as string[],
+                contentTypes: ["text" as const],
+                includeFromMe: false,
+                enabled: true,
+                text:
+                  triggerOverrides?.text !== undefined
+                    ? triggerOverrides.text
+                    : {
+                        kind: "prefix" as const,
+                        value: "/ping",
+                        caseSensitive: false,
+                      },
+              },
+              onSuccess: definition.startNodeId,
+            },
+            ...definition.nodes,
+          ],
+        };
     const created = await application.inject({
       method: "POST",
       url: "/api/v1/workflows",
       headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: { name: "Ping reply", definition },
+      payload: { name: "Ping reply", definition: withTrigger },
     });
     expect(created.statusCode).toBe(201);
     const version = created.json<{
@@ -176,28 +214,19 @@ describe("workflow application", () => {
     });
     expect(published.statusCode).toBe(200);
 
-    const trigger = await application.inject({
-      method: "POST",
+    const triggersResponse = await application.inject({
+      method: "GET",
       url: "/api/v1/triggers",
       headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Ping command",
-        workflowId: version.workflowId,
-        workflowVersion: version.version,
-        enabled: true,
-        conditions: {
-          chatIds: [monitoredChatId],
-          senderIds: [],
-          contentTypes: ["text"],
-          text: { kind: "prefix", value: "/ping", caseSensitive: false },
-        },
-      },
     });
-    expect(trigger.statusCode).toBe(201);
+    const derived = triggersResponse
+      .json<{ data: Array<{ id: string; workflowId: string }> }>()
+      .data.find((item) => item.workflowId === version.workflowId);
+    expect(derived).toBeDefined();
     return {
       workflowId: version.workflowId,
       version: version.version,
-      triggerId: trigger.json<{ data: { id: string } }>().data.id,
+      triggerId: derived!.id,
     };
   }
 
@@ -715,6 +744,7 @@ describe("workflow application", () => {
         status: "succeeded",
         workflowVersion: 1,
         nodes: [
+          { nodeId: "message-trigger", status: "succeeded" },
           { nodeId: "check-command", status: "succeeded" },
           { nodeId: "reply", status: "succeeded" },
           { nodeId: "done", status: "succeeded" },
@@ -1016,22 +1046,11 @@ describe("workflow application", () => {
 
   it("reports potential duplicate-reply conflicts between active triggers", async () => {
     const configured = await configureWorkflow();
-    const second = await application.inject({
-      method: "POST",
-      url: "/api/v1/triggers",
-      headers: { authorization: `Bearer ${apiAccessToken}` },
-      payload: {
-        name: "Broader ping command",
-        workflowId: configured.workflowId,
-        workflowVersion: configured.version,
-        enabled: true,
-        conditions: {
-          text: { kind: "prefix", value: "/ping" },
-        },
-      },
+    const second = await configureWorkflow(workflowDefinition, {
+      chatIds: [],
+      text: { kind: "prefix", value: "/ping", caseSensitive: false },
     });
-    expect(second.statusCode).toBe(201);
-    const secondId = second.json<{ data: { id: string } }>().data.id;
+    const secondId = second.triggerId;
 
     const response = await application.inject({
       method: "GET",
@@ -1059,7 +1078,7 @@ describe("workflow application", () => {
     if (replyNode?.type !== "reply") {
       throw new Error("The reply node fixture is missing.");
     }
-    replyNode.config.text = "Version two: {{message.text}}";
+    replyNode.config.text = "Version two: {{context.event.message.text}}";
 
     const created = await application.inject({
       method: "POST",
@@ -1097,7 +1116,7 @@ describe("workflow application", () => {
       versions
         .json<{ data: Array<{ version: number }> }>()
         .data.map((version) => version.version),
-    ).toEqual([2, 1]);
+    ).toEqual([2]);
 
     const published = await application.inject({
       method: "POST",
@@ -1160,18 +1179,41 @@ describe("workflow application", () => {
       error: { code: "INVALID_WORKFLOW_DEFINITION" },
     });
 
-    const configured = await configureWorkflow();
     const unsafe = await application.inject({
       method: "POST",
-      url: "/api/v1/triggers",
+      url: "/api/v1/workflows",
       headers: { authorization: `Bearer ${apiAccessToken}` },
       payload: {
         name: "Unsafe loop",
-        workflowId: configured.workflowId,
-        workflowVersion: configured.version,
-        includeFromMe: true,
-        enabled: true,
-        conditions: { text: { kind: "prefix", value: "/ping" } },
+        definition: {
+          schemaVersion: "1",
+          name: "unsafe-loop",
+          startNodeId: "message-trigger",
+          maxSteps: 4,
+          nodes: [
+            {
+              id: "message-trigger",
+              type: "message-trigger",
+              version: 1,
+              config: {
+                provider: "bluebubbles",
+                chatIds: [],
+                senderIds: [],
+                contentTypes: ["text"],
+                includeFromMe: true,
+                enabled: true,
+                text: { kind: "prefix", value: "/ping" },
+              },
+              onSuccess: "done",
+            },
+            {
+              id: "done",
+              type: "end",
+              version: 1,
+              config: { result: "succeeded" },
+            },
+          ],
+        },
       },
     });
     expect(unsafe.statusCode).toBe(400);

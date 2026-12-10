@@ -39,7 +39,6 @@ export interface Database {
     detail: string;
     version: Generated<number>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-    trusted_link_preview_hosts: Generated<unknown>;
   };
   ai_image_inputs: {
     id: string;
@@ -143,24 +142,14 @@ export interface Database {
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   ai_provider_route_members: {
-    route_version_id: string;
     provider_id: string;
     position: number;
-  };
-  ai_provider_route_versions: {
-    id: string;
     route_id: string;
-    version: number;
-    fallback_enabled: Generated<boolean>;
-    retry_policy: unknown;
-    degrade_policy: unknown;
-    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   ai_provider_routes: {
     id: string;
     name: string;
     enabled: Generated<boolean>;
-    current_version_id: string | null;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
     deleted_at: ColumnType<
@@ -168,6 +157,10 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
+    version: Generated<number>;
+    fallback_enabled: Generated<boolean>;
+    retry_policy: Generated<unknown>;
+    degrade_policy: Generated<unknown>;
   };
   ai_providers: {
     id: string;
@@ -272,11 +265,6 @@ export interface Database {
     message_id: string | null;
     workflow_id: string | null;
     status: Generated<string>;
-    cursor_index: ColumnType<
-      string,
-      string | number | undefined,
-      string | number
-    >;
     through_index: ColumnType<string, string | number, string | number>;
     processed: Generated<number>;
     linked: Generated<number>;
@@ -296,7 +284,6 @@ export interface Database {
   bot_triggers: {
     id: string;
     name: string;
-    workflow_version_id: string;
     conditions: unknown;
     include_from_me: Generated<boolean>;
     enabled: Generated<boolean>;
@@ -307,6 +294,10 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
+    workflow_id: string;
+    message_enabled: Generated<boolean>;
+    idle_enabled: Generated<boolean>;
+    scheduled_enabled: Generated<boolean>;
   };
   chat_participant_identities: {
     id: string;
@@ -424,7 +415,6 @@ export interface Database {
     chat_id: string;
     generation: ColumnType<string, string | number, string | number>;
     trigger_id: string;
-    workflow_version_id: string;
     execution_id: string | null;
     trigger_updated_at: ColumnType<Date, Date | string, Date | string>;
     state: string;
@@ -433,13 +423,10 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
-    instance_day: ColumnType<
-      Date | null,
-      Date | string | null,
-      Date | string | null
-    >;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    workflow_id: string;
+    workflow_revision: Generated<number>;
   };
   idle_chat_activity: {
     chat_id: string;
@@ -467,16 +454,9 @@ export interface Database {
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
     last_activity_source: Generated<string>;
   };
-  idle_settings: {
-    id: number;
-    daily_limit: Generated<number>;
-    version: Generated<number>;
-    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  };
   idle_trigger_checks: {
     trigger_id: string;
     chat_id: string;
-    workflow_version_id: string;
     generation: ColumnType<string, string | number, string | number>;
     next_check_at: ColumnType<
       Date | null,
@@ -484,6 +464,8 @@ export interface Database {
       Date | string | null
     >;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    workflow_id: string;
+    workflow_revision: Generated<number>;
   };
   image_summary_content_leases: {
     chat_id: string;
@@ -511,9 +493,9 @@ export interface Database {
     reply_wake_decision: string | null;
     reply_wake_result: string | null;
     reply_wake_trigger_id: string | null;
-    reply_wake_workflow_version_id: string | null;
     automation_payload: unknown | null;
     source: Generated<string>;
+    reply_wake_workflow_revision: number | null;
   };
   meme_assets: {
     id: string;
@@ -566,11 +548,6 @@ export interface Database {
     version: Generated<number>;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  };
-  meme_reply_plans: {
-    text_delivery_id: string;
-    encrypted_text: string;
-    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   meme_summary_jobs: {
     id: string;
@@ -734,13 +711,13 @@ export interface Database {
     delivery_id: string;
     execution_id: string;
     workflow_id: string;
-    workflow_version_id: string;
     node_id: string;
     nickname: string | null;
     identity_version: Generated<number>;
     basis: string;
     revision: Generated<number>;
     linked_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    workflow_revision: Generated<number>;
   };
   message_image_summaries: {
     id: string;
@@ -942,11 +919,13 @@ export interface Database {
     id: string;
     execution_id: string;
     node_id: string;
-    artifact_id: string;
+    artifact_id: string | null;
     encrypted_text: string | null;
     text_delivery_id: string | null;
     image_delivery_id: string;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    media_kind: Generated<string>;
+    media_optional: Generated<boolean>;
   };
   plugin_imports: {
     id: string;
@@ -1034,7 +1013,6 @@ export interface Database {
     task_id: string;
     task_version: number;
     execution_id: string;
-    workflow_version_id: string;
     task_snapshot: unknown | null;
     history_boundary: ColumnType<string, string | number, string | number>;
     phase: Generated<string>;
@@ -1051,6 +1029,8 @@ export interface Database {
       Date | string | null
     >;
     occurrence_id: string;
+    workflow_id: string;
+    workflow_revision: Generated<number>;
   };
   scheduled_task_settings: {
     id: number;
@@ -1126,7 +1106,6 @@ export interface Database {
     external_event_id: string;
     source_message_id: string | null;
     trigger_id: string;
-    workflow_version_id: string;
     correlation_id: string;
     status: string;
     current_node_id: string | null;
@@ -1167,28 +1146,24 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
-  };
-  workflow_versions: {
-    id: string;
     workflow_id: string;
-    version: number;
-    status: string;
-    definition: unknown;
-    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-    published_at: ColumnType<
-      Date | null,
-      Date | string | null,
-      Date | string | null
-    >;
+    workflow_revision: Generated<number>;
+    definition_snapshot: unknown;
   };
   workflows: {
     id: string;
     name: string;
     status: string;
-    published_version_id: string | null;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
     deleted_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    definition: unknown;
+    revision: Generated<number>;
+    published_at: ColumnType<
       Date | null,
       Date | string | null,
       Date | string | null

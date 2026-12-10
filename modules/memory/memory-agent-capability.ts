@@ -22,9 +22,9 @@ export function createMemoryAgentCapability(
       event,
       executionId,
     ): Promise<AgentMemorySession | null> {
-      const scope = event.idleExecutionId
+      const scope = event.backgroundExecutionId
         ? await service.repository.scopeForIdle(
-            event.idleExecutionId,
+            event.backgroundExecutionId,
             event.timeZone,
           )
         : await service.repository.scopeForEvent(

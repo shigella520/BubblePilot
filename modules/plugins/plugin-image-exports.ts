@@ -44,6 +44,10 @@ export function imageExportTargets(
             )
           )
             return [];
+          const declaredFileTypes = anchor.exportFileTypes?.filter(
+            (type): type is ReplyFileType =>
+              (replyFileTypes as readonly string[]).includes(type),
+          );
           return [
             {
               pluginId: p.id,
@@ -54,7 +58,11 @@ export function imageExportTargets(
               anchorTool: anchor.definition.name,
               workspacePrefix: transportWorkspacePrefix(anchor),
               fileTypes:
-                anchor.fileExportVersion === 1 ? [...replyFileTypes] : ["png"],
+                declaredFileTypes && declaredFileTypes.length > 0
+                  ? [...declaredFileTypes]
+                  : anchor.fileExportVersion === 1
+                    ? [...replyFileTypes]
+                    : ["png"],
             },
           ];
         });
@@ -83,8 +91,8 @@ export function findImageExportTarget(
 export function assertImageExportBinding(
   plugins: readonly InstalledPlugin[],
   config: ImageReply,
-) {
-  findImageExportTarget(
+): ImageExportTarget {
+  return findImageExportTarget(
     plugins,
     config,
     "sandbox",

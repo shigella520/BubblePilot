@@ -24,7 +24,7 @@ describe.runIf(!!url)(
       connection: string,
       repository: PostgresWorkflowRepository;
     const guards: WorkflowStartupRecovery[] = [];
-    let workflow: string, version: string, trigger: string, chat: string;
+    let workflow: string, trigger: string, chat: string;
     beforeAll(async () => {
       admin = new Client({ connectionString: url });
       await admin.connect();
@@ -47,7 +47,6 @@ describe.runIf(!!url)(
         );
       repository = new PostgresWorkflowRepository(connection);
       workflow = randomUUID();
-      version = randomUUID();
       trigger = randomUUID();
       chat = randomUUID();
       await db.query(
@@ -55,13 +54,8 @@ describe.runIf(!!url)(
         [chat],
       );
       await db.query(
-        "INSERT INTO workflows(id,name,status) VALUES($1,'fictional startup','draft')",
-        [workflow],
-      );
-      await db.query(
-        "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'validated',$3)",
+        "INSERT INTO workflows(id,name,status,revision,definition) VALUES($1,'fictional startup','draft',1,$2)",
         [
-          version,
           workflow,
           JSON.stringify({
             nodes: [
@@ -71,8 +65,8 @@ describe.runIf(!!url)(
         ],
       );
       await db.query(
-        "INSERT INTO bot_triggers(id,name,workflow_version_id,conditions) VALUES($1,'fictional',$2,'{}')",
-        [trigger, version],
+        "INSERT INTO bot_triggers(id,name,workflow_id,conditions) VALUES($1,'fictional',$2,'{}')",
+        [trigger, workflow],
       );
     }, 30000);
     afterEach(async () => {
@@ -95,8 +89,19 @@ describe.runIf(!!url)(
     async function execution(status = "running", event: unknown = null) {
       const id = randomUUID();
       await db.query(
-        "INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status,trigger_event,started_at,current_node_id,next_retry_at) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,$1::uuid,$4,$5,now()-interval '85 days','ai',now())",
-        [id, trigger, version, status, JSON.stringify(event)],
+        "INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,trigger_event,started_at,current_node_id,next_retry_at) VALUES($1::uuid,'bluebubbles',$1::text,$2,$3,1,$4,$1::uuid,$5,$6,now()-interval '85 days','ai',now())",
+        [
+          id,
+          trigger,
+          workflow,
+          JSON.stringify({
+            nodes: [
+              { type: "message-trigger", config: { idle: { enabled: true } } },
+            ],
+          }),
+          status,
+          JSON.stringify(event),
+        ],
       );
       return id;
     }
@@ -273,14 +278,14 @@ describe.runIf(!!url)(
       );
       for (const [i, id] of [idle, exhausted].entries())
         await db.query(
-          "INSERT INTO idle_attempts(id,chat_id,generation,trigger_id,workflow_version_id,execution_id,trigger_updated_at,state) VALUES($1,$2,$3,$4,$5,$1,now(),'reserved')",
-          [id, chat, i + 1, trigger, version],
+          "INSERT INTO idle_attempts(id,chat_id,generation,trigger_id,workflow_id,workflow_revision,execution_id,trigger_updated_at,state) VALUES($1,$2,$3,$4,$5,1,$1,now(),'reserved')",
+          [id, chat, i + 1, trigger, workflow],
         );
       const scheduled = await execution("running", {
         schemaVersion: "scheduled-task-v2",
       });
       const orphan = await execution("running", {
-        schemaVersion: "scheduled-task-v1",
+        schemaVersion: "scheduled-task-v2",
       });
       const task = randomUUID(),
         occurrence = randomUUID();
@@ -293,8 +298,8 @@ describe.runIf(!!url)(
         [occurrence, task],
       );
       await db.query(
-        "INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_version_id,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,1,$3,$4,0,$1,now()-interval '1 minute',$1)",
-        [occurrence, task, scheduled, version],
+        "INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_id,workflow_revision,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,1,$3,$4,1,0,$1,now()-interval '1 minute',$1)",
+        [occurrence, task, scheduled, workflow],
       );
       const before = (await db.query("SELECT * FROM scheduled_tasks")).rows;
       expect(await guard().start(1)).toMatchObject({

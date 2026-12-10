@@ -12,7 +12,6 @@ export function preparedImages(): PreparedImageInput {
       enabled: true,
       includeAttachments: false,
       includeLinkPreviewImages: false,
-      trustedLinkPreviewHosts: [],
       maxCurrentAttachments: 1,
       maxHistoryImages: 0,
       maxTotalImages: 2,
