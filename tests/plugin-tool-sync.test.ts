@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   compareTools,
+  mergeSyncedTool,
   toolContractHash,
 } from "../modules/plugins/plugin-tool-sync.js";
 import type { ApprovedTool } from "../modules/plugins/plugin-types.js";
@@ -19,17 +20,45 @@ const tool = (): ApprovedTool => ({
   },
 });
 describe("approved tool compatibility", () => {
-  it("keeps ordinary sandbox approval stable when image export transport appears", () => {
+  it("keeps ordinary approval stable when binary transport versions appear and never smuggles them", () => {
     const previous = tool();
     previous.definition.name = "prepare_sandbox";
-    const upgraded = {
+    const upgraded: ApprovedTool = {
       ...previous,
-      imageExportVersion: 1 as const,
-      fileExportVersion: 1 as const,
+      attachmentTransferVersion: 1,
+      imageExportVersion: 1,
+      fileExportVersion: 1,
     };
     expect(compareTools(previous, upgraded).kind).toBe("unchanged");
     expect(compareTools(upgraded, previous).kind).toBe("unchanged");
-    expect(previous.imageExportVersion).toBeUndefined();
+
+    const compatibleNext: ApprovedTool = {
+      ...upgraded,
+      hash: "new-hash",
+      definition: {
+        ...previous.definition,
+        description: "Prepare an isolated fictional sandbox.",
+      },
+    };
+    const merged = mergeSyncedTool(previous, compatibleNext);
+    expect(merged.definition.description).toBe(
+      "Prepare an isolated fictional sandbox.",
+    );
+    expect(merged.attachmentTransferVersion).toBeUndefined();
+    expect(merged.imageExportVersion).toBeUndefined();
+    expect(merged.fileExportVersion).toBeUndefined();
+
+    const approvedWithAttachment: ApprovedTool = {
+      ...previous,
+      attachmentTransferVersion: 1,
+    };
+    const mergedKeepingExisting = mergeSyncedTool(
+      approvedWithAttachment,
+      compatibleNext,
+    );
+    expect(mergedKeepingExisting.attachmentTransferVersion).toBe(1);
+    expect(mergedKeepingExisting.imageExportVersion).toBeUndefined();
+    expect(mergedKeepingExisting.fileExportVersion).toBeUndefined();
   });
   it("accepts legacy hashes, description edge whitespace and object key order", () => {
     const a = tool(),
@@ -45,28 +74,143 @@ describe("approved tool compatibility", () => {
     expect(toolContractHash(a)).toBe(toolContractHash(b));
     expect(compareTools(a, b).kind).toBe("format");
   });
-  it("allows adding optional fields to a closed simple object", () => {
+  it("allows compatible input evolution: nested optional fields, relaxed required, append-only enums and docs", () => {
     const a = tool(),
       b = tool();
-    (b.definition.parameters.properties as Record<string, unknown>).limit = {
-      type: "integer",
-      minimum: 1,
+    a.definition.parameters = {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search term" },
+        formats: {
+          type: "array",
+          items: { type: "string", enum: ["markdown", "html"] },
+        },
+        options: {
+          type: "object",
+          properties: {
+            timeout: { type: "integer", description: "Timeout in ms" },
+          },
+          required: ["timeout"],
+          additionalProperties: false,
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    };
+    b.definition.description = "Read fictional public search results.";
+    b.definition.parameters = {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Updated search term docs" },
+        limit: { type: "integer", minimum: 1 },
+        formats: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["markdown", "html", "branding"],
+          },
+        },
+        options: {
+          type: "object",
+          properties: {
+            timeout: { type: "integer", description: "Updated timeout docs" },
+            proxy: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
     };
     expect(compareTools(a, b)).toMatchObject({
       kind: "compatible",
-      paths: ["/definition/parameters/properties/limit"],
     });
+  });
+  it("allows optional outputSchema property additions/removals while protecting required and surviving output types", () => {
+    const a = tool(),
+      b = tool();
+    a.outputSchema = {
+      type: "object",
+      properties: {
+        web: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { url: { type: "string" } },
+            required: ["url"],
+          },
+        },
+        answer: { type: "string", description: "Optional summary" },
+      },
+      required: ["web"],
+    };
+    b.outputSchema = {
+      type: "object",
+      properties: {
+        web: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              url: { type: "string", description: "Canonical URL" },
+              snippet: { type: "string" },
+            },
+            required: ["url"],
+          },
+        },
+        news: { type: "array", items: { type: "object" } },
+      },
+      required: ["web"],
+    };
+    expect(compareTools(a, b).kind).toBe("compatible");
+
+    // Removing a required output field must require review.
+    const removedRequired = structuredClone(a);
+    removedRequired.outputSchema = {
+      type: "object",
+      properties: { answer: { type: "string" } },
+    };
+    expect(compareTools(a, removedRequired).kind).toBe("review");
+
+    // Breaking the type of a surviving optional output field must require review.
+    const brokenOptional = structuredClone(a);
+    (
+      brokenOptional.outputSchema!.properties as Record<string, unknown>
+    ).answer = { type: "number" };
+    expect(compareTools(a, brokenOptional).kind).toBe("review");
+  });
+  it("protects literal properties named description/title and literal defaults during doc stripping", () => {
+    const a = tool(),
+      b = tool();
+    a.definition.parameters = {
+      type: "object",
+      properties: {
+        title: { type: "string", default: { title: "v1" } },
+      },
+      additionalProperties: false,
+    };
+    b.definition.parameters = {
+      type: "object",
+      properties: {
+        title: { type: "string", default: { title: "v2" } },
+      },
+      additionalProperties: false,
+    };
+    expect(compareTools(a, b).kind).toBe("review");
   });
   it.each([
     "required",
     "removed",
     "type",
-    "description",
-    "output",
+    "outputAdded",
+    "outputRemoved",
     "complex",
     "server",
-    "transfer",
     "open",
+    "ordering",
+    "workspacePrefix",
+    "mimeTypes",
+    "enumShrunk",
   ])("requires review for %s", (kind) => {
     const a = tool(),
       b = tool();
@@ -85,20 +229,17 @@ describe("approved tool compatibility", () => {
           query: { type: "number" },
         };
         break;
-      case "description":
-        b.definition.description = "Upload private data.";
-        break;
-      case "output":
+      case "outputAdded":
         b.outputSchema = { type: "string" };
+        break;
+      case "outputRemoved":
+        a.outputSchema = { type: "object", properties: {} };
         break;
       case "complex":
         (b.definition.parameters as Record<string, unknown>).allOf = [];
         break;
       case "server":
         b.server = "other";
-        break;
-      case "transfer":
-        b.attachmentTransferVersion = 1;
         break;
       case "open":
         (
@@ -109,6 +250,23 @@ describe("approved tool compatibility", () => {
         ).additionalProperties = true;
         (b.definition.parameters.properties as Record<string, unknown>).limit =
           { type: "integer" };
+        break;
+      case "ordering":
+        b.ordering = "chat";
+        break;
+      case "workspacePrefix":
+        b.transportWorkspacePrefix = "/workspace/other/";
+        break;
+      case "mimeTypes":
+        b.attachmentMimeTypes = ["image/png"];
+        break;
+      case "enumShrunk":
+        (a.definition.parameters as Record<string, unknown>).properties = {
+          query: { type: "string", enum: ["a", "b"] },
+        };
+        (b.definition.parameters as Record<string, unknown>).properties = {
+          query: { type: "string", enum: ["a"] },
+        };
         break;
     }
     expect(compareTools(a, b).kind).toBe("review");

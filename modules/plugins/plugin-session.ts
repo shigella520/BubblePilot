@@ -12,6 +12,7 @@ import type { RunImageSession } from "../ai/index.js";
 import { compareTools, toolContractHash } from "./plugin-tool-sync.js";
 import type { AttachmentHandling } from "../attachments/index.js";
 import {
+  assertAttachmentBinding,
   findAttachmentTarget,
   type AttachmentTarget,
 } from "./plugin-attachments.js";
@@ -186,6 +187,7 @@ export class PluginSession {
   attachmentChannel(config: AttachmentHandling) {
     return this.transferChannel(
       findAttachmentTarget(this.plugins, config, "sandbox"),
+      (plugins) => assertAttachmentBinding(plugins, config),
     );
   }
   imageExportChannel(config: ImageReply) {
@@ -210,7 +212,9 @@ export class PluginSession {
     return {
       workspacePrefix: exported.workspacePrefix,
       mimeTypes: attachment.mimeTypes ?? [],
-      attachment: this.transferChannel(attachment),
+      attachment: this.transferChannel(attachment, (plugins) =>
+        findAttachmentTarget(plugins, binding, "generator"),
+      ),
       export: this.exportChannel(exported, (plugins) =>
         findImageExportTarget(plugins, binding, "generator", ["png"]),
       ),
@@ -231,11 +235,17 @@ export class PluginSession {
     );
     return { p, anchor, tools };
   }
-  private transferChannel(target: AttachmentTarget) {
+  private transferChannel(
+    target: AttachmentTarget,
+    binding: (plugins: InstalledPlugin[]) => unknown,
+  ) {
     const { p, anchor, tools } = this.targetTools(target, "attachment");
     const check = async () => {
       try {
         for (const tool of tools) await this.check(p, undefined, tool);
+        // Both current and pinned approval must retain the attachment capability.
+        for (const revision of [undefined, p.revision])
+          binding([await this.service.get(p.id, revision)]);
       } catch (error) {
         await this.close();
         throw error;
