@@ -856,11 +856,7 @@ export class PostgresAiRepository implements AiRepository {
             degrade_policy: sql`${JSON.stringify(configuration.degradePolicy)}::jsonb`,
           })
           .execute();
-        await this.insertRouteMembers(
-          trx,
-          routeId,
-          configuration.providerIds,
-        );
+        await this.insertRouteMembers(trx, routeId, configuration.providerIds);
         const route = await this.readRoute(trx, routeId);
         if (route === null) {
           throw new Error("The created AI provider route could not be read.");
@@ -913,13 +909,11 @@ export class PostgresAiRepository implements AiRepository {
       const ref = await sql`
         SELECT 1 WHERE EXISTS (
           SELECT 1
-          FROM workflow_versions w
-          INNER JOIN workflows workflow
-            ON workflow.published_version_id = w.id
-           AND workflow.status = 'active'
-           AND workflow.deleted_at IS NULL
+          FROM workflows w
           CROSS JOIN LATERAL jsonb_array_elements(w.definition -> 'nodes') AS node
-          WHERE node ->> 'type' = 'ai-chat'
+          WHERE w.status = 'active'
+            AND w.deleted_at IS NULL
+            AND node ->> 'type' = 'ai-chat'
             AND node -> 'config' ->> 'providerRouteId' = ${routeId}::text
         ) LIMIT 1
       `.execute(trx);
@@ -1629,11 +1623,7 @@ export class PostgresAiRepository implements AiRepository {
           .deleteFrom("ai_provider_route_members")
           .where("route_id", "=", routeId)
           .execute();
-        await this.insertRouteMembers(
-          trx,
-          routeId,
-          configuration.providerIds,
-        );
+        await this.insertRouteMembers(trx, routeId, configuration.providerIds);
         await trx
           .updateTable("ai_provider_routes")
           .set({

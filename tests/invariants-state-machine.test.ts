@@ -286,7 +286,7 @@ function registerStateMachineInvariantSuite(
       });
     });
 
-    it("guarantees published workflow versions are immutable across subsequent edits and publishes", async () => {
+    it("guarantees in-place workflow edits bump revision monotonically while preserving immutable per-execution snapshots", async () => {
       const def1 = simpleReplyDefinition("fictional immutable v1");
       const v1 = await repository.createWorkflow(
         `INV-10 immutable ${randomUUID()}`,
@@ -299,49 +299,67 @@ function registerStateMachineInvariantSuite(
       expect(publishedV1?.status).toBe("published");
       const snapshotV1 = JSON.stringify(publishedV1!.definition);
 
+      const trigger = await repository.createTrigger({
+        name: "INV-10 trigger",
+        workflowId: v1.workflowId,
+        workflowVersion: 1,
+        conditions: parseTriggerConditions({}),
+        includeFromMe: false,
+        enabled: true,
+      });
+      expect(trigger).not.toBeNull();
+      const binding = (await repository.listActiveTriggerBindings()).find(
+        (item) => item.id === trigger!.id,
+      )!;
+      const envelope = makeEnvelope(`fictional-inv10-snap-${randomUUID()}`);
+      await seedArchivedMessage?.(envelope);
+      const { execution } = await repository.createExecution({
+        envelope,
+        trigger: binding,
+      });
+      await repository.finishExecution(execution.id, "failed", {
+        code: "FICTIONAL_ERR",
+        summary: "fictional failure",
+      });
+
       const def2 = simpleReplyDefinition("fictional immutable v2");
       const v2 = await repository.createWorkflowVersion(v1.workflowId, def2);
       expect(v2).not.toBeNull();
       expect(v2!.version).toBe(2);
-      expect(v2!.id).not.toBe(v1.id);
+      expect(v2!.id).toBe(v1.workflowId);
 
-      // Version 1 definition remains byte-for-byte unchanged after v2 creation.
-      const v1AfterCreate = await repository.getWorkflowVersion(
-        v1.workflowId,
-        1,
-      );
-      expect(v1AfterCreate?.status).toBe("published");
-      expect(JSON.stringify(v1AfterCreate?.definition)).toBe(snapshotV1);
-
-      // Publishing v2 supersedes v1 without mutating v1's definition.
+      // Editing in place replaces the current definition and bumps revision.
+      expect(await repository.getWorkflowVersion(v1.workflowId, 1)).toBeNull();
       const publishedV2 = await repository.publishWorkflowVersion(
         v1.workflowId,
         2,
       );
       expect(publishedV2?.status).toBe("published");
-      const v1AfterPublish = await repository.getWorkflowVersion(
-        v1.workflowId,
-        1,
+      expect(JSON.stringify(publishedV2?.definition)).toBe(
+        JSON.stringify(def2),
       );
-      expect(v1AfterPublish?.status).toBe("superseded");
-      expect(JSON.stringify(v1AfterPublish?.definition)).toBe(snapshotV1);
 
-      // Creating v3 allocates strictly monotonic version 3 and leaves v1 & v2 untouched.
+      // Creating v3 allocates strictly monotonic revision 3.
       const v3 = await repository.createWorkflowVersion(
         v1.workflowId,
         simpleReplyDefinition("fictional immutable v3"),
       );
       expect(v3?.version).toBe(3);
       const versions = await repository.listWorkflowVersions(v1.workflowId);
-      expect(versions.map((v) => v.version).sort((a, b) => a - b)).toEqual([
-        1, 2, 3,
-      ]);
-      expect(
-        JSON.stringify(versions.find((v) => v.version === 1)?.definition),
-      ).toBe(snapshotV1);
-      expect(
-        JSON.stringify(versions.find((v) => v.version === 2)?.definition),
-      ).toBe(JSON.stringify(def2));
+      expect(versions.map((v) => v.version)).toEqual([3]);
+
+      // The historical execution's frozen definition_snapshot remains byte-for-byte
+      // unchanged even after the workflow was edited to v2 and v3.
+      const retry = await repository.createManualRetry(
+        execution.id,
+        randomUUID(),
+        new Date(Date.now() - 60_000),
+      );
+      expect(retry.status).toBe("created");
+      if (retry.status === "created") {
+        expect(retry.trigger.workflowVersion).toBe(1);
+        expect(JSON.stringify(retry.trigger.definition)).toBe(snapshotV1);
+      }
     });
   });
 }

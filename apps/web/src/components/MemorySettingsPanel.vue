@@ -190,10 +190,7 @@ const counts = computed(() => {
   };
 });
 const retiredGenerations = computed(
-  () =>
-    settings.value?.generations.filter((g) =>
-      g.status === "retired",
-    ) ?? [],
+  () => settings.value?.generations.filter((g) => g.status === "retired") ?? [],
 );
 function purgeDate(generation: Generation) {
   const days = settings.value?.retentionDays ?? 3;

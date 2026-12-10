@@ -12,7 +12,7 @@ export interface ReplyWakeSnapshot {
   workflowId: string | null;
   decision?: ReplyWakeDecision | null;
   triggerId?: string | null;
-  workflowVersionId?: string | null;
+  workflowRevision?: number | null;
 }
 
 export type ReplyWakeDecision =
@@ -23,5 +23,5 @@ export type MessageMatchSource = "ordinary" | "reply";
 export interface ReplyWakeChoice {
   decision: ReplyWakeDecision;
   triggerId: string | null;
-  workflowVersionId: string | null;
+  workflowRevision: number | null;
 }

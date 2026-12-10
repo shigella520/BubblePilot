@@ -227,8 +227,8 @@ export class TaskService {
         message_id: string;
         body: string;
       }>(
-        `SELECT m.chat_id,c.provider_chat_id,v.workflow_id,m.sender_id,m.id AS message_id,m.body
-   FROM workflow_executions e JOIN workflow_versions v ON v.id=e.workflow_version_id
+        `SELECT m.chat_id,c.provider_chat_id,e.workflow_id,m.sender_id,m.id AS message_id,m.body
+   FROM workflow_executions e
    JOIN messages m ON m.id=e.source_message_id JOIN chats c ON c.id=m.chat_id
    WHERE e.id=$1 AND e.status IN ('running','created','retrying') AND e.trigger_event IS NULL AND e.retry_of_execution_id IS NULL
    AND c.enabled AND c.deleted_at IS NULL AND m.content_redacted_at IS NULL AND m.sender_id IS NOT NULL

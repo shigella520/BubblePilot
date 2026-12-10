@@ -173,18 +173,8 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
         "historical",
         "text-only",
       ]) {
-        const id = randomUUID(),
-          current = randomUUID();
+        const id = randomUUID();
         workflows.push(id);
-        await service.pool.query(
-          "INSERT INTO workflows(id,name,status,deleted_at) VALUES($1,$2,$3,$4)",
-          [
-            id,
-            `Fictional ${id}`,
-            scenario === "inactive" ? "inactive" : "active",
-            scenario === "deleted" ? new Date() : null,
-          ],
-        );
         const node = { type: "ai-chat", config: { pluginIds: [pluginId] } };
         const definition = {
           nodes:
@@ -193,16 +183,14 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
               : [node, node],
         };
         await service.pool.query(
-          "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,1,'published',$3)",
-          [current, id, JSON.stringify(definition)],
-        );
-        await service.pool.query(
-          "UPDATE workflows SET published_version_id=$2 WHERE id=$1",
-          [id, current],
-        );
-        await service.pool.query(
-          "INSERT INTO workflow_versions(id,workflow_id,version,status,definition) VALUES($1,$2,2,'draft',$3)",
-          [randomUUID(), id, JSON.stringify({ nodes: [node] })],
+          "INSERT INTO workflows(id,name,status,revision,definition,published_at,deleted_at) VALUES($1,$2,$3,1,$4,NOW(),$5)",
+          [
+            id,
+            `Fictional ${id}`,
+            scenario === "inactive" ? "inactive" : "active",
+            JSON.stringify(definition),
+            scenario === "deleted" ? new Date() : null,
+          ],
         );
       }
       const row = (await service.list()).find((p) => p.id === pluginId)!;
@@ -233,10 +221,6 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
       );
     } finally {
       for (const id of workflows) {
-        await service.pool.query(
-          "UPDATE workflows SET published_version_id=NULL WHERE id=$1",
-          [id],
-        );
         await service.pool.query("DELETE FROM workflows WHERE id=$1", [id]);
       }
       const current = await service.get(pluginId);

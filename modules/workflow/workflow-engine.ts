@@ -200,7 +200,7 @@ export class WorkflowEngine implements MessageAutomation {
               ? {
                   decision: snapshot.decision,
                   triggerId: snapshot.triggerId ?? null,
-                  workflowVersionId: snapshot.workflowVersionId ?? null,
+                  workflowRevision: snapshot.workflowRevision ?? null,
                 }
               : await withinReplyWakeBudget(
                   () =>
@@ -211,12 +211,12 @@ export class WorkflowEngine implements MessageAutomation {
                           ? "reply"
                           : "blocked",
                       triggerId: potential?.id ?? null,
-                      workflowVersionId: potential?.workflowVersionId ?? null,
+                      workflowRevision: potential?.workflowVersion ?? null,
                     }),
                   deadline,
                 );
             if (choice?.decision === "reply") {
-              // A retry must not reinterpret this event using a later trigger/version.
+              // A retry must not reinterpret this event using a later trigger/revision.
               ordinary = ordinary.filter(
                 (binding) => binding.workflowId !== snapshot.workflowId,
               );
@@ -224,7 +224,7 @@ export class WorkflowEngine implements MessageAutomation {
                 (binding) =>
                   binding.workflowId === snapshot.workflowId &&
                   binding.id === choice.triggerId &&
-                  binding.workflowVersionId === choice.workflowVersionId &&
+                  binding.workflowVersion === choice.workflowRevision &&
                   replyTriggerEnabled(binding) &&
                   matchTrigger(
                     envelope,

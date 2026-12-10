@@ -543,7 +543,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
         ),
         sql<
           { id: string; workflowName: string; status: string }[] | null
-        >`(SELECT jsonb_agg(jsonb_build_object('id', we.id, 'workflowName', w.name, 'status', we.status) ORDER BY we.created_at DESC, we.id DESC) FROM workflow_executions we INNER JOIN workflow_versions wv ON wv.id = we.workflow_version_id INNER JOIN workflows w ON w.id = wv.workflow_id WHERE we.provider = inbound_events.provider AND we.external_event_id = inbound_events.external_event_id)`.as(
+        >`(SELECT jsonb_agg(jsonb_build_object('id', we.id, 'workflowName', w.name, 'status', we.status) ORDER BY we.created_at DESC, we.id DESC) FROM workflow_executions we INNER JOIN workflows w ON w.id = we.workflow_id WHERE we.provider = inbound_events.provider AND we.external_event_id = inbound_events.external_event_id)`.as(
           "executions",
         ),
       ])

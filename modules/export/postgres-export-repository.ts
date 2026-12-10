@@ -1,7 +1,11 @@
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
-import { chatDisplayNameSql, type ReplyPreview, type RevisionState } from "../archive/index.js";
+import {
+  chatDisplayNameSql,
+  type ReplyPreview,
+  type RevisionState,
+} from "../archive/index.js";
 import {
   beforeKeysetCursor,
   createKysely,
@@ -441,12 +445,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
             .innerJoin("messages as m", "m.id", "e.source_message_id")
             .innerJoin("chats as c", "c.id", "m.chat_id")
             .innerJoin("bot_triggers as t", "t.id", "e.trigger_id")
-            .innerJoin(
-              "workflow_versions as v",
-              "v.id",
-              "e.workflow_version_id",
-            )
-            .innerJoin("workflows as w", "w.id", "v.workflow_id")
+            .innerJoin("workflows as w", "w.id", "e.workflow_id")
             .select([
               "e.id",
               "e.source_message_id",
@@ -454,7 +453,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
               "t.name as trigger_name",
               "w.id as workflow_id",
               "w.name as workflow_name",
-              "v.version as workflow_version",
+              "e.workflow_revision as workflow_version",
               "e.correlation_id",
               "e.status",
               "e.current_node_id",

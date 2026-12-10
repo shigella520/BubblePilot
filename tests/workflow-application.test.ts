@@ -1097,7 +1097,7 @@ describe("workflow application", () => {
       versions
         .json<{ data: Array<{ version: number }> }>()
         .data.map((version) => version.version),
-    ).toEqual([2, 1]);
+    ).toEqual([2]);
 
     const published = await application.inject({
       method: "POST",

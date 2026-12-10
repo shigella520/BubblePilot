@@ -191,71 +191,58 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
     expect(storedRoute.rows[0]?.version).toBe(2);
 
     const workflowId = randomUUID();
-    const workflowVersionId = randomUUID();
-    await inspectionPool.query(
-      "INSERT INTO workflows (id, name, status) VALUES ($1, $2, 'active')",
-      [workflowId, `Workflow ${suffix}`],
-    );
-    await inspectionPool.query(
-      `INSERT INTO workflow_versions (
-         id, workflow_id, version, status, definition, published_at
-       ) VALUES ($1, $2, 1, 'published', $3::jsonb, NOW())`,
-      [
-        workflowVersionId,
-        workflowId,
-        JSON.stringify({
-          schemaVersion: "1",
-          name: "route-reference",
-          startNodeId: "ai",
-          maxSteps: 8,
-          nodes: [
-            {
-              id: "ai",
-              type: "ai-chat",
-              version: 1,
-              config: {
-                providerRouteId: route.value.id,
-                promptTemplate: "Answer the fictional test message.",
-              },
-              onSuccess: "done",
-            },
-            {
-              id: "done",
-              type: "end",
-              version: 1,
-              config: {},
-            },
-          ],
-        }),
+    const workflowDef = JSON.stringify({
+      schemaVersion: "1",
+      name: "route-reference",
+      startNodeId: "ai",
+      maxSteps: 8,
+      nodes: [
+        {
+          id: "ai",
+          type: "ai-chat",
+          version: 1,
+          config: {
+            providerRouteId: route.value.id,
+            promptTemplate: "Answer the fictional test message.",
+          },
+          onSuccess: "done",
+        },
+        {
+          id: "done",
+          type: "end",
+          version: 1,
+          config: {},
+        },
       ],
-    );
+    });
     await inspectionPool.query(
-      "UPDATE workflows SET published_version_id = $2 WHERE id = $1",
-      [workflowId, workflowVersionId],
+      "INSERT INTO workflows (id, name, status, revision, definition, published_at) VALUES ($1, $2, 'active', 1, $3::jsonb, NOW())",
+      [workflowId, `Workflow ${suffix}`, workflowDef],
     );
 
     const triggerId = randomUUID();
     const diagnosticExecutionId = randomUUID();
     await inspectionPool.query(
-      `INSERT INTO bot_triggers (id, name, workflow_version_id, conditions, enabled)
+      `INSERT INTO bot_triggers (id, name, workflow_id, conditions, enabled)
        VALUES ($1, $2, $3, $4::jsonb, TRUE)`,
       [
         triggerId,
         `Trigger ${suffix}`,
-        workflowVersionId,
+        workflowId,
         JSON.stringify({ chatIds: [`fictional-diagnostic-${suffix}`] }),
       ],
     );
     await inspectionPool.query(
       `INSERT INTO workflow_executions (
-         id, provider, external_event_id, trigger_id, workflow_version_id,
-         correlation_id, status
-       ) VALUES ($1, 'fictional', $2, $3, $4, $5, 'running')`,
+         id, provider, external_event_id, trigger_id, workflow_id, workflow_revision,
+         definition_snapshot, correlation_id, status
+       ) VALUES ($1, 'fictional', $2, $3, $4, 1, $5::jsonb, $6, 'running')`,
       [
         diagnosticExecutionId,
         `event-${suffix}`,
         triggerId,
-        workflowVersionId,
+        workflowId,
+        workflowDef,
         randomUUID(),
       ],
     );
@@ -741,13 +728,9 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
 
     await inspectionPool.query(
       `UPDATE workflows
-       SET status = 'inactive', published_version_id = NULL
+       SET status = 'inactive', published_at = NULL
        WHERE id = $1`,
       [workflowId],
-    );
-    await inspectionPool.query(
-      "UPDATE workflow_versions SET status = 'superseded' WHERE id = $1",
-      [workflowVersionId],
     );
     await expect(
       repository.deleteRoute(route.value.id, updated.value.version),

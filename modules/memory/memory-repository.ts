@@ -918,16 +918,16 @@ export class MemoryRepository {
             : "queued";
       const valid =
         action === "pause"
-            ? ["queued", "running"]
-            : action === "cancel"
-              ? ["queued", "running", "paused", "failed"]
-              : ["paused", "failed"];
-        if (!valid.includes(job.status))
-          throw new ApplicationError(
-            "MEMORY_JOB_STATE_CONFLICT",
-            "Action is not valid for this job state.",
-            409,
-          );
+          ? ["queued", "running"]
+          : action === "cancel"
+            ? ["queued", "running", "paused", "failed"]
+            : ["paused", "failed"];
+      if (!valid.includes(job.status))
+        throw new ApplicationError(
+          "MEMORY_JOB_STATE_CONFLICT",
+          "Action is not valid for this job state.",
+          409,
+        );
       await db.query(
         "UPDATE memory_jobs SET status=$2,reason=CASE WHEN $2='queued' AND reason!='rebuild' THEN 'backfill' ELSE reason END,version=version+1,lease_owner=NULL,lease_until=NULL,progress_worker=NULL,progress_samples='[]',progress_started_at=NULL,progress_last_at=NULL,attempts=0,next_attempt_at=now(),updated_at=now() WHERE id=$1",
         [id, next],

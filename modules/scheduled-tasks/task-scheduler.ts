@@ -14,7 +14,8 @@ interface Run {
   task_id: string;
   task_version: number;
   execution_id: string;
-  workflow_version_id: string;
+  workflow_id: string;
+  workflow_revision: number;
   phase: string;
   lease_owner: string;
   lease_generation: number;
@@ -312,7 +313,10 @@ export class TaskScheduler {
       )
     ).rows[0];
     if (recovering) {
-      if (recovering.workflow_version_id !== binding.workflowVersionId) {
+      if (
+        recovering.workflow_id !== binding.workflowId ||
+        recovering.workflow_revision !== binding.workflowVersion
+      ) {
         await this.service.transaction(async (db) => {
           const locked = (
             await db.query<TaskRow>(
@@ -431,7 +435,10 @@ export class TaskScheduler {
                   );
                 return undefined;
               }
-              if (existing.workflow_version_id !== binding.workflowVersionId) {
+              if (
+                existing.workflow_id !== binding.workflowId ||
+                existing.workflow_revision !== binding.workflowVersion
+              ) {
                 await this.endLocked(
                   db,
                   current,
@@ -470,12 +477,14 @@ export class TaskScheduler {
             ).rows[0]!.snapshot;
             const id = randomUUID();
             await db.query(
-              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_version_id,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot) VALUES($1,'bluebubbles',$2,$3,$4,$5,'created',$6,$7::jsonb,$8,$9::jsonb)`,
+              `INSERT INTO workflow_executions(id,provider,external_event_id,trigger_id,workflow_id,workflow_revision,definition_snapshot,correlation_id,status,target_chat_id,trigger_event,trigger_message_index,context_snapshot) VALUES($1,'bluebubbles',$2,$3,$4,$5,$6::jsonb,$7,'created',$8,$9::jsonb,$10,$11::jsonb)`,
               [
                 id,
                 event.eventId,
                 binding.id,
-                binding.workflowVersionId,
+                binding.workflowId,
+                binding.workflowVersion,
+                JSON.stringify(binding.definition),
                 event.correlationId,
                 task.chat_id,
                 JSON.stringify(event),
@@ -484,13 +493,14 @@ export class TaskScheduler {
               ],
             );
             await db.query(
-              `INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_version_id,task_snapshot,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,now()+interval '60 seconds',$9)`,
+              `INSERT INTO scheduled_task_runs(id,task_id,task_version,execution_id,workflow_id,workflow_revision,task_snapshot,history_boundary,lease_owner,lease_expires_at,occurrence_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,now()+interval '60 seconds',$10)`,
               [
                 randomUUID(),
                 task.id,
                 task.execution_version,
                 id,
-                binding.workflowVersionId,
+                binding.workflowId,
+                binding.workflowVersion,
                 JSON.stringify(event.scheduled),
                 boundary,
                 this.owner,
@@ -542,8 +552,10 @@ export class TaskScheduler {
   }
   async guard(executionId: string, generation: number): Promise<string | null> {
     const row = (
-      await this.service.pool.query<TaskRow & { workflow_version_id: string }>(
-        `SELECT t.*,r.workflow_version_id FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id JOIN chats c ON c.id=t.chat_id JOIN workflow_executions e ON e.id=r.execution_id WHERE e.status IN ('created','running','retrying') AND r.execution_id=$1 AND r.lease_owner=$2 AND r.lease_generation=$3 AND r.lease_expires_at>now() AND r.outcome IS NULL AND t.execution_version=r.task_version AND t.status='running' AND t.resume_after IS NULL AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1)`,
+      await this.service.pool.query<
+        TaskRow & { workflow_id: string; workflow_revision: number }
+      >(
+        `SELECT t.*,r.workflow_id,r.workflow_revision FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id JOIN chats c ON c.id=t.chat_id JOIN workflow_executions e ON e.id=r.execution_id WHERE e.status IN ('created','running','retrying') AND r.execution_id=$1 AND r.lease_owner=$2 AND r.lease_generation=$3 AND r.lease_expires_at>now() AND r.outcome IS NULL AND t.execution_version=r.task_version AND t.status='running' AND t.resume_after IS NULL AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1)`,
         [executionId, this.owner, generation],
       )
     ).rows[0];
@@ -553,7 +565,7 @@ export class TaskScheduler {
     ).find(
       (t) =>
         t.workflowId === row.workflow_id &&
-        t.workflowVersionId === row.workflow_version_id,
+        t.workflowVersion === row.workflow_revision,
     );
     const chat = (
       await this.service.pool.query<{ provider_chat_id: string }>(
@@ -587,7 +599,7 @@ export class TaskScheduler {
       ).rows[0];
       if (!task || task.status !== "running") return "task-cancelled";
       const claimed = await db.query(
-        `UPDATE scheduled_task_runs SET phase='sending' WHERE execution_id=$1 AND task_version=$2 AND lease_owner=$3 AND lease_generation=$4 AND lease_expires_at>now() AND outcome IS NULL AND EXISTS(SELECT 1 FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id JOIN bot_triggers b ON b.workflow_version_id=w.published_version_id WHERE t.id=scheduled_task_runs.task_id AND t.resume_after IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1) AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND w.status='active' AND w.deleted_at IS NULL AND b.enabled AND b.deleted_at IS NULL AND b.workflow_version_id=scheduled_task_runs.workflow_version_id) RETURNING id`,
+        `UPDATE scheduled_task_runs SET phase='sending' WHERE execution_id=$1 AND task_version=$2 AND lease_owner=$3 AND lease_generation=$4 AND lease_expires_at>now() AND outcome IS NULL AND EXISTS(SELECT 1 FROM scheduled_tasks t JOIN chats c ON c.id=t.chat_id JOIN workflows w ON w.id=t.workflow_id JOIN bot_triggers b ON b.workflow_id=w.id WHERE t.id=scheduled_task_runs.task_id AND t.resume_after IS NULL AND NOT (SELECT paused FROM scheduled_task_settings WHERE id=1) AND t.expires_at>now() AND c.enabled AND c.deleted_at IS NULL AND w.status='active' AND w.deleted_at IS NULL AND b.enabled AND b.deleted_at IS NULL AND w.id=scheduled_task_runs.workflow_id AND w.revision=scheduled_task_runs.workflow_revision) RETURNING id`,
         [executionId, task.execution_version, this.owner, generation],
       );
       if (!claimed.rowCount) return "task-no-longer-eligible";

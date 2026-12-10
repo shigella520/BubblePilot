@@ -264,7 +264,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
     expect(JSON.stringify(request.messages)).toContain("没有新的用户消息");
     expect(JSON.stringify(request.messages)).not.toContain("<current_message>");
     const rows = await pool.query(
-      "SELECT e.status,e.source_message_id,e.trigger_event FROM workflow_executions e JOIN workflow_versions v ON v.id=e.workflow_version_id WHERE v.workflow_id=$1",
+      "SELECT e.status,e.source_message_id,e.trigger_event FROM workflow_executions e WHERE e.workflow_id=$1",
       [s.version.workflowId],
     );
     expect(rows.rows).toHaveLength(1);
@@ -394,7 +394,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
     expect(run).toHaveBeenCalledTimes(2);
     expect(s.send.mock.calls[0]).toBeDefined();
     const rows = await pool.query(
-      "SELECT a.state FROM idle_attempts a JOIN workflow_versions v ON v.id=a.workflow_version_id WHERE v.workflow_id=$1 ORDER BY a.created_at",
+      "SELECT a.state FROM idle_attempts a WHERE a.workflow_id=$1 ORDER BY a.created_at",
       [s.version.workflowId],
     );
     expect(rows.rows.map((r: { state: string }) => r.state)).toEqual([
@@ -437,7 +437,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
           state: string;
           workflow_day: Date | null;
         }>(
-          "SELECT a.state,a.workflow_day FROM idle_attempts a JOIN workflow_versions v ON v.id=a.workflow_version_id WHERE v.workflow_id=$1",
+          "SELECT a.state,a.workflow_day FROM idle_attempts a WHERE a.workflow_id=$1",
           [s.version.workflowId],
         );
         expect(state.rows[0]!.state).toBe("reserved");
@@ -548,7 +548,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
       delivery.setIdleSendGuard((id) => s.scheduler.guardExecution(id));
       vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async () => {
         const r = await pool.query<{ execution_id: string }>(
-          "SELECT a.execution_id FROM idle_attempts a JOIN workflow_versions v ON v.id=a.workflow_version_id WHERE v.workflow_id=$1",
+          "SELECT a.execution_id FROM idle_attempts a WHERE a.workflow_id=$1",
           [s.version.workflowId],
         );
         const executionId = r.rows[0]!.execution_id;
@@ -638,7 +638,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
     await s.scheduler.tick();
     const row = (
       await pool.query<{ id: string }>(
-        "SELECT e.id FROM workflow_executions e JOIN workflow_versions v ON v.id=e.workflow_version_id WHERE v.workflow_id=$1",
+        "SELECT e.id FROM workflow_executions e WHERE e.workflow_id=$1",
         [s.version.workflowId],
       )
     ).rows[0]!;
@@ -676,7 +676,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
         id: string;
         context_snapshot: ConversationContextSnapshot;
       }>(
-        "SELECT e.id,e.context_snapshot FROM workflow_executions e JOIN workflow_versions v ON v.id=e.workflow_version_id WHERE v.workflow_id=$1",
+        "SELECT e.id,e.context_snapshot FROM workflow_executions e WHERE e.workflow_id=$1",
         [s.version.workflowId],
       )
     ).rows[0]!;

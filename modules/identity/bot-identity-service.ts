@@ -143,7 +143,7 @@ export class BotIdentityService {
       SELECT
         m.id AS message_id,
         d.id AS delivery_id,
-        v.workflow_id,
+        e.workflow_id,
         count(*) OVER (PARTITION BY m.id) AS match_count
       FROM messages m
       JOIN chats c ON c.id = m.chat_id
@@ -152,7 +152,6 @@ export class BotIdentityService {
        AND d.provider_chat_id = c.provider_chat_id
        AND d.provider_message_id = m.provider_message_id
       JOIN workflow_executions e ON e.id = d.execution_id
-      JOIN workflow_versions v ON v.id = e.workflow_version_id
       WHERE m.is_from_me
     ), counts AS (
       SELECT
@@ -190,14 +189,9 @@ export class BotIdentityService {
                 .onRef("d.provider_chat_id", "=", "c.provider_chat_id"),
             )
             .innerJoin("workflow_executions as e", "e.id", "d.execution_id")
-            .innerJoin(
-              "workflow_versions as v",
-              "v.id",
-              "e.workflow_version_id",
-            )
             .select("c.id")
             .distinct()
-            .where("v.workflow_id", "=", workflowId)
+            .where("e.workflow_id", "=", workflowId)
             .where("c.deleted_at", "is", null)
             .execute()
         ).map((c) => c.id)
@@ -357,7 +351,7 @@ export class BotIdentityService {
       if (!c)
         throw new ApplicationError("CHAT_NOT_FOUND", "Chat unavailable.", 404);
       const busy =
-        await sql`SELECT 1 FROM bot_attribution_jobs j WHERE j.status IN ('queued','running') AND ((j.message_id IS NOT NULL AND EXISTS(SELECT 1 FROM messages m WHERE m.id=j.message_id AND m.chat_id=${chatId})) OR (j.message_id IS NULL AND (j.workflow_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries d JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id JOIN chats c ON c.provider=d.provider AND c.provider_chat_id=d.provider_chat_id WHERE v.workflow_id=j.workflow_id AND c.id=${chatId})))) LIMIT 1`.execute(
+        await sql`SELECT 1 FROM bot_attribution_jobs j WHERE j.status IN ('queued','running') AND ((j.message_id IS NOT NULL AND EXISTS(SELECT 1 FROM messages m WHERE m.id=j.message_id AND m.chat_id=${chatId})) OR (j.message_id IS NULL AND (j.workflow_id IS NULL OR EXISTS(SELECT 1 FROM outbound_deliveries d JOIN workflow_executions e ON e.id=d.execution_id JOIN chats c ON c.provider=d.provider AND c.provider_chat_id=d.provider_chat_id WHERE e.workflow_id=j.workflow_id AND c.id=${chatId})))) LIMIT 1`.execute(
           trx,
         );
       if (busy.rows.length)
@@ -452,7 +446,7 @@ export class BotIdentityService {
             chat_id: string;
             message_index: string;
           }>(
-            `SELECT m.id,m.chat_id,m.message_index FROM messages m WHERE m.is_from_me AND m.message_index<=$1 AND ($2::uuid IS NULL OR m.id=$2) AND ($3::uuid IS NULL OR m.id>$3) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM chats c JOIN outbound_deliveries d ON d.provider=c.provider AND d.provider_chat_id=c.provider_chat_id JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id WHERE c.id=m.chat_id AND d.provider_message_id=m.provider_message_id AND v.workflow_id=$4)) ORDER BY m.id LIMIT 200`,
+            `SELECT m.id,m.chat_id,m.message_index FROM messages m WHERE m.is_from_me AND m.message_index<=$1 AND ($2::uuid IS NULL OR m.id=$2) AND ($3::uuid IS NULL OR m.id>$3) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM chats c JOIN outbound_deliveries d ON d.provider=c.provider AND d.provider_chat_id=c.provider_chat_id JOIN workflow_executions e ON e.id=d.execution_id WHERE c.id=m.chat_id AND d.provider_message_id=m.provider_message_id AND e.workflow_id=$4)) ORDER BY m.id LIMIT 200`,
             [
               job.through_index,
               job.message_id,
@@ -475,13 +469,13 @@ export class BotIdentityService {
             await db.query<{
               id: string;
               execution_id: string;
-              workflow_version_id: string;
+              workflow_revision: number;
               workflow_id: string;
               node_id: string;
               bot_identity: BotIdentity | null;
               first_nickname: string | null;
             }>(
-              `SELECT d.id,d.execution_id,e.workflow_version_id,v.workflow_id,d.node_id,d.bot_identity,i.first_nickname FROM messages m JOIN chats c ON c.id=m.chat_id JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id JOIN workflow_executions e ON e.id=d.execution_id JOIN workflow_versions v ON v.id=e.workflow_version_id LEFT JOIN workflow_bot_identities i ON i.workflow_id=v.workflow_id WHERE m.id=$1`,
+              `SELECT d.id,d.execution_id,e.workflow_revision,e.workflow_id,d.node_id,d.bot_identity,i.first_nickname FROM messages m JOIN chats c ON c.id=m.chat_id JOIN outbound_deliveries d ON d.provider=m.provider AND d.provider_chat_id=c.provider_chat_id AND d.provider_message_id=m.provider_message_id JOIN workflow_executions e ON e.id=d.execution_id LEFT JOIN workflow_bot_identities i ON i.workflow_id=e.workflow_id WHERE m.id=$1`,
               [m.id],
             )
           ).rows;
@@ -507,13 +501,13 @@ export class BotIdentityService {
           );
           const nickname = d.bot_identity?.nickname ?? d.first_nickname ?? null;
           const changed = await db.query(
-            `INSERT INTO message_bot_attributions(message_id,delivery_id,execution_id,workflow_id,workflow_version_id,node_id,nickname,identity_version,basis) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(message_id) DO UPDATE SET nickname=EXCLUDED.nickname,identity_version=EXCLUDED.identity_version,basis=EXCLUDED.basis,revision=message_bot_attributions.revision+1 WHERE message_bot_attributions.delivery_id=EXCLUDED.delivery_id AND message_bot_attributions.nickname IS NULL AND EXCLUDED.nickname IS NOT NULL RETURNING message_id`,
+            `INSERT INTO message_bot_attributions(message_id,delivery_id,execution_id,workflow_id,workflow_revision,node_id,nickname,identity_version,basis) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(message_id) DO UPDATE SET nickname=EXCLUDED.nickname,identity_version=EXCLUDED.identity_version,basis=EXCLUDED.basis,revision=message_bot_attributions.revision+1 WHERE message_bot_attributions.delivery_id=EXCLUDED.delivery_id AND message_bot_attributions.nickname IS NULL AND EXCLUDED.nickname IS NOT NULL RETURNING message_id`,
             [
               m.id,
               d.id,
               d.execution_id,
               d.workflow_id,
-              d.workflow_version_id,
+              d.workflow_revision,
               d.node_id,
               nickname,
               d.bot_identity?.nickname

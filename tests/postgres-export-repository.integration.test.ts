@@ -115,50 +115,42 @@ describe.runIf(testDatabaseUrl !== undefined)(
           ids.disabledEvent,
         ],
       );
+      const workflowDefinitionSnapshot = JSON.stringify({
+        schemaVersion: "1",
+        systemPrompt: privatePrompt,
+        secretRef: privateSecretReference,
+      });
       await pool.query(
-        `INSERT INTO workflows (id, name, status)
-         VALUES ($1, $2, 'active')`,
-        [ids.workflow, `Export fixture ${suffix}`],
-      );
-      await pool.query(
-        `INSERT INTO workflow_versions (
-           id, workflow_id, version, status, definition, published_at
-         ) VALUES ($1, $2, 1, 'published', $3::jsonb, $4)`,
+        `INSERT INTO workflows (id, name, status, revision, definition, published_at)
+         VALUES ($1, $2, 'active', 1, $3::jsonb, $4)`,
         [
-          ids.workflowVersion,
           ids.workflow,
-          JSON.stringify({
-            schemaVersion: "1",
-            systemPrompt: privatePrompt,
-            secretRef: privateSecretReference,
-          }),
+          `Export fixture ${suffix}`,
+          workflowDefinitionSnapshot,
           currentTime,
         ],
       );
       await pool.query(
-        "UPDATE workflows SET published_version_id = $2 WHERE id = $1",
-        [ids.workflow, ids.workflowVersion],
-      );
-      await pool.query(
         `INSERT INTO bot_triggers (
-           id, name, workflow_version_id, conditions, enabled
+           id, name, workflow_id, conditions, enabled
          ) VALUES ($1, $2, $3, '{}'::jsonb, FALSE)`,
-        [ids.trigger, `Export trigger ${suffix}`, ids.workflowVersion],
+        [ids.trigger, `Export trigger ${suffix}`, ids.workflow],
       );
       await pool.query(
         `INSERT INTO workflow_executions (
            id, provider, external_event_id, source_message_id, trigger_id,
-           workflow_version_id, correlation_id, status, error_summary,
+           workflow_id, workflow_revision, definition_snapshot, correlation_id, status, error_summary,
            started_at, completed_at
          ) VALUES (
-           $1, 'bluebubbles', $2, $3, $4, $5, $6, 'succeeded', $7, $8, $8
+           $1, 'bluebubbles', $2, $3, $4, $5, 1, $6::jsonb, $7, 'succeeded', $8, $9, $9
          )`,
         [
           ids.execution,
           `execution-event-${suffix}`,
           ids.enabledMessage,
           ids.trigger,
-          ids.workflowVersion,
+          ids.workflow,
+          workflowDefinitionSnapshot,
           randomUUID(),
           privateSecretReference,
           currentTime,
