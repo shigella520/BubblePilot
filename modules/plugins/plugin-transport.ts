@@ -10,12 +10,10 @@ import type { ApprovedTool } from "./plugin-types.js";
  * tool. The anchor carries the approval, opens the MCP session used for
  * tickets, and is re-checked before every transfer.
  *
- * Servers declare explicit `kind`, `anchorTool`, `workspacePrefix`,
- * `requiredTools`, and `fileTypes`/`mimeTypes` metadata. Legacy v1 servers
- * that omit `kind` / `anchorTool` / `requiredTools` are normalized to the same
- * structure during transition.
+ * Servers must declare explicit `kind`, `anchorTool`, `workspacePrefix`,
+ * `requiredTools`, and `fileTypes`/`mimeTypes` metadata. Missing or malformed
+ * declarations fail closed.
  */
-export const sandboxAnchorTool = "prepare_sandbox";
 export const sandboxWorkspacePrefix = "/workspace/";
 export const generatorMimeTypes = [
   "image/png",
@@ -30,7 +28,7 @@ export interface TransportCapability {
   kind: TransportKind;
   anchorTool: string;
   workspacePrefix: string;
-  requiredTools?: string[];
+  requiredTools: string[];
   mimeTypes?: GeneratorMimeType[];
   fileTypes?: ReplyFileType[];
 }
@@ -38,11 +36,7 @@ export interface TransportCapability {
 const toolName = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
 const generatorPrefix = /^\/workspace\/[a-z0-9][a-z0-9-]{0,31}\/$/u;
 
-function parseRequiredTools(
-  raw: unknown,
-  anchorTool: string,
-): string[] | null | undefined {
-  if (raw === undefined) return undefined;
+function parseRequiredTools(raw: unknown, anchorTool: string): string[] | null {
   if (
     !Array.isArray(raw) ||
     raw.length === 0 ||
@@ -57,10 +51,9 @@ function parseRequiredTools(
 
 function parseFileTypes(
   raw: unknown,
-  allowed: boolean,
+  required: boolean,
 ): ReplyFileType[] | null | undefined {
-  if (raw === undefined) return undefined;
-  if (!allowed) return null;
+  if (!required) return raw === undefined ? undefined : null;
   if (
     !Array.isArray(raw) ||
     raw.length === 0 ||
@@ -80,60 +73,37 @@ export function parseTransportCapability(
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
   if (v.version !== 1) return null;
-  if (v.kind !== undefined && v.kind !== "sandbox" && v.kind !== "generator")
+  if (v.kind !== "sandbox" && v.kind !== "generator") return null;
+  if (typeof v.anchorTool !== "string" || !toolName.test(v.anchorTool))
     return null;
 
-  const declaredKind = v.kind;
-  const isLegacySandbox =
-    declaredKind === undefined && v.anchorTool === undefined;
-  const kind: TransportKind =
-    declaredKind ?? (isLegacySandbox ? "sandbox" : "generator");
+  const requiredTools = parseRequiredTools(v.requiredTools, v.anchorTool);
+  if (!requiredTools) return null;
+  const fileTypes = parseFileTypes(v.fileTypes, options.fileTypes === true);
+  if (fileTypes === null) return null;
 
-  if (kind === "sandbox") {
-    if (isLegacySandbox) {
-      if (v.workspacePrefix !== undefined || v.mimeTypes !== undefined)
-        return null;
-    }
-    const anchorTool =
-      v.anchorTool === undefined ? sandboxAnchorTool : v.anchorTool;
-    const workspacePrefix =
-      v.workspacePrefix === undefined
-        ? sandboxWorkspacePrefix
-        : v.workspacePrefix;
+  if (v.kind === "sandbox") {
     if (
-      typeof anchorTool !== "string" ||
-      !toolName.test(anchorTool) ||
-      workspacePrefix !== sandboxWorkspacePrefix ||
+      v.workspacePrefix !== sandboxWorkspacePrefix ||
       v.mimeTypes !== undefined
     )
       return null;
-    const requiredTools = parseRequiredTools(v.requiredTools, anchorTool);
-    if (requiredTools === null) return null;
-    const fileTypes = parseFileTypes(v.fileTypes, options.fileTypes === true);
-    if (fileTypes === null) return null;
     return {
       version: 1,
       kind: "sandbox",
-      anchorTool,
-      workspacePrefix,
-      ...(requiredTools ? { requiredTools } : {}),
+      anchorTool: v.anchorTool,
+      workspacePrefix: sandboxWorkspacePrefix,
+      requiredTools,
       ...(fileTypes ? { fileTypes } : {}),
     };
   }
 
-  // Generator target: explicit anchor tool and dedicated /workspace/<name>/ prefix.
+  // Generator target: dedicated /workspace/<name>/ prefix.
   if (
-    typeof v.anchorTool !== "string" ||
-    !toolName.test(v.anchorTool) ||
-    v.anchorTool === sandboxAnchorTool ||
     typeof v.workspacePrefix !== "string" ||
     !generatorPrefix.test(v.workspacePrefix)
   )
     return null;
-  const requiredTools = parseRequiredTools(v.requiredTools, v.anchorTool);
-  if (requiredTools === null) return null;
-  const fileTypes = parseFileTypes(v.fileTypes, options.fileTypes === true);
-  if (fileTypes === null) return null;
   let mimeTypes: GeneratorMimeType[] | undefined;
   if (options.mimeTypes) {
     if (
@@ -153,19 +123,19 @@ export function parseTransportCapability(
     kind: "generator",
     anchorTool: v.anchorTool,
     workspacePrefix: v.workspacePrefix,
-    ...(requiredTools ? { requiredTools } : {}),
+    requiredTools,
     ...(mimeTypes ? { mimeTypes } : {}),
     ...(fileTypes ? { fileTypes } : {}),
   };
 }
 
-export function transportKind(anchor: ApprovedTool): TransportKind {
+export function transportKind(anchor: ApprovedTool): TransportKind | null {
   if (
     anchor.transportKind === "sandbox" ||
     anchor.transportKind === "generator"
   )
     return anchor.transportKind;
-  return anchor.definition.name === sandboxAnchorTool ? "sandbox" : "generator";
+  return null;
 }
 
 export function transportWorkspacePrefix(anchor: ApprovedTool): string {
@@ -181,11 +151,7 @@ export function requiredTransportTools(
     purpose === "export"
       ? anchor.transportExportRequiredTools
       : anchor.transportAttachmentRequiredTools;
-  if (declared && declared.length > 0) return [...declared];
-  if (transportKind(anchor) === "generator") return [anchor.definition.name];
-  return purpose === "export"
-    ? [sandboxAnchorTool, "run_command"]
-    : [sandboxAnchorTool, "run_command", "read_file", "write_file"];
+  return declared && declared.length > 0 ? [...declared] : [];
 }
 
 export { routeWorkspacePath } from "../shared/workspace-path.js";

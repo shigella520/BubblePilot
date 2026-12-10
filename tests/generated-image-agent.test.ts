@@ -115,7 +115,22 @@ it.each(
       server: "fixture",
       hash: name,
       ...(name === "prepare_sandbox"
-        ? { imageExportVersion: 1 as const, fileExportVersion: 1 as const }
+        ? {
+            fileExportVersion: 1 as const,
+            transportKind: "sandbox" as const,
+            transportExportRequiredTools: ["prepare_sandbox", "run_command"],
+            exportFileTypes: [
+              "png",
+              "jpeg",
+              "gif",
+              "pdf",
+              "xlsx",
+              "csv",
+              "txt",
+              "md",
+              "zip",
+            ],
+          }
         : {}),
       definition: {
         name,
@@ -455,7 +470,6 @@ it.each(
       command,
     });
     expect(exportImage).toHaveBeenCalledOnce();
-    expect(exportImage.mock.calls[0]?.[2]).toBe(fileFormat !== "png");
     expect(discard).toHaveBeenCalledWith(
       expect.any(String),
       exportFails ? undefined : artifact.id,

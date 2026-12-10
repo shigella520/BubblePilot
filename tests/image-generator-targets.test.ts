@@ -399,7 +399,6 @@ describe("multi-target reply attachments", () => {
     expect(generator.export).toHaveBeenCalledWith(
       "/workspace/image-gen/out/a.png",
       expect.anything(),
-      false,
     );
     expect(save.mock.calls[0]![0]).toMatchObject({
       pluginId: generatorPlugin,
@@ -413,7 +412,6 @@ describe("multi-target reply attachments", () => {
     expect(sandbox.export).toHaveBeenCalledWith(
       "/workspace/report.pdf",
       expect.anything(),
-      true,
     );
     expect(save.mock.calls[1]![0]).toMatchObject({ pluginId: sandboxPlugin });
     // A PDF under the generator namespace is not allowed there.

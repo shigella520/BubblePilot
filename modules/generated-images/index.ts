@@ -5,10 +5,8 @@ export {
   fileExportProtocol,
   generatedFileLimits,
   generatedImageLimits,
-  imageExportProtocol,
   imageGenerationSchema,
   imageReplySchema,
-  needsFileExport,
   replyAttachmentsEnabled,
   replyFileTypes,
 } from "./image-policy.js";

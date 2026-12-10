@@ -51,8 +51,17 @@ const plugin = (id: string, tools: ApprovedTool[]): InstalledPlugin => ({
 
 const sandbox = plugin("sandbox", [
   tool("prepare_sandbox", {
-    imageExportVersion: 1,
+    fileExportVersion: 1,
     attachmentTransferVersion: 1,
+    transportKind: "sandbox",
+    exportFileTypes: ["png"],
+    transportExportRequiredTools: ["prepare_sandbox", "run_command"],
+    transportAttachmentRequiredTools: [
+      "prepare_sandbox",
+      "run_command",
+      "read_file",
+      "write_file",
+    ],
   }),
   tool("run_command"),
   tool("read_file"),
@@ -60,8 +69,12 @@ const sandbox = plugin("sandbox", [
 ]);
 const generator = plugin("generator", [
   tool("generate_image", {
-    imageExportVersion: 1,
+    fileExportVersion: 1,
     attachmentTransferVersion: 1,
+    transportKind: "generator",
+    exportFileTypes: ["png"],
+    transportExportRequiredTools: ["generate_image"],
+    transportAttachmentRequiredTools: ["generate_image"],
     transportWorkspacePrefix: "/workspace/image-gen/",
     attachmentMimeTypes: ["image/png", "image/jpeg", "image/webp"],
   }),
@@ -69,15 +82,21 @@ const generator = plugin("generator", [
 ]);
 
 describe("transport capability declarations", () => {
-  it("treats a declaration without anchorTool as a sandbox", () => {
-    expect(parseTransportCapability({ version: 1, fileBytes: 1 })).toEqual({
-      version: 1,
-      kind: "sandbox",
-      anchorTool: "prepare_sandbox",
-      workspacePrefix: "/workspace/",
-    });
+  it("fails closed when legacy declarations omit explicit kind, anchorTool, or requiredTools", () => {
+    expect(parseTransportCapability({ version: 1, fileBytes: 1 })).toBeNull();
+    expect(
+      parseTransportCapability(
+        {
+          version: 1,
+          anchorTool: "generate_image",
+          workspacePrefix: "/workspace/image-gen/",
+          mimeTypes: ["image/png"],
+        },
+        { mimeTypes: true },
+      ),
+    ).toBeNull();
   });
-  it("accepts explicit v2 sandbox and generator declarations with requiredTools and fileTypes", () => {
+  it("accepts explicit sandbox and generator declarations with requiredTools and fileTypes", () => {
     expect(
       parseTransportCapability(
         {
@@ -124,8 +143,10 @@ describe("transport capability declarations", () => {
       parseTransportCapability(
         {
           version: 1,
+          kind: "generator",
           anchorTool: "generate_image",
           workspacePrefix: "/workspace/image-gen/",
+          requiredTools: ["generate_image"],
           mimeTypes: ["image/png", "image/jpeg"],
         },
         { mimeTypes: true },
@@ -135,24 +156,71 @@ describe("transport capability declarations", () => {
       kind: "generator",
       anchorTool: "generate_image",
       workspacePrefix: "/workspace/image-gen/",
+      requiredTools: ["generate_image"],
       mimeTypes: ["image/png", "image/jpeg"],
     });
   });
   it("fails closed on malformed or escalating declarations", () => {
     for (const value of [
       { version: 2 },
-      { version: 1, workspacePrefix: "/workspace/x/" },
+      { version: 1, kind: "sandbox", workspacePrefix: "/workspace/x/" },
       {
         version: 1,
+        kind: "sandbox",
         anchorTool: "prepare_sandbox",
         workspacePrefix: "/workspace/x/",
+        requiredTools: ["prepare_sandbox"],
       },
-      { version: 1, anchorTool: "gen", workspacePrefix: "/workspace/" },
-      { version: 1, anchorTool: "gen", workspacePrefix: "/workspace/../etc/" },
-      { version: 1, anchorTool: "gen", workspacePrefix: "/tmp/gen/" },
-      { version: 1, anchorTool: "gen", workspacePrefix: "/workspace/Gen/" },
+      {
+        version: 1,
+        kind: "generator",
+        anchorTool: "gen",
+        workspacePrefix: "/workspace/",
+        requiredTools: ["gen"],
+      },
+      {
+        version: 1,
+        kind: "generator",
+        anchorTool: "gen",
+        workspacePrefix: "/workspace/../etc/",
+        requiredTools: ["gen"],
+      },
+      {
+        version: 1,
+        kind: "generator",
+        anchorTool: "gen",
+        workspacePrefix: "/tmp/gen/",
+        requiredTools: ["gen"],
+      },
+      {
+        version: 1,
+        kind: "generator",
+        anchorTool: "gen",
+        workspacePrefix: "/workspace/Gen/",
+        requiredTools: ["gen"],
+      },
+      {
+        version: 1,
+        kind: "generator",
+        anchorTool: "gen",
+        workspacePrefix: "/workspace/gen/",
+        requiredTools: ["other_tool"],
+      },
     ])
       expect(parseTransportCapability(value)).toBeNull();
+    // fileTypes is mandatory when options.fileTypes is true
+    expect(
+      parseTransportCapability(
+        {
+          version: 1,
+          kind: "sandbox",
+          anchorTool: "prepare_sandbox",
+          workspacePrefix: "/workspace/",
+          requiredTools: ["prepare_sandbox"],
+        },
+        { fileTypes: true },
+      ),
+    ).toBeNull();
     for (const mimeTypes of [
       [],
       ["image/heic"],
@@ -163,8 +231,10 @@ describe("transport capability declarations", () => {
         parseTransportCapability(
           {
             version: 1,
+            kind: "generator",
             anchorTool: "gen",
             workspacePrefix: "/workspace/gen/",
+            requiredTools: ["gen"],
             mimeTypes,
           },
           { mimeTypes: true },
@@ -172,12 +242,18 @@ describe("transport capability declarations", () => {
       ).toBeNull();
     // Export capabilities never carry MIME allowlists.
     expect(
-      parseTransportCapability({
-        version: 1,
-        anchorTool: "gen",
-        workspacePrefix: "/workspace/gen/",
-        mimeTypes: ["image/png"],
-      }),
+      parseTransportCapability(
+        {
+          version: 1,
+          kind: "generator",
+          anchorTool: "gen",
+          workspacePrefix: "/workspace/gen/",
+          requiredTools: ["gen"],
+          fileTypes: ["png"],
+          mimeTypes: ["image/png"],
+        },
+        { fileTypes: true },
+      ),
     ).toBeNull();
   });
 });

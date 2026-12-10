@@ -1,10 +1,8 @@
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import {
-  imageExportProtocol,
   fileExportProtocol,
   generatedFileLimits,
-  generatedImageLimits,
   GeneratedImageError,
 } from "../generated-images/index.js";
 import { attachmentProtocol } from "../attachments/index.js";
@@ -116,30 +114,21 @@ export class PluginMcp {
       },
     );
   }
-  imageExportVersion() {
-    return this.capability(imageExportProtocol) ? 1 : null;
+  fileExportCapability() {
+    return this.capability(fileExportProtocol);
   }
   fileExportVersion() {
-    return this.capability(fileExportProtocol) ? 1 : null;
+    return this.fileExportCapability() ? 1 : null;
   }
-  async exportImage(
-    path: string,
-    signal: AbortSignal,
-    file = false,
-  ): Promise<Buffer> {
-    const hasFileExport = this.fileExportVersion() === 1;
-    const hasLegacyImageExport = this.imageExportVersion() === 1;
-    const useFileEndpoint = hasFileExport;
+  async exportImage(path: string, signal: AbortSignal): Promise<Buffer> {
     if (
-      (!hasFileExport && (file || !hasLegacyImageExport)) ||
+      this.fileExportVersion() !== 1 ||
       !this.transport?.sessionId ||
       !this.binaryFetch ||
       !this.connectionUrl
     )
       throw new GeneratedImageError("IMAGE_EXPORT_UNSUPPORTED");
-    const url =
-      this.connectionUrl.replace(/\/$/u, "") +
-      (useFileEndpoint ? "/file-exports" : "/image-exports");
+    const url = this.connectionUrl.replace(/\/$/u, "") + "/file-exports";
     const headers = {
       ...this.authHeaders,
       "mcp-session-id": this.transport.sessionId,
@@ -190,8 +179,7 @@ export class PluginMcp {
     if (
       !Number.isSafeInteger(length) ||
       length < 1 ||
-      length >
-        (file ? generatedFileLimits.bytes : generatedImageLimits.bytes) ||
+      length > generatedFileLimits.bytes ||
       !expected ||
       !/^[a-f0-9]{64}$/.test(expected)
     ) {
@@ -410,10 +398,9 @@ export class PluginMcp {
         compileMcpSchema(tool.inputSchema);
         if (tool.outputSchema) compileMcpSchema(tool.outputSchema);
         const file = this.capability(fileExportProtocol);
-        const image = this.capability(imageExportProtocol);
         const attachment = this.capability(attachmentProtocol);
         // Each capability binds only to its declared anchor tool.
-        const anchored = [file, image, attachment].filter(
+        const anchored = [file, attachment].filter(
           (c) => c?.anchorTool === tool.name,
         );
         const prefixes = new Set(anchored.map((c) => c!.workspacePrefix));
@@ -422,39 +409,28 @@ export class PluginMcp {
           pluginError("TRANSPORT_CAPABILITY_INVALID");
         const workspacePrefix = [...prefixes][0];
         const declaredKind = [...kinds][0];
-        const exportCap =
-          file?.anchorTool === tool.name
-            ? file
-            : image?.anchorTool === tool.name
-              ? image
-              : null;
         const baseTool: ApprovedTool = {
           ...(file?.anchorTool === tool.name
-            ? { fileExportVersion: 1 as const }
-            : {}),
-          ...(image?.anchorTool === tool.name
-            ? { imageExportVersion: 1 as const }
-            : {}),
-          ...(attachment?.anchorTool === tool.name
-            ? { attachmentTransferVersion: 1 as const }
-            : {}),
-          ...(declaredKind ? { transportKind: declaredKind } : {}),
-          ...(exportCap?.requiredTools
-            ? { transportExportRequiredTools: [...exportCap.requiredTools] }
-            : {}),
-          ...(attachment?.anchorTool === tool.name && attachment.requiredTools
             ? {
-                transportAttachmentRequiredTools: [...attachment.requiredTools],
+                fileExportVersion: 1 as const,
+                transportExportRequiredTools: [...file.requiredTools],
+                ...(file.fileTypes
+                  ? { exportFileTypes: [...file.fileTypes] }
+                  : {}),
               }
             : {}),
-          ...(file?.anchorTool === tool.name && file.fileTypes
-            ? { exportFileTypes: [...file.fileTypes] }
+          ...(attachment?.anchorTool === tool.name
+            ? {
+                attachmentTransferVersion: 1 as const,
+                transportAttachmentRequiredTools: [...attachment.requiredTools],
+                ...(attachment.mimeTypes
+                  ? { attachmentMimeTypes: [...attachment.mimeTypes] }
+                  : {}),
+              }
             : {}),
+          ...(declaredKind ? { transportKind: declaredKind } : {}),
           ...(workspacePrefix && workspacePrefix !== sandboxWorkspacePrefix
             ? { transportWorkspacePrefix: workspacePrefix }
-            : {}),
-          ...(attachment?.anchorTool === tool.name && attachment.mimeTypes
-            ? { attachmentMimeTypes: [...attachment.mimeTypes] }
             : {}),
           // Read-only tools never need ordering, whatever they declare.
           ...(tool._meta?.[orderingMetaKey] === "chat" &&

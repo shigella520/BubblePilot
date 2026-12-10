@@ -1,5 +1,4 @@
 import { z } from "zod";
-export const imageExportProtocol = "io.bubblepilot/image-export";
 export const fileExportProtocol = "io.bubblepilot/file-export";
 export const replyFileTypes = [
   "png",
@@ -76,9 +75,6 @@ export function allowedReplyFileTypes(
   config: ImageReply,
 ): readonly ReplyFileType[] {
   return config.allowedTypes ?? ["png"];
-}
-export function needsFileExport(config: ImageReply) {
-  return allowedReplyFileTypes(config).some((type) => type !== "png");
 }
 export interface GeneratedImageRef {
   id: string;

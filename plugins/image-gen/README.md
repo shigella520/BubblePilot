@@ -18,20 +18,25 @@
 | `edit_image` | `prompt`、`images`（1～4 个本会话路径：导入的附件或之前的输出），可选 `size`、`quality`。返回新的 PNG 路径 |
 | `view_image` | 有界静态预览（与 OpenSandbox 相同的元数据与上限），用于发送前自检 |
 
-`experimental` 能力（BubblePilot 按 `anchorTool` 识别为生成器目标）：
+`experimental` 能力（BubblePilot 按显式 `kind` / `anchorTool` / `requiredTools` / `fileTypes` 识别为生成器目标）：
 
 ```json
 {
-  "io.bubblepilot/image-export": { "version": 1, "fileBytes": 8388608, "anchorTool": "generate_image", "workspacePrefix": "/workspace/image-gen/" },
-  "io.bubblepilot/attachments": {
-    "version": 1, "fileBytes": 20971520, "files": 5, "totalBytes": 52428800,
+  "io.bubblepilot/file-export": {
+    "version": 1, "kind": "generator", "fileBytes": 8388608,
     "anchorTool": "generate_image", "workspacePrefix": "/workspace/image-gen/",
+    "requiredTools": ["generate_image"], "fileTypes": ["png"]
+  },
+  "io.bubblepilot/attachments": {
+    "version": 1, "kind": "generator", "fileBytes": 20971520, "files": 5, "totalBytes": 52428800,
+    "anchorTool": "generate_image", "workspacePrefix": "/workspace/image-gen/",
+    "requiredTools": ["generate_image"],
     "mimeTypes": ["image/png", "image/jpeg", "image/webp"]
   }
 }
 ```
 
-- 附件导入与图片导出的端点、票据和错误代码与 OpenSandbox 一致：`/mcp/attachments(/tickets)`、`/mcp/image-exports(/tickets)`；票据绑定 `mcp-session-id`、单次有效、导出 30 秒过期，同时最多 4 张。不提供 `file-export`，只导出 PNG。
+- 附件导入与图片导出的端点、票据和错误代码与 OpenSandbox 一致：`/mcp/attachments(/tickets)`、`/mcp/file-exports(/tickets)`；票据绑定 `mcp-session-id`、单次有效、导出 30 秒过期，同时最多 4 张；通过 `fileTypes: ["png"]` 限定只导出 PNG。
 - 导入按文件内容识别格式，名单外的内容返回 `attachment_type_unsupported`，不会写入工作区；HEIC 须由 BubblePilot 先转换。
 - 工作区只在内存中，按 MCP 会话隔离；会话结束、超时（默认 15 分钟）或删除时立即清空，不持久化用户图片或生成结果。
 

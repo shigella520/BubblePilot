@@ -190,7 +190,10 @@ it("requires separate saved file-export approval before broadening PNG-only work
       tools: [
         {
           server: "sandbox",
-          imageExportVersion: 1,
+          fileExportVersion: 1,
+          transportKind: "sandbox",
+          transportExportRequiredTools: ["prepare_sandbox", "run_command"],
+          exportFileTypes: ["png"],
           definition: { name: "prepare_sandbox" },
         },
         { server: "sandbox", definition: { name: "run_command" } },
@@ -206,7 +209,7 @@ it("requires separate saved file-export approval before broadening PNG-only work
   expect(() =>
     assertImageExportBinding([plugin], { ...config, allowedTypes: ["gif"] }),
   ).toThrow("IMAGE_EXPORT_TARGET_UNAVAILABLE");
-  plugin.config.tools[0]!.fileExportVersion = 1;
+  plugin.config.tools[0]!.exportFileTypes = ["png", "gif", "pdf"];
   expect(imageExportTargets([plugin])[0]?.fileTypes).toContain("gif");
   expect(() =>
     assertImageExportBinding([plugin], { ...config, allowedTypes: ["gif"] }),

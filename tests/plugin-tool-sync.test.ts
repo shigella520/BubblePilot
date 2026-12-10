@@ -26,8 +26,16 @@ describe("approved tool compatibility", () => {
     const upgraded: ApprovedTool = {
       ...previous,
       attachmentTransferVersion: 1,
-      imageExportVersion: 1,
       fileExportVersion: 1,
+      transportKind: "sandbox",
+      exportFileTypes: ["png", "pdf"],
+      transportExportRequiredTools: ["prepare_sandbox", "run_command"],
+      transportAttachmentRequiredTools: [
+        "prepare_sandbox",
+        "run_command",
+        "read_file",
+        "write_file",
+      ],
     };
     expect(compareTools(previous, upgraded).kind).toBe("unchanged");
     expect(compareTools(upgraded, previous).kind).toBe("unchanged");
@@ -45,20 +53,28 @@ describe("approved tool compatibility", () => {
       "Prepare an isolated fictional sandbox.",
     );
     expect(merged.attachmentTransferVersion).toBeUndefined();
-    expect(merged.imageExportVersion).toBeUndefined();
     expect(merged.fileExportVersion).toBeUndefined();
+    expect(merged.transportKind).toBeUndefined();
+    expect(merged.exportFileTypes).toBeUndefined();
 
     const approvedWithAttachment: ApprovedTool = {
       ...previous,
       attachmentTransferVersion: 1,
+      transportKind: "sandbox",
+      transportAttachmentRequiredTools: ["prepare_sandbox", "run_command"],
     };
     const mergedKeepingExisting = mergeSyncedTool(
       approvedWithAttachment,
       compatibleNext,
     );
     expect(mergedKeepingExisting.attachmentTransferVersion).toBe(1);
-    expect(mergedKeepingExisting.imageExportVersion).toBeUndefined();
+    expect(mergedKeepingExisting.transportKind).toBe("sandbox");
+    expect(mergedKeepingExisting.transportAttachmentRequiredTools).toEqual([
+      "prepare_sandbox",
+      "run_command",
+    ]);
     expect(mergedKeepingExisting.fileExportVersion).toBeUndefined();
+    expect(mergedKeepingExisting.exportFileTypes).toBeUndefined();
   });
   it("accepts legacy hashes, description edge whitespace and object key order", () => {
     const a = tool(),
