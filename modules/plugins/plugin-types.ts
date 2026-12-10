@@ -52,6 +52,11 @@ export interface ApprovedTool {
   imageExportVersion?: 1;
   fileExportVersion?: 1;
   attachmentTransferVersion?: 1;
+  /** Explicit v2 transport metadata declared by the MCP server. */
+  transportKind?: "sandbox" | "generator";
+  transportExportRequiredTools?: string[];
+  transportAttachmentRequiredTools?: string[];
+  exportFileTypes?: string[];
   /** Generator anchors only: dedicated workspace namespace, e.g. /workspace/image-gen/. */
   transportWorkspacePrefix?: string;
   /** Generator anchors only: attachment MIME types the target accepts. */

@@ -80,6 +80,6 @@ export function findAttachmentTarget(
 export function assertAttachmentBinding(
   plugins: readonly InstalledPlugin[],
   config: AttachmentHandling,
-) {
-  findAttachmentTarget(plugins, config, "sandbox");
+): AttachmentTarget {
+  return findAttachmentTarget(plugins, config, "sandbox");
 }

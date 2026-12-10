@@ -72,8 +72,51 @@ describe("transport capability declarations", () => {
   it("treats a declaration without anchorTool as a sandbox", () => {
     expect(parseTransportCapability({ version: 1, fileBytes: 1 })).toEqual({
       version: 1,
+      kind: "sandbox",
       anchorTool: "prepare_sandbox",
       workspacePrefix: "/workspace/",
+    });
+  });
+  it("accepts explicit v2 sandbox and generator declarations with requiredTools and fileTypes", () => {
+    expect(
+      parseTransportCapability(
+        {
+          version: 1,
+          kind: "sandbox",
+          anchorTool: "prepare_sandbox",
+          workspacePrefix: "/workspace/",
+          requiredTools: ["prepare_sandbox", "run_command"],
+          fileTypes: ["png", "pdf"],
+        },
+        { fileTypes: true },
+      ),
+    ).toEqual({
+      version: 1,
+      kind: "sandbox",
+      anchorTool: "prepare_sandbox",
+      workspacePrefix: "/workspace/",
+      requiredTools: ["prepare_sandbox", "run_command"],
+      fileTypes: ["png", "pdf"],
+    });
+    expect(
+      parseTransportCapability(
+        {
+          version: 1,
+          kind: "generator",
+          anchorTool: "generate_image",
+          workspacePrefix: "/workspace/image-gen/",
+          requiredTools: ["generate_image"],
+          fileTypes: ["png"],
+        },
+        { fileTypes: true },
+      ),
+    ).toEqual({
+      version: 1,
+      kind: "generator",
+      anchorTool: "generate_image",
+      workspacePrefix: "/workspace/image-gen/",
+      requiredTools: ["generate_image"],
+      fileTypes: ["png"],
     });
   });
   it("accepts a generator anchor with its own namespace and image types", () => {
@@ -89,6 +132,7 @@ describe("transport capability declarations", () => {
       ),
     ).toEqual({
       version: 1,
+      kind: "generator",
       anchorTool: "generate_image",
       workspacePrefix: "/workspace/image-gen/",
       mimeTypes: ["image/png", "image/jpeg"],

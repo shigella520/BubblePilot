@@ -712,7 +712,7 @@ export class PluginService {
   }
   async assertImageExportAvailable(ids: string[], config: ImageReply) {
     const plugins = await Promise.all(ids.map((id) => this.get(id)));
-    assertImageExportBinding(plugins, config);
+    const target = assertImageExportBinding(plugins, config);
     const p = plugins.find((p) => p.id === config.pluginId)!;
     const client = new PluginMcp(this.trustedHosts);
     try {
@@ -728,7 +728,7 @@ export class PluginService {
         client,
         p,
         config.server,
-        "prepare_sandbox",
+        target.anchorTool,
         "export",
         "IMAGE_EXPORT_TOOL_REVIEW_REQUIRED",
       );
@@ -738,7 +738,7 @@ export class PluginService {
   }
   async assertAttachmentAvailable(ids: string[], config: AttachmentHandling) {
     const plugins = await Promise.all(ids.map((id) => this.get(id)));
-    assertAttachmentBinding(plugins, config);
+    const target = assertAttachmentBinding(plugins, config);
     const plugin = plugins.find((p) => p.id === config.pluginId)!;
     const client = new PluginMcp(this.trustedHosts);
     try {
@@ -749,7 +749,7 @@ export class PluginService {
         client,
         plugin,
         config.server,
-        "prepare_sandbox",
+        target.anchorTool,
         "attachment",
         "ATTACHMENT_TOOL_REVIEW_REQUIRED",
       );
@@ -776,7 +776,10 @@ export class PluginService {
     const client = new PluginMcp(this.trustedHosts);
     try {
       await client.connect(plugin.config.connections[binding.server]!);
-      if (client.attachmentVersion() !== 1 || client.imageExportVersion() !== 1)
+      if (
+        client.attachmentVersion() !== 1 ||
+        (client.fileExportVersion() !== 1 && client.imageExportVersion() !== 1)
+      )
         pluginError("IMAGE_GENERATION_TARGET_UPGRADE_REQUIRED", 409);
       await this.assertTransportToolsUnchanged(
         client,

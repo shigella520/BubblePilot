@@ -58,11 +58,13 @@ export function mergeSyncedTool(
     attachmentTransferVersion: _a,
     imageExportVersion: _i,
     fileExportVersion: _f,
+    exportFileTypes: _ft,
     ...synced
   } = next;
   void _a;
   void _i;
   void _f;
+  void _ft;
   return {
     ...synced,
     ...(approved.attachmentTransferVersion !== undefined
@@ -73,6 +75,9 @@ export function mergeSyncedTool(
       : {}),
     ...(approved.fileExportVersion !== undefined
       ? { fileExportVersion: approved.fileExportVersion }
+      : {}),
+    ...(approved.exportFileTypes !== undefined
+      ? { exportFileTypes: [...approved.exportFileTypes] }
       : {}),
   };
 }

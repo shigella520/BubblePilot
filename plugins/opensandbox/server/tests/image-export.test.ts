@@ -6,10 +6,8 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createMcpHttp } from "../src/http.js";
 import { fixture } from "./support.js";
 import { imageExportCommand, readImageResponse } from "../src/image-export.js";
-it.each([false, true])(
-  "authenticates export tickets, binds session and consumes once, generic=%s",
-  async (file) => {
-    const exportPath = file ? "/file-exports" : "/image-exports";
+it("authenticates unified file-export tickets, binds session and consumes once", async () => {
+  const exportPath = "/file-exports";
     const { pool, backend } = fixture(2, 600000);
     const original = backend.create;
     const bytes = Buffer.from("fictional-png-transport");
@@ -43,9 +41,15 @@ it.each([false, true])(
       };
       expect(
         a.client.getServerCapabilities()?.experimental?.[
-          "io.bubblepilot/image-export"
+          "io.bubblepilot/file-export"
         ],
-      ).toMatchObject({ version: 1 });
+      ).toMatchObject({
+        version: 1,
+        kind: "sandbox",
+        anchorTool: "prepare_sandbox",
+        workspacePrefix: "/workspace/",
+        requiredTools: ["prepare_sandbox", "run_command"],
+      });
       expect(
         (
           await fetch(url + exportPath + "/tickets", {
@@ -78,12 +82,12 @@ it.each([false, true])(
         await readImageResponse(response, new AbortController().signal),
       ).toEqual(bytes);
       expect(exported).toHaveBeenCalledOnce();
-      expect(exported.mock.calls[0]?.[2]).toBe(file);
+      expect(exported.mock.calls[0]?.[2]).toBe(true);
       expect(
         a.client.getServerCapabilities()?.experimental?.[
-          "io.bubblepilot/file-export"
+          "io.bubblepilot/image-export"
         ],
-      ).toMatchObject({ version: 1 });
+      ).toBeUndefined();
       expect((await send(a.transport.sessionId!)).status).toBe(403);
       expect(
         (

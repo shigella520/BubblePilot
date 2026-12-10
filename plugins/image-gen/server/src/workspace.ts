@@ -10,7 +10,7 @@ import {
 
 export const workspacePrefix = "/workspace/image-gen/";
 export const attachmentProtocol = "io.bubblepilot/attachments";
-export const imageExportProtocol = "io.bubblepilot/image-export";
+export const fileExportProtocol = "io.bubblepilot/file-export";
 
 /** Same rule as OpenSandbox's imageExportPath, narrowed to this plugin's prefix. */
 export function validWorkspacePath(path: string) {
