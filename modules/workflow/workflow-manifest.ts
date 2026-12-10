@@ -5,7 +5,6 @@ import { z, type ZodError } from "zod";
 import { hashJson } from "../shared/canonical-json.js";
 import type { WorkflowDefinition } from "./workflow-definition.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
-import { validateWorkflowGraph } from "./workflow-graph.js";
 
 export const workflowManifestKind = "BubblePilotWorkflow" as const;
 export const workflowManifestApiVersion = "bubblepilot.io/v1" as const;
@@ -65,7 +64,6 @@ export const workflowManifestSchema = z
         maxSteps: z.number().int().min(1).max(128).default(64),
         startNodeId: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
         nodes: z.array(manifestNodeSchema).min(1).max(64),
-        edges: z.array(z.record(z.string(), z.unknown())).max(256).optional(),
       })
       .strict(),
     bindings: z
@@ -138,7 +136,7 @@ function requiredRouteCapabilities(
 ): WorkflowCapability[] {
   const config = node.config as Record<string, unknown> | undefined;
   const capabilities: WorkflowCapability[] = ["text"];
-  if (config?.webSearch === "auto" || config?.webSearch === "required") {
+  if (config?.webSearch === "auto") {
     capabilities.push(
       resource?.capabilities.includes("hosted-search")
         ? "hosted-search"
@@ -209,15 +207,32 @@ export function exportWorkflowManifest(input: {
 
   for (const node of nodes) {
     const config = clone((node.config ?? {}) as Record<string, unknown>);
-    if (node.type === "ai-chat" && typeof config.providerRouteId === "string") {
-      const resource = input.catalog.aiRoutes.find(
-        (item) => item.id === config.providerRouteId,
-      );
-      config.providerRouteRef = routeRef(
-        config.providerRouteId,
-        requiredRouteCapabilities(node, resource),
-      );
-      delete config.providerRouteId;
+    if (node.type === "ai-chat") {
+      if (typeof config.providerRouteId === "string") {
+        const resource = input.catalog.aiRoutes.find(
+          (item) => item.id === config.providerRouteId,
+        );
+        config.providerRouteRef = routeRef(
+          config.providerRouteId,
+          requiredRouteCapabilities(node, resource),
+        );
+        delete config.providerRouteId;
+      }
+      if (input.mode === "portable") {
+        delete config.pluginIds;
+        delete config.imageReply;
+        delete config.imageGeneration;
+        delete config.attachmentHandling;
+      }
+    }
+    if (
+      input.mode === "portable" &&
+      node.inputs &&
+      typeof node.inputs === "object"
+    ) {
+      const inputs = clone(node.inputs as Record<string, unknown>);
+      delete inputs.generatedImage;
+      node.inputs = inputs;
     }
     if (node.type === "message-trigger" && Array.isArray(config.chatIds)) {
       config.chatRefs = config.chatIds
@@ -270,9 +285,6 @@ export function exportWorkflowManifest(input: {
       maxSteps: definition.maxSteps ?? 64,
       startNodeId: definition.startNodeId,
       nodes,
-      ...(Array.isArray(definition.edges)
-        ? { edges: clone(definition.edges) }
-        : {}),
     },
     bindings: { aiRoutes, chats },
   });
@@ -360,7 +372,7 @@ export function importWorkflowManifest(input: {
   selections?: WorkflowBindingSelections;
 }): {
   manifest: WorkflowManifest | null;
-  definition: WorkflowDefinition | Record<string, unknown> | null;
+  definition: WorkflowDefinition | null;
   resolutions: WorkflowBindingResolution[];
   issues: WorkflowManifestIssue[];
 } {
@@ -394,6 +406,20 @@ export function importWorkflowManifest(input: {
   const attachmentWarnings: WorkflowManifestIssue[] = [];
   for (const node of nodes) {
     const config = clone(node.config);
+    if (
+      node.type === "ai-chat" &&
+      Array.isArray(config.pluginIds) &&
+      config.pluginIds.length > 0
+    ) {
+      delete config.pluginIds;
+      attachmentWarnings.push({
+        path: `/spec/nodes/${node.id}/config/pluginIds`,
+        severity: "warning",
+        code: "PLUGINS_REBIND_REQUIRED",
+        message: "插件授权绑定已移除。",
+        suggestion: "在目标实例重新选择已安装插件并审阅后保存。",
+      });
+    }
     if (node.type === "ai-chat" && config.imageReply) {
       delete config.imageReply;
       attachmentWarnings.push({
@@ -456,21 +482,9 @@ export function importWorkflowManifest(input: {
     startNodeId: manifest.spec.startNodeId,
     maxSteps: manifest.spec.maxSteps,
     nodes,
-    ...(manifest.spec.edges === undefined
-      ? {}
-      : {
-          edges: clone(manifest.spec.edges).filter(
-            (edge) =>
-              edge.sourcePort !== "generatedImage" &&
-              edge.targetPort !== "generatedImage",
-          ),
-        }),
   };
   try {
-    const definition =
-      manifest.spec.edges === undefined
-        ? parseWorkflowDefinition(raw)
-        : validateWorkflowGraph(raw);
+    const definition = parseWorkflowDefinition(raw);
     return {
       manifest,
       definition,

@@ -4,7 +4,10 @@ import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
 import { createKysely, type Database } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 import { SettingsCipher } from "../shared/settings-cipher.js";
 
 import type { AiMutationResult, AiRepository } from "./ai-repository.js";
@@ -420,16 +423,17 @@ export class PostgresAiRepository implements AiRepository {
 
   constructor(
     databaseUrl: string,
-    settingsEncryptionKey?: string,
+    settingsEncryptionKey: string,
     queryTimeoutMs?: number,
   ) {
+    if (!settingsEncryptionKey) {
+      throw new Error(
+        "settingsEncryptionKey is required for PostgresAiRepository.",
+      );
+    }
     this.pool = createPostgresPool(databaseUrl, 10, queryTimeoutMs);
     this.db = createKysely(this.pool);
-    this.cipher = new SettingsCipher(
-      settingsEncryptionKey ??
-        process.env.API_ACCESS_TOKEN ??
-        "legacy-ai-provider-key",
-    );
+    this.cipher = new SettingsCipher(settingsEncryptionKey);
   }
 
   async listProviders(): Promise<readonly AiProviderRecord[]> {
@@ -1515,16 +1519,7 @@ export class PostgresAiRepository implements AiRepository {
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      const row = await this.db
-        .selectFrom("schema_migrations")
-        .select("name")
-        .where("name", "=", "0018_ai_tool_executions.sql")
-        .executeTakeFirst();
-      return row !== undefined;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

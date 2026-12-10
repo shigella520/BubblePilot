@@ -12,7 +12,10 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
   let inspectionPool: Pool;
 
   beforeAll(() => {
-    repository = new PostgresAiRepository(testDatabaseUrl ?? "");
+    repository = new PostgresAiRepository(
+      testDatabaseUrl ?? "",
+      "fictional-test-encryption-key",
+    );
     inspectionPool = new Pool({ connectionString: testDatabaseUrl });
   });
 

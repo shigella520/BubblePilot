@@ -11,7 +11,32 @@ import { executionPolicy } from "../ai/index.js";
 import { z } from "zod";
 
 import { actionBlockDefinitions } from "./action-blocks.js";
-import { valueRefSchema } from "./workflow-graph.js";
+
+export const contextValueSchema: z.ZodTypeAny = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.record(z.string(), contextValueSchema),
+    z.array(contextValueSchema),
+  ]),
+);
+
+export const valueRefSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("literal"), value: contextValueSchema }),
+  z.object({
+    kind: z.literal("path"),
+    path: z.string().regex(/^context\.[a-zA-Z0-9_.-]+$/),
+  }),
+  z.object({
+    kind: z.literal("output"),
+    blockId: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
+    port: z.string().min(1).max(64),
+  }),
+]);
+
+export type ValueRef = z.infer<typeof valueRefSchema>;
 
 const canvasNodeFields = {
   position: z.object({ x: z.number(), y: z.number() }).optional(),
@@ -20,7 +45,6 @@ const canvasNodeFields = {
 
 const nodeIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const nextNodeIdSchema = nodeIdSchema;
-const variableNameSchema = z.string().regex(/^[a-z][a-zA-Z0-9_]{0,63}$/);
 
 const conditionNodeSchema = z.object({
   ...canvasNodeFields,
@@ -106,8 +130,7 @@ const loadContextNodeSchema = z.object({
   id: nodeIdSchema,
   type: z.literal("load-context"),
   version: z.literal(1),
-  // Summary policy is global. load-context only controls graph flow and has no
-  // node-level retention or compression settings.
+  // Conversation context window settings are global.
   config: z.object({}).strict().default({}),
   onSuccess: nextNodeIdSchema,
   onFailure: nextNodeIdSchema.optional(),
@@ -129,32 +152,22 @@ const aiChatNodeSchema = z.object({
         .int()
         .min(1)
         .max(executionPolicy.chat.maxTokens)
-        .optional(),
+        .default(executionPolicy.chat.maxTokens),
       targetOutputCharacters: z
         .number()
         .int()
         .min(1)
         .max(executionPolicy.chat.maxTargetCharacters)
-        .optional(),
-      maxOutputCharacters: z
-        .number()
-        .int()
-        .min(1)
-        .max(
-          executionPolicy.chat.maxTargetCharacters *
-            executionPolicy.protectionFactor,
-        )
-        .optional(),
+        .default(executionPolicy.chat.targetCharacters),
       temperature: z.number().min(0).max(2).nullable().default(null),
       allowMemes: z.boolean().optional(),
       attachmentHandling: attachmentHandlingSchema.optional(),
       imageReply: imageReplySchema.optional(),
       imageGeneration: imageGenerationSchema.optional(),
       pluginIds: z.array(z.string().uuid()).max(10).optional(),
-      webSearch: z.enum(["disabled", "auto", "required"]).optional(), // required is a legacy alias of auto; see normalizeWebSearchPolicy.
+      webSearch: z.enum(["disabled", "auto"]).optional(),
       webSearchSources: z.enum(["full", "compact", "hidden"]).default("full"),
       outputFormat: z.enum(["text", "json"]).default("text"),
-      outputVariable: variableNameSchema.default("aiReply"),
     })
     .refine(
       (config) => !config.pluginIds?.length || config.outputFormat === "text",
@@ -212,19 +225,7 @@ const aiChatNodeSchema = z.object({
           "Image generation requires text output, an approved plugin and a target distinct from the sandbox",
         path: ["imageGeneration"],
       },
-    )
-    .refine(
-      (config) =>
-        config.targetOutputCharacters === undefined ||
-        config.maxOutputCharacters === undefined,
-      {
-        message:
-          "Use targetOutputCharacters or legacy maxOutputCharacters, never both",
-      },
-    )
-    .meta({
-      not: { required: ["targetOutputCharacters", "maxOutputCharacters"] },
-    }),
+    ),
   onSuccess: nextNodeIdSchema,
   onFailure: nextNodeIdSchema.optional(),
 });
@@ -331,41 +332,6 @@ function validateSemantics(definition: WorkflowDefinition): void {
     "context.history.count",
     "context.history.participants",
   ]);
-  const allowedTemplateKeys = new Set<string>([
-    "event.type",
-    "message.text",
-    "message.senderId",
-    "message.providerMessageId",
-    "message.contentType",
-    "message.linkPreviewStatus",
-    "message.linkPreviewUrl",
-    "message.linkPreviewTitle",
-    "message.linkPreviewSummary",
-    "chat.providerChatId",
-  ]);
-  for (const node of definition.nodes) {
-    if (node.type === "ai-chat") {
-      allowedTemplateKeys.add(`variables.${node.config.outputVariable}`);
-    }
-  }
-  const validateTemplate = (
-    nodeId: string,
-    template: string,
-    field: string,
-  ): void => {
-    const pattern = /\{\{\s*([a-zA-Z][a-zA-Z0-9._]*)\s*\}\}/gu;
-    for (const match of template.matchAll(pattern)) {
-      const key = match[1];
-      if (key !== undefined && !allowedTemplateKeys.has(key)) {
-        throw new Error(
-          `Node '${nodeId}' ${field} uses unsupported template key '${key}'.`,
-        );
-      }
-    }
-    if (template.replace(pattern, "").match(/\{\{|\}\}/u) !== null) {
-      throw new Error(`Node '${nodeId}' ${field} has invalid template syntax.`);
-    }
-  };
   const nodes = new Map<string, WorkflowNode>();
   for (const node of definition.nodes) {
     if (nodes.has(node.id)) {
@@ -390,56 +356,69 @@ function validateSemantics(definition: WorkflowDefinition): void {
         );
       }
     }
-    if (node.type === "reply") {
-      validateTemplate(node.id, node.config.text, "reply text");
-    }
-    if (node.type === "ai-chat") {
-      validateTemplate(node.id, node.config.systemPrompt, "system prompt");
-      validateTemplate(node.id, node.config.promptTemplate, "prompt template");
-    }
     nodes.set(node.id, node);
   }
 
   const blocksByType = new Map(
     actionBlockDefinitions.map((block) => [block.type, block]),
   );
-  for (const node of definition.nodes) {
-    if (node.type === "render-text") {
-      const pattern = /\{\{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*\}\}/gu;
-      for (const match of node.config.template.matchAll(pattern)) {
-        const path = match[1];
-        if (path === undefined) continue;
-        if (contextTemplatePaths.has(path)) continue;
-        const outputPath =
-          /^context\.outputs\.([a-z][a-z0-9-]{0,63})\.([a-zA-Z][a-zA-Z0-9_-]{0,63})$/u.exec(
-            path,
-          );
-        if (outputPath === null) {
-          throw new Error(
-            `Node '${node.id}' text template uses unsupported Context path '${path}'.`,
-          );
-        }
-        const sourceNodeId = outputPath[1];
-        const outputName = outputPath[2];
-        const source =
-          sourceNodeId === undefined ? undefined : nodes.get(sourceNodeId);
-        const sourceBlock =
-          source === undefined ? undefined : blocksByType.get(source.type);
-        if (
-          source === undefined ||
-          outputName === undefined ||
-          !sourceBlock?.outputs.some((output) => output.name === outputName)
-        ) {
-          throw new Error(
-            `Node '${node.id}' text template references unknown output '${sourceNodeId ?? ""}.${outputName ?? ""}'.`,
-          );
-        }
-      }
-      if (node.config.template.replace(pattern, "").match(/\{\{|\}\}/u)) {
+  const validateContextTemplate = (
+    nodeId: string,
+    template: string,
+    field: string,
+  ): void => {
+    const pattern = /\{\{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*\}\}/gu;
+    for (const match of template.matchAll(pattern)) {
+      const path = match[1];
+      if (path === undefined) continue;
+      if (contextTemplatePaths.has(path)) continue;
+      const outputPath =
+        /^context\.outputs\.([a-z][a-z0-9-]{0,63})\.([a-zA-Z][a-zA-Z0-9_-]{0,63})$/u.exec(
+          path,
+        );
+      if (outputPath === null) {
         throw new Error(
-          `Node '${node.id}' text template contains invalid template syntax.`,
+          `Node '${nodeId}' ${field} uses unsupported Context path '${path}'.`,
         );
       }
+      const sourceNodeId = outputPath[1];
+      const outputName = outputPath[2];
+      const source =
+        sourceNodeId === undefined ? undefined : nodes.get(sourceNodeId);
+      const sourceBlock =
+        source === undefined ? undefined : blocksByType.get(source.type);
+      if (
+        source === undefined ||
+        outputName === undefined ||
+        !sourceBlock?.outputs.some((output) => output.name === outputName)
+      ) {
+        throw new Error(
+          `Node '${nodeId}' ${field} references unknown output '${sourceNodeId ?? ""}.${outputName ?? ""}'.`,
+        );
+      }
+    }
+    if (template.replace(pattern, "").match(/\{\{|\}\}/u) !== null) {
+      throw new Error(`Node '${nodeId}' ${field} has invalid template syntax.`);
+    }
+  };
+  for (const node of definition.nodes) {
+    if (node.type === "render-text") {
+      validateContextTemplate(node.id, node.config.template, "text template");
+    }
+    if (node.type === "reply") {
+      validateContextTemplate(node.id, node.config.text, "reply text");
+    }
+    if (node.type === "ai-chat") {
+      validateContextTemplate(
+        node.id,
+        node.config.systemPrompt,
+        "system prompt",
+      );
+      validateContextTemplate(
+        node.id,
+        node.config.promptTemplate,
+        "prompt template",
+      );
     }
     if (node.type === "reply" && node.inputs?.meme) {
       const meme = node.inputs.meme,

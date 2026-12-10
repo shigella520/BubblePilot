@@ -43,12 +43,12 @@ import { idleDecisionInstruction } from "./idle-defaults.js";
 import { parseIdleDecision } from "./idle-policy.js";
 import {
   BaseNodeHandler,
+  contextText,
   generatorBinding,
-  renderTemplate,
+  renderContextTemplate,
+  resolveContextPath,
   resolveInput,
   scheduledTaskProjection,
-  setVariable,
-  templateValues,
   type NodeExecutionContext,
   type NodeHandlerResult,
 } from "./node-handler-base.js";
@@ -261,7 +261,7 @@ function dynamicInputPrompt(node: WorkflowNode, value: string): string {
 }
 
 function templateContainsCurrentMessage(template: string): boolean {
-  return /\{\{\s*message\.text\s*\}\}/u.test(template);
+  return /\{\{\s*context\.event\.message\.text\s*\}\}/u.test(template);
 }
 
 function templateContainsContextToken(template: string): boolean {
@@ -330,7 +330,6 @@ export class AiChatNodeHandler extends BaseNodeHandler {
       const delayed =
         Date.now() - new Date(task.scheduledAt).getTime() >= 60000;
       const text = `${delayed ? `原定 ${formatContextTimestamp(task.scheduledAt, task.timeZone)} 的提醒（延迟送达）：` : "⏰ 提醒："}${task.content}`;
-      setVariable(context, node.config.outputVariable, text);
       await this.tasks?.pool.query(
         "UPDATE scheduled_task_runs SET generation_mode='fallback' WHERE execution_id=$1 AND outcome IS NULL",
         [context.executionId],
@@ -363,9 +362,8 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         : [];
     const generationPolicy = resolveGenerationPolicy(node.config);
     const systemPrompt = node.config.systemPrompt;
-    const templateData = systemTemplateData(
-      systemPrompt,
-      templateValues(context),
+    const templateData = systemTemplateData(systemPrompt, (path) =>
+      contextText(resolveContextPath(path, context)),
     );
     const inputPrompt =
       context.envelope.message === null &&
@@ -376,7 +374,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     const idleDecision =
       context.envelope.schemaVersion === "chat-idle-v1" &&
       !context.idleDecisionAccepted;
-    const configuredPrompt = renderTemplate(
+    const configuredPrompt = renderContextTemplate(
       node.config.promptTemplate,
       context,
     ).trim();
@@ -807,7 +805,6 @@ export class AiChatNodeHandler extends BaseNodeHandler {
       context.idleDecisionAccepted = true;
       result = { ...result, text: decision.text };
     }
-    setVariable(context, node.config.outputVariable, result.text);
     let jsonOutput: unknown;
     if (node.config.outputFormat === "json") {
       try {
@@ -833,7 +830,6 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         selectedMeme: result.selectedMeme ?? null,
         generatedImage: result.generatedImage ?? null,
         ...(result.agentBudget ? { agentBudget: result.agentBudget } : {}),
-        outputVariable: node.config.outputVariable,
         imageInputCount: preparedImages?.selectedCount ?? 0,
         imageInputBytes: preparedImages?.totalBytes ?? 0,
         imageInputFailedCount: preparedImages?.failedCount ?? 0,

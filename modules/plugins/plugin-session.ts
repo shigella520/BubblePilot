@@ -207,7 +207,10 @@ export class PluginSession {
     const exported = findImageExportTarget(this.plugins, binding, "generator", [
       "png",
     ]);
-    if (attachment.workspacePrefix !== exported.workspacePrefix)
+    if (
+      attachment.anchorTool !== exported.anchorTool ||
+      attachment.workspacePrefix !== exported.workspacePrefix
+    )
       pluginError("TRANSPORT_CAPABILITY_INVALID", 409);
     return {
       workspacePrefix: exported.workspacePrefix,
@@ -287,10 +290,15 @@ export class PluginSession {
   ) {
     const { p, anchor, tools } = this.targetTools(target, "export");
     const check = async () => {
-      for (const tool of tools) await this.check(p, undefined, tool);
-      // Both current and pinned approval must retain the export capability.
-      for (const revision of [undefined, p.revision])
-        binding([await this.service.get(p.id, revision)]);
+      try {
+        for (const tool of tools) await this.check(p, undefined, tool);
+        // Both current and pinned approval must retain the export capability.
+        for (const revision of [undefined, p.revision])
+          binding([await this.service.get(p.id, revision)]);
+      } catch (error) {
+        await this.close();
+        throw error;
+      }
     };
     return {
       check,

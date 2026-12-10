@@ -11,6 +11,7 @@ import type { ChatImageSourceRepository } from "./chat-image-source.js";
 import { sha256 } from "../shared/canonical-json.js";
 import type { ContextMessage } from "../archive/index.js";
 import type { BlueBubblesSettingsService } from "../integrations/index.js";
+import type { TrustedHostsProvider } from "../shared/network-settings.js";
 import {
   fetchPublicResource,
   OpenGraphFetchError,
@@ -181,6 +182,8 @@ export class NativeImageInputService {
     private readonly repository?: Pick<AiRepository, "recordImageInput">,
     private readonly fetchImplementation: typeof fetch = fetch,
     readonly sources?: ChatImageSourceRepository,
+    private readonly trustedHosts: TrustedHostsProvider = () =>
+      Promise.resolve([]),
   ) {}
 
   async loadForSummary(
@@ -243,7 +246,7 @@ export class NativeImageInputService {
           settings.fetchTimeoutMs,
           settings.maxImageBytes,
           "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.8",
-          { trustedProxyHosts: settings.trustedLinkPreviewHosts },
+          { trustedProxyHosts: await this.trustedHosts() },
         );
         body = resource.body;
       }
@@ -475,7 +478,7 @@ export class NativeImageInputService {
             settings.fetchTimeoutMs,
             settings.maxImageBytes,
             "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.8",
-            { trustedProxyHosts: settings.trustedLinkPreviewHosts },
+            { trustedProxyHosts: await this.trustedHosts() },
           );
           body = resource.body;
         }

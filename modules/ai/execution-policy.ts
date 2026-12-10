@@ -1,4 +1,4 @@
-/** Shared, side-effect-free defaults for new generation requests and retrieval. */
+/** Shared, side-effect-free defaults for generation requests and retrieval. */
 export const executionPolicy = {
   protectionFactor: 3,
   chat: {
@@ -6,7 +6,6 @@ export const executionPolicy = {
     maxTargetCharacters: 4_000,
     maxTokens: 8_192,
   },
-  legacy: { maxCharacters: 4_000, maxTokens: 1_024 },
   image: {
     targetCharacters: 500,
     maxTokens: 2_048,
@@ -21,26 +20,14 @@ export const maxReplyCharacters =
 
 export function resolveGenerationPolicy(config: {
   targetOutputCharacters?: number | undefined;
-  maxOutputCharacters?: number | undefined;
   maxOutputTokens?: number | undefined;
 }) {
-  if (
-    config.targetOutputCharacters !== undefined &&
-    config.maxOutputCharacters !== undefined
-  )
-    throw new Error("Conflicting generation character policies");
-  const target = config.targetOutputCharacters;
+  const target =
+    config.targetOutputCharacters ?? executionPolicy.chat.targetCharacters;
   return {
     targetOutputCharacters: target,
-    maxOutputCharacters:
-      target === undefined
-        ? (config.maxOutputCharacters ?? executionPolicy.legacy.maxCharacters)
-        : target * executionPolicy.protectionFactor,
-    maxOutputTokens:
-      config.maxOutputTokens ??
-      (target === undefined
-        ? executionPolicy.legacy.maxTokens
-        : executionPolicy.chat.maxTokens),
+    maxOutputCharacters: target * executionPolicy.protectionFactor,
+    maxOutputTokens: config.maxOutputTokens ?? executionPolicy.chat.maxTokens,
   };
 }
 

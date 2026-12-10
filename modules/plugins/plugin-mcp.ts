@@ -36,7 +36,7 @@ import {
   validateMcpArguments,
 } from "./plugin-schema.js";
 import { safeFetch } from "./plugin-network.js";
-import { digest } from "./plugin-package.js";
+import { toolContractHash } from "./plugin-tool-sync.js";
 import {
   orderingMetaKey,
   pluginError,
@@ -413,7 +413,7 @@ export class PluginMcp {
         const prefixes = new Set(anchored.map((c) => c!.workspacePrefix));
         if (prefixes.size > 1) pluginError("TRANSPORT_CAPABILITY_INVALID");
         const workspacePrefix = [...prefixes][0];
-        tools.push({
+        const baseTool: ApprovedTool = {
           ...(file?.anchorTool === tool.name
             ? { fileExportVersion: 1 as const }
             : {}),
@@ -437,14 +437,13 @@ export class PluginMcp {
           server,
           definition,
           ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
-          // Transport extensions are approved separately by workflow binding;
-          // adding one must not invalidate previously approved ordinary tools.
-          hash: digest(
-            tool.outputSchema
-              ? { definition, outputSchema: tool.outputSchema }
-              : definition,
-          ),
-        });
+          hash: "",
+        };
+        // Transport version extensions are approved separately by workflow binding;
+        // toolContractHash pins server, canonical definition/outputSchema, ordering,
+        // workspacePrefix, and attachmentMimeTypes while excluding transport version flags.
+        baseTool.hash = toolContractHash(baseTool);
+        tools.push(baseTool);
         if (tools.length > pluginLimits.tools) pluginError("TOO_MANY_TOOLS");
       }
       cursor = result.nextCursor;

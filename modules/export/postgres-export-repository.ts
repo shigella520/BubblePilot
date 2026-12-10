@@ -7,7 +7,10 @@ import {
   createKysely,
   type Database,
 } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 
 import type { DataExportRepository } from "./export-repository.js";
 import type {
@@ -283,12 +286,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
   }
 
   async isReady(): Promise<boolean> {
-    try {
-      await sql`SELECT 1`.execute(this.db);
-      return true;
-    } catch {
-      return false;
-    }
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

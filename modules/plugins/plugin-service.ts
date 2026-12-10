@@ -725,6 +725,14 @@ export class PluginService {
             client.fileExportVersion() !== 1
       )
         pluginError("IMAGE_EXPORT_UNSUPPORTED");
+      await this.assertTransportToolsUnchanged(
+        client,
+        p,
+        config.server,
+        "prepare_sandbox",
+        "export",
+        "IMAGE_EXPORT_TOOL_REVIEW_REQUIRED",
+      );
     } finally {
       await client.close();
     }
@@ -804,7 +812,6 @@ export class PluginService {
       if (
         !approved ||
         !current ||
-        current.hash !== approved.hash ||
         toolContractHash(current) !== toolContractHash(approved)
       )
         pluginError(code, 409);

@@ -10,7 +10,10 @@ import {
 } from "../ingestion/index.js";
 import { sha256 } from "../shared/canonical-json.js";
 import { createKysely, type Database } from "../shared/kysely.js";
-import { createPostgresPool } from "../shared/postgres-pool.js";
+import {
+  areAllMigrationsApplied,
+  createPostgresPool,
+} from "../shared/postgres-pool.js";
 
 import type { ImageSummaryRepository } from "./image-summary-repository.js";
 import type {
@@ -619,12 +622,7 @@ export class PostgresImageSummaryRepository implements ImageSummaryRepository {
   }
 
   async isReady(): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("schema_migrations")
-      .select("name")
-      .where("name", "=", "0076_image_summary_reuse.sql")
-      .executeTakeFirst();
-    return row !== undefined;
+    return areAllMigrationsApplied(this.pool);
   }
 
   async close(): Promise<void> {

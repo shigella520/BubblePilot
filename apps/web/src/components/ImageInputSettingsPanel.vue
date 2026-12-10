@@ -9,7 +9,7 @@ import { apiRequest, jsonBody, type ApiSchema } from "../services/api";
 type ImageInputSettings = ApiSchema<"ImageInputSettingsView">;
 type ImageInputSettingsForm = Omit<
   ImageInputSettings,
-  "source" | "version" | "updatedAt" | "trustedLinkPreviewHosts"
+  "source" | "version" | "updatedAt"
 >;
 
 const settings = ref<ImageInputSettings | null>(null);

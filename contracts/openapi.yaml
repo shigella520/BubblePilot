@@ -4505,12 +4505,6 @@ components:
         enabled: { type: boolean }
         includeAttachments: { type: boolean }
         includeLinkPreviewImages: { type: boolean }
-        trustedLinkPreviewHosts:
-          deprecated: true
-          description: Read-only compatibility alias; changing it returns NETWORK_SETTINGS_MOVED. Use /api/v1/settings/network.
-          type: array
-          maxItems: 32
-          items: { type: string, maxLength: 253 }
         maxCurrentAttachments: { type: integer, minimum: 1, maximum: 10 }
         maxHistoryImages: { type: integer, minimum: 0, maximum: 10 }
         maxTotalImages: { type: integer, minimum: 1, maximum: 20 }
@@ -4527,7 +4521,6 @@ components:
           enabled,
           includeAttachments,
           includeLinkPreviewImages,
-          trustedLinkPreviewHosts,
           maxCurrentAttachments,
           maxHistoryImages,
           maxTotalImages,
@@ -4543,10 +4536,6 @@ components:
         enabled: { type: boolean }
         includeAttachments: { type: boolean }
         includeLinkPreviewImages: { type: boolean }
-        trustedLinkPreviewHosts:
-          type: array
-          maxItems: 32
-          items: { type: string, maxLength: 253 }
         maxCurrentAttachments: { type: integer, minimum: 1, maximum: 10 }
         maxHistoryImages: { type: integer, minimum: 0, maximum: 10 }
         maxTotalImages: { type: integer, minimum: 1, maximum: 20 }
@@ -4921,7 +4910,7 @@ components:
       additionalProperties: false
     AiProviderConfiguration:
       type: object
-      required: [name, apiKind, baseUrl, model, secret]
+      required: [name, apiKind, baseUrl, model]
       properties:
         name:
           type: string

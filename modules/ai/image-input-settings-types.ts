@@ -1,4 +1,3 @@
-import { trustedFakeIpHostsSchema } from "../shared/network-settings.js";
 import { z } from "zod";
 
 export type ImageDetail = "low" | "high" | "auto";
@@ -7,7 +6,6 @@ export interface ImageInputRuntimeSettings {
   enabled: boolean;
   includeAttachments: boolean;
   includeLinkPreviewImages: boolean;
-  trustedLinkPreviewHosts: readonly string[];
   maxCurrentAttachments: number;
   maxHistoryImages: number;
   maxTotalImages: number;
@@ -27,7 +25,6 @@ const runtimeFields = {
   enabled: z.boolean(),
   includeAttachments: z.boolean(),
   includeLinkPreviewImages: z.boolean(),
-  trustedLinkPreviewHosts: trustedFakeIpHostsSchema.optional(),
   maxCurrentAttachments: z.number().int().min(1).max(10),
   maxHistoryImages: z.number().int().min(0).max(10),
   maxTotalImages: z.number().int().min(1).max(20),

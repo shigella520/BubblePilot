@@ -8,7 +8,7 @@ import { waitForReplyOrder } from "./execution-lane.js";
 import {
   BaseNodeHandler,
   contextText,
-  renderTemplate,
+  renderContextTemplate,
   resolveInput,
   type NodeExecutionContext,
   type NodeHandlerResult,
@@ -22,7 +22,7 @@ function renderReplyTemplate(
   template: string,
   context: NodeExecutionContext,
 ): string {
-  const rendered = renderTemplate(template, context);
+  const rendered = renderContextTemplate(template, context);
   if (rendered.length === 0 || rendered.length > maxReplyCharacters) {
     throw new WorkflowExecutionError(
       "INVALID_REPLY_OUTPUT",
@@ -110,7 +110,7 @@ export class ReplyNodeHandler extends BaseNodeHandler {
         .strict()
         .parse(generated);
       const input = resolveInput(node, "text", context);
-      const text = renderTemplate(
+      const text = renderContextTemplate(
         input === undefined ? node.config.text : contextText(input),
         context,
       );

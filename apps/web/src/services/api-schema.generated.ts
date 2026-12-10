@@ -208,7 +208,6 @@ export interface components {
       enabled: boolean;
       includeAttachments: boolean;
       includeLinkPreviewImages: boolean;
-      trustedLinkPreviewHosts?: Array<string>;
       maxCurrentAttachments: number;
       maxHistoryImages: number;
       maxTotalImages: number;
@@ -222,7 +221,6 @@ export interface components {
       enabled: boolean;
       includeAttachments: boolean;
       includeLinkPreviewImages: boolean;
-      trustedLinkPreviewHosts: Array<string>;
       maxCurrentAttachments: number;
       maxHistoryImages: number;
       maxTotalImages: number;
@@ -369,7 +367,7 @@ export interface components {
       apiKind: "chat-completions" | "responses";
       baseUrl: string;
       model: string;
-      secret: string;
+      secret?: string;
       parameters?: {
         [key: string]: string | number | boolean;
       };

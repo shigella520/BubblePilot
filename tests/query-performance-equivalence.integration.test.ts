@@ -79,7 +79,7 @@ describe.runIf(!!url)("query rewrites return the former results", () => {
     archive = new PostgresArchiveRepository(url!);
     context = new ConversationContextService(url!);
     workflow = new PostgresWorkflowRepository(url!);
-    ai = new PostgresAiRepository(url!);
+    ai = new PostgresAiRepository(url!, "fictional-test-encryption-key");
   });
   afterAll(async () => {
     await Promise.all([

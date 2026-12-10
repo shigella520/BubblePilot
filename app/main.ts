@@ -142,7 +142,6 @@ const imageInputSettings = new ImageInputSettingsService(
     enabled: false,
     includeAttachments: true,
     includeLinkPreviewImages: true,
-    trustedLinkPreviewHosts: [],
     maxCurrentAttachments: 4,
     maxHistoryImages: 2,
     maxTotalImages: 6,
@@ -151,7 +150,6 @@ const imageInputSettings = new ImageInputSettingsService(
     fetchTimeoutMs: 15_000,
     detail: "high",
   },
-  networkSettings.trustedHosts,
 );
 const authRepository = new PostgresAuthRepository(
   config.databaseUrl,
@@ -324,6 +322,7 @@ const nativeImageInput = new NativeImageInputService(
   aiRepository,
   undefined,
   new ChatImageSourceRepository(memoryService.repository.pool),
+  networkSettings.trustedHosts,
 );
 const imageSummaryWorker = new ImageSummaryWorker(
   imageSummaryRepository,

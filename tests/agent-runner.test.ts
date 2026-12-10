@@ -116,7 +116,7 @@ async function setup(answer?: string) {
     maxOutputCharacters: 4_000,
     outputFormat: "text",
     protectedPrompt: null,
-    webSearch: "required",
+    webSearch: "auto",
   };
   return { repository, client, routing, search, request };
 }
@@ -525,35 +525,33 @@ describe("AgentRunner", () => {
     ]);
   });
 
-  it.each(["auto", "required"] as const)(
-    "allows %s mode to answer without searching",
-    async (policy) => {
-      const { repository, search, request } = await setup();
-      const directClient: AiClient = {
-        call: () =>
-          Promise.resolve({
-            status: "succeeded",
-            text: "Timeless answer",
-            durationMs: 2,
-          }),
-      };
-      const runner = new AgentRunner(
-        new AiRoutingService(
-          repository,
-          directClient,
-          new EnvironmentSecretResolver({ FICTIONAL_KEY: "fictional-secret" }),
-          true,
-        ),
-        search,
-      );
-      await expect(
-        runner.run({ ...request, webSearch: policy }),
-      ).resolves.toMatchObject({
-        status: "succeeded",
-        text: "Timeless answer",
-      });
-    },
-  );
+  it("allows auto mode to answer without searching", async () => {
+    const policy = "auto" as const;
+    const { repository, search, request } = await setup();
+    const directClient: AiClient = {
+      call: () =>
+        Promise.resolve({
+          status: "succeeded",
+          text: "Timeless answer",
+          durationMs: 2,
+        }),
+    };
+    const runner = new AgentRunner(
+      new AiRoutingService(
+        repository,
+        directClient,
+        new EnvironmentSecretResolver({ FICTIONAL_KEY: "fictional-secret" }),
+        true,
+      ),
+      search,
+    );
+    await expect(
+      runner.run({ ...request, webSearch: policy }),
+    ).resolves.toMatchObject({
+      status: "succeeded",
+      text: "Timeless answer",
+    });
+  });
 
   it("lets auto mode choose to answer after local search retries fail", async () => {
     const { repository, client, routing, request } = await setup(

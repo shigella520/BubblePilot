@@ -79,7 +79,7 @@ describe("reply wakeup", () => {
           id: "reply",
           type: "reply",
           version: 1,
-          config: { text: "收到：{{message.text}}" },
+          config: { text: "收到：{{context.event.message.text}}" },
           onSuccess: "done",
         },
         {

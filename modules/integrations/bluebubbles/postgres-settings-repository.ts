@@ -46,7 +46,6 @@ export class PostgresBlueBubblesSettingsRepository
           "open_graph_fallback_enabled",
           "open_graph_timeout_ms",
         ],
-        requiredMigration: "0023_message_link_previews.sql",
         toValues: (input) => [
           input.serverUrl,
           input.encryptedAccessToken,

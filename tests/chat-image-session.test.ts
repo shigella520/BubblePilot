@@ -28,7 +28,6 @@ const settings: ImageInputRuntimeSettings = {
   enabled: true,
   includeAttachments: true,
   includeLinkPreviewImages: false,
-  trustedLinkPreviewHosts: [],
   maxCurrentAttachments: 4,
   maxHistoryImages: 2,
   maxTotalImages: 6,

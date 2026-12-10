@@ -258,14 +258,15 @@ describe("AI workflow", () => {
           version: 1,
           config: {
             providerRouteId: routeId,
-            systemPrompt: "Answer safely for {{message.senderId}}.",
-            promptTemplate: "Question: {{message.text}}",
+            systemPrompt:
+              "Answer safely for {{context.event.message.senderId}}.",
+            promptTemplate: "Question: {{context.event.message.text}}",
             includeLoadedContext: true,
+            maxOutputTokens: 8_192,
             targetOutputCharacters: 2_000,
             temperature: 0.2,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "aiReply",
           },
           inputs: {
             messages: {
@@ -288,11 +289,10 @@ describe("AI workflow", () => {
             promptTemplate: "Return a concise final answer.",
             includeLoadedContext: false,
             maxOutputTokens: 256,
-            maxOutputCharacters: 2_000,
+            targetOutputCharacters: 2_000,
             temperature: 0.2,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "finalReply",
           },
           inputs: {
             prompt: {
@@ -309,7 +309,7 @@ describe("AI workflow", () => {
           type: "reply",
           version: 1,
           config: {
-            text: "{{variables.aiReply}}",
+            text: "{{context.outputs.ask-ai.text}}",
             replyToSourceMessage: true,
             retry: { maxAttempts: 1, initialDelayMs: 0 },
           },
@@ -762,11 +762,10 @@ describe("AI workflow", () => {
                 promptTemplate: "Classify the fictional message.",
                 includeLoadedContext: false,
                 maxOutputTokens: 128,
-                maxOutputCharacters: 1000,
+                targetOutputCharacters: 1000,
                 temperature: 0,
                 webSearchSources: "full",
                 outputFormat: "json",
-                outputVariable: "answer",
               },
               onSuccess: "done",
               onFailure: "done",
@@ -858,11 +857,10 @@ describe("AI workflow", () => {
             promptTemplate: "Answer the latest fictional message.",
             includeLoadedContext: true,
             maxOutputTokens: 128,
-            maxOutputCharacters: 1_000,
+            targetOutputCharacters: 1_000,
             temperature: 0,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "answer",
           },
           inputs: {
             messages: {
@@ -1033,11 +1031,10 @@ describe("AI workflow", () => {
             promptTemplate: "Inspect the frozen history.",
             includeLoadedContext: true,
             maxOutputTokens: 128,
-            maxOutputCharacters: 1_000,
+            targetOutputCharacters: 1_000,
             temperature: 0,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "answer",
           },
           inputs: {
             messages: {
@@ -1169,11 +1166,10 @@ describe("AI workflow", () => {
             promptTemplate: "Fictional prompt",
             includeLoadedContext: false,
             maxOutputTokens: 128,
-            maxOutputCharacters: 2_000,
+            targetOutputCharacters: 2_000,
             temperature: null,
             webSearchSources: "full",
             outputFormat: "text",
-            outputVariable: "aiReply",
           },
           onSuccess: "done",
           onFailure: "done",

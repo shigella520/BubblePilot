@@ -15,7 +15,6 @@ import {
   parseWorkflowDefinition,
   workflowDefinitionSchema,
 } from "../modules/workflow/workflow-definition.js";
-import { workflowGraphSchema } from "../modules/workflow/workflow-graph.js";
 
 const routeId = "11111111-1111-4111-8111-111111111111";
 const chatId = "iMessage;-;fictional-chat";
@@ -58,15 +57,14 @@ const definition: WorkflowDefinition = {
       config: {
         providerRouteId: routeId,
         systemPrompt: "Be concise.",
-        promptTemplate: "{{message.text}}",
+        promptTemplate: "{{context.event.message.text}}",
         includeLoadedContext: true,
         maxOutputTokens: 256,
-        maxOutputCharacters: 1_000,
+        targetOutputCharacters: 1_000,
         temperature: null,
         webSearch: "auto",
         webSearchSources: "hidden",
         outputFormat: "text",
-        outputVariable: "aiReply",
       },
       onSuccess: "done",
     },
@@ -81,10 +79,10 @@ const definition: WorkflowDefinition = {
 
 describe("workflow manifest", () => {
   it("keeps the checked-in workflow JSON Schema synchronized with runtime schemas", () => {
-    const generated = z.toJSONSchema(
-      z.union([workflowDefinitionSchema, workflowGraphSchema]),
-      { target: "draft-2020-12", unrepresentable: "any" },
-    );
+    const generated = z.toJSONSchema(workflowDefinitionSchema, {
+      target: "draft-2020-12",
+      unrepresentable: "any",
+    });
     generated.$id = "https://bubblepilot.local/contracts/workflow.schema.json";
     generated.title = "BubblePilot Workflow Definition";
     const checkedIn = JSON.parse(
@@ -93,39 +91,37 @@ describe("workflow manifest", () => {
     expect(checkedIn).toEqual(generated);
   });
 
-  it.each(["auto", "required"] as const)(
-    "round-trips %s search manifests without losing capability requirements",
-    (webSearch) => {
-      const original = structuredClone(definition);
-      const ai = original.nodes.find((node) => node.type === "ai-chat")!;
-      if (ai.type !== "ai-chat") throw new Error("fixture");
-      ai.config.webSearch = webSearch;
-      const manifest = exportWorkflowManifest({
-        definition: original,
-        mode: "portable",
-        catalog,
-      });
-      const serialized = JSON.stringify(manifest);
-      expect(serialized).not.toContain(routeId);
-      expect(serialized).not.toContain(chatId);
-      expect(
-        manifest.bindings.aiRoutes["ai-route-1"]?.requiredCapabilities,
-      ).toEqual(["text", "function-calling"]);
+  it("round-trips auto search manifests without losing capability requirements", () => {
+    const webSearch = "auto" as const;
+    const original = structuredClone(definition);
+    const ai = original.nodes.find((node) => node.type === "ai-chat")!;
+    if (ai.type !== "ai-chat") throw new Error("fixture");
+    ai.config.webSearch = webSearch;
+    const manifest = exportWorkflowManifest({
+      definition: original,
+      mode: "portable",
+      catalog,
+    });
+    const serialized = JSON.stringify(manifest);
+    expect(serialized).not.toContain(routeId);
+    expect(serialized).not.toContain(chatId);
+    expect(
+      manifest.bindings.aiRoutes["ai-route-1"]?.requiredCapabilities,
+    ).toEqual(["text", "function-calling"]);
 
-      const imported = importWorkflowManifest({ manifest, catalog });
-      expect(imported.issues).toEqual([]);
-      expect(imported.definition).toEqual({
-        ...original,
-        nodes: original.nodes.map((node) =>
-          node.type === "message-trigger" || node.type === "ai-chat"
-            ? { ...node, config: { ...node.config } }
-            : node,
-        ),
-      });
-    },
-  );
+    const imported = importWorkflowManifest({ manifest, catalog });
+    expect(imported.issues).toEqual([]);
+    expect(imported.definition).toEqual({
+      ...original,
+      nodes: original.nodes.map((node) =>
+        node.type === "message-trigger" || node.type === "ai-chat"
+          ? { ...node, config: { ...node.config } }
+          : node,
+      ),
+    });
+  });
 
-  it("preserves node attachment settings on save but removes transfer authority on import", () => {
+  it("strips pluginIds and attachment transfer authority symmetrically on portable export and import", () => {
     const original = structuredClone(definition);
     const node = original.nodes.find((n) => n.type === "ai-chat")!;
     if (node.type !== "ai-chat") throw new Error("fixture");
@@ -147,18 +143,34 @@ describe("workflow manifest", () => {
       parseWorkflowDefinition(original).nodes.find((n) => n.type === "ai-chat")
         ?.config,
     ).toMatchObject({ attachmentHandling: node.config.attachmentHandling });
-    const manifest = exportWorkflowManifest({
+    const portableManifest = exportWorkflowManifest({
       definition: original,
       mode: "portable",
       catalog,
     });
-    const imported = importWorkflowManifest({ manifest, catalog });
-    expect(
-      parseWorkflowDefinition(imported.definition).nodes.find(
-        (n) => n.type === "ai-chat",
-      )?.config,
-    ).not.toHaveProperty("attachmentHandling");
+    expect(JSON.stringify(portableManifest)).not.toContain(routeId);
+    const portableAi = portableManifest.spec.nodes.find(
+      (n) => n.type === "ai-chat",
+    )!;
+    expect(portableAi.config).not.toHaveProperty("pluginIds");
+    expect(portableAi.config).not.toHaveProperty("attachmentHandling");
+
+    const boundManifest = exportWorkflowManifest({
+      definition: original,
+      mode: "instance-bound",
+      catalog,
+    });
+    const imported = importWorkflowManifest({
+      manifest: boundManifest,
+      catalog,
+    });
+    const importedAi = parseWorkflowDefinition(imported.definition).nodes.find(
+      (n) => n.type === "ai-chat",
+    )?.config;
+    expect(importedAi).not.toHaveProperty("pluginIds");
+    expect(importedAi).not.toHaveProperty("attachmentHandling");
     expect(imported.issues).toMatchObject([
+      { severity: "warning", code: "PLUGINS_REBIND_REQUIRED" },
       { severity: "warning", code: "ATTACHMENT_REBIND_REQUIRED" },
     ]);
     node.config.outputFormat = "json";
@@ -197,7 +209,7 @@ describe("workflow manifest", () => {
             id: "reply",
             type: "reply",
             version: 1,
-            config: { text: "{{variables.aiReply}}" },
+            config: { text: "{{context.outputs.ai.text}}" },
             inputs: {
               text: { kind: "output", blockId: "ai", port: "text" },
               meme: { kind: "output", blockId: "ai", port: "meme" },

@@ -262,25 +262,38 @@ export async function validateReplyFile(
   } else if (fileType === "jpeg") {
     if (bytes.length > generatedImageLimits.bytes)
       throw new GeneratedImageError("IMAGE_TOO_LARGE");
+    const image = sharp(bytes, {
+      limitInputPixels: generatedImageLimits.pixels,
+      failOn: "warning",
+    });
+    let meta: Awaited<ReturnType<typeof image.metadata>>;
     try {
-      const image = sharp(bytes, {
-        limitInputPixels: generatedImageLimits.pixels,
-        failOn: "warning",
-      });
-      const meta = await image.metadata();
-      if (
-        meta.format !== "jpeg" ||
-        !meta.width ||
-        !meta.height ||
-        Math.max(meta.width, meta.height) > generatedImageLimits.edge
-      )
-        throw new Error();
-      await image.timeout({ seconds: 5 }).raw().toBuffer();
-      width = meta.width;
-      height = meta.height;
-    } catch {
-      throw new GeneratedImageError("FILE_TYPE_MISMATCH");
+      meta = await image.metadata();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "";
+      if (/pixel limit/i.test(msg))
+        throw new GeneratedImageError("IMAGE_PIXELS_EXCEEDED");
+      throw new GeneratedImageError("IMAGE_INVALID");
     }
+    if (meta.format !== "jpeg")
+      throw new GeneratedImageError("FILE_TYPE_MISMATCH");
+    if (!meta.width || !meta.height)
+      throw new GeneratedImageError("IMAGE_INVALID");
+    if (
+      Math.max(meta.width, meta.height) > generatedImageLimits.edge ||
+      meta.width * meta.height > generatedImageLimits.pixels
+    )
+      throw new GeneratedImageError("IMAGE_PIXELS_EXCEEDED");
+    try {
+      await image.timeout({ seconds: 5 }).raw().toBuffer();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "";
+      if (/pixel limit/i.test(msg))
+        throw new GeneratedImageError("IMAGE_PIXELS_EXCEEDED");
+      throw new GeneratedImageError("IMAGE_INVALID");
+    }
+    width = meta.width;
+    height = meta.height;
   } else if (fileType === "gif") {
     ({ width, height } = await validateGeneratedGif(bytes, signal));
   } else if (fileType === "pdf") {

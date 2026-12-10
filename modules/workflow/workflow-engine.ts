@@ -411,7 +411,6 @@ export class WorkflowEngine implements MessageAutomation {
   ): Promise<void> {
     const definition = trigger.definition;
     const nodes = new Map(definition.nodes.map((node) => [node.id, node]));
-    const variables: Record<string, string> = {};
     const history: ContextMessage[] = [];
     let historyCoverage: HistoryCoverage | undefined;
     let contextIncompleteReasons: string[] | undefined;
@@ -510,7 +509,6 @@ export class WorkflowEngine implements MessageAutomation {
             attachmentCount: envelope.message?.attachments.length ?? 0,
             linkPreviewStatus: envelope.message?.linkPreview.status ?? null,
             linkPreviewCount: envelope.message?.linkPreview.items.length ?? 0,
-            variableCount: Object.keys(variables).length,
             historyMessageCount: history.length,
           },
         });
@@ -532,7 +530,6 @@ export class WorkflowEngine implements MessageAutomation {
             ...(idleGuard ? { beforeIdleSend: () => idleGuard(true) } : {}),
             ...(commitScheduledSend ? { commitScheduledSend } : {}),
             ...(afterScheduledSend ? { afterScheduledSend } : {}),
-            variables,
             history,
             get historyCoverage() {
               return historyCoverage;

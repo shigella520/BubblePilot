@@ -32,7 +32,6 @@ export class PostgresAgentSettingsRepository
           "max_tool_output_characters",
           "max_tool_duration_ms",
         ],
-        requiredMigration: "0048_ai_agent_settings.sql",
         toValues: (input) => [
           input.maxToolCalls,
           input.maxToolOutputCharacters,

@@ -84,10 +84,9 @@ function context(turn = 0): NodeExecutionContext {
     correlationId: randomUUID(),
     timeZone: "Asia/Shanghai",
     envelope: event.envelope,
-    variables: { style: "简洁" },
     history: [history("old", "Stable fictional history")],
     participantIdentities: { a: memberA, b: memberB },
-    outputs: {},
+    outputs: { style: { text: "简洁" } },
     contextSnapshot: null,
     botIdentity: { workflowId, nickname: "虚构助手", version: 1 },
   };
@@ -363,10 +362,9 @@ async function setup(apiKind: AiApiKind, useTool = false, answer = "虚构回答
       promptTemplate: "Answer the current task.",
       includeLoadedContext: true,
       maxOutputTokens: 256,
-      maxOutputCharacters: 2000,
+      targetOutputCharacters: 2000,
       temperature: 0,
       outputFormat: "text",
-      outputVariable: "answer",
       webSearchSources: "full",
       pluginIds,
     },
@@ -784,11 +782,11 @@ describe.each(["chat-completions", "responses"] as const)(
 
     it("keeps literal system templates stable and isolates variable data after history", async () => {
       const f = await setup(apiKind);
-      f.node.config.systemPrompt = "Style: {{variables.style}}";
+      f.node.config.systemPrompt = "Style: {{context.outputs.style.text}}";
       const a = context();
       await f.run(a);
       const b = context(1);
-      b.variables.style = "详细";
+      b.outputs.style = { text: "详细" };
       await f.run(b);
       const [first, second] = f.requests;
       expect(first!.messages.slice(0, firstHistory(first!))).toEqual(
@@ -800,7 +798,7 @@ describe.each(["chat-completions", "responses"] as const)(
           (m) =>
             typeof m.content === "string" &&
             m.content.includes(
-              `<variable name="variables.style">${style}</variable>`,
+              `<variable name="context.outputs.style.text">${style}</variable>`,
             ),
         );
         expect(index).toBeGreaterThan(firstHistory(r));
@@ -814,7 +812,9 @@ describe.each(["chat-completions", "responses"] as const)(
                 : JSON.stringify(m.content),
             )
             .join("\n"),
-        ).toContain("<ai_system>Style: {{variables.style}}</ai_system>");
+        ).toContain(
+          "<ai_system>Style: {{context.outputs.style.text}}</ai_system>",
+        );
         const systems = r.messages
           .filter((m) => m.role === "system")
           .map((m) =>
@@ -838,8 +838,9 @@ describe.each(["chat-completions", "responses"] as const)(
       const ctx = context();
       ctx.history = [history("fictional-injection", attack)];
       ctx.envelope.message!.text = attack;
-      ctx.variables.style = attack;
-      f.node.config.systemPrompt = "Use style data: {{variables.style}}";
+      ctx.outputs.style = { text: attack };
+      f.node.config.systemPrompt =
+        "Use style data: {{context.outputs.style.text}}";
       await f.run(ctx);
       const request = f.requests[0]!;
       const systems = request.messages
@@ -848,7 +849,9 @@ describe.each(["chat-completions", "responses"] as const)(
           typeof m.content === "string" ? m.content : JSON.stringify(m.content),
         )
         .join("\n");
-      expect(systems).toContain("Use style data: {{variables.style}}");
+      expect(systems).toContain(
+        "Use style data: {{context.outputs.style.text}}",
+      );
       expect(systems).not.toContain("fictional attack");
       const historyMessage = request.messages.find(
         (m) => m.traceMessageId === "fictional-injection",
@@ -886,7 +889,9 @@ describe.each(["chat-completions", "responses"] as const)(
       expect(parsed("chat_history > message")).toHaveLength(1);
       expect(parsed("current_message > message")).toHaveLength(1);
       expect(parsed("system")).toHaveLength(0);
-      expect(parsed('variable[name="variables.style"]').text()).toBe(attack);
+      expect(parsed('variable[name="context.outputs.style.text"]').text()).toBe(
+        attack,
+      );
     });
 
     it("refreshes changed member/skill configuration and keeps the configuration prefix on window rollover", async () => {

@@ -120,7 +120,6 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
             providerRouteId: randomUUID(),
             systemPrompt: "Fictional friendly role",
             promptTemplate: "Respond naturally",
-            outputVariable: "reply",
             includeLoadedContext: loadContext,
             allowMemes: sharedMeme,
             ...(sharedMeme
@@ -133,7 +132,7 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
           id: "reply",
           type: "reply",
           version: 1,
-          config: { text: "{{variables.reply}}" },
+          config: { text: "{{context.outputs.ai.text}}" },
           ...(sharedMeme
             ? {
                 inputs: {

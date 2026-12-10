@@ -39,7 +39,7 @@ export function validateIdlePaths(
     const check = (value: unknown, path: string): void => {
       if (
         typeof value === "string" &&
-        /(?:\{\{\s*(?:context\.event\.)?message\.|^context\.event\.message\.)/u.test(
+        /(?:\{\{\s*context\.event\.message\.|^context\.event\.message\.)/u.test(
           value,
         )
       )

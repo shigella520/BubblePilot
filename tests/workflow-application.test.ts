@@ -91,7 +91,7 @@ const workflowDefinition = {
       type: "reply",
       version: 1,
       config: {
-        text: "Pong: {{message.text}}",
+        text: "Pong: {{context.event.message.text}}",
         replyToSourceMessage: true,
         retry: { maxAttempts: 2, initialDelayMs: 0 },
       },
@@ -1059,7 +1059,7 @@ describe("workflow application", () => {
     if (replyNode?.type !== "reply") {
       throw new Error("The reply node fixture is missing.");
     }
-    replyNode.config.text = "Version two: {{message.text}}";
+    replyNode.config.text = "Version two: {{context.event.message.text}}";
 
     const created = await application.inject({
       method: "POST",

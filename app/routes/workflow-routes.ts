@@ -10,7 +10,6 @@ import {
   parseTriggerConditions,
 } from "../../modules/workflow/trigger-matcher.js";
 import { parseWorkflowDefinition } from "../../modules/workflow/workflow-definition.js";
-import { validateWorkflowGraph } from "../../modules/workflow/workflow-graph.js";
 import {
   exportWorkflowManifest,
   importWorkflowManifest,
@@ -479,11 +478,11 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         body.mode === "create"
           ? await workflowRepository.createWorkflow(
               parsedManifest.data.metadata.name,
-              result.definition as never,
+              result.definition,
             )
           : await workflowRepository.createWorkflowVersion(
               body.targetWorkflowId!,
-              result.definition as never,
+              result.definition,
               parsedManifest.data.metadata.name,
             );
       if (version === null) {
@@ -522,13 +521,7 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
     access: "admin",
     schema: { body: workflowVersionBodySchema },
     handler: (request) => {
-      const definition =
-        typeof request.body.definition === "object" &&
-        request.body.definition !== null &&
-        (request.body.definition as { schemaVersion?: unknown })
-          .schemaVersion === "1"
-          ? validateWorkflowGraph(request.body.definition)
-          : workflowDefinition(request.body.definition);
+      const definition = workflowDefinition(request.body.definition);
       return {
         data: {
           valid: true,

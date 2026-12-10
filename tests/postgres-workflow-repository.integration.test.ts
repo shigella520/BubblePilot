@@ -283,7 +283,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
             config: {
               providerRouteId: routeId,
               systemPrompt: "Fictional prompt",
-              promptTemplate: "{{message.text}}",
+              promptTemplate: "{{context.event.message.text}}",
             },
             onSuccess: "reply",
           },
@@ -292,7 +292,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
             type: "reply",
             version: 1,
             inputs: { text: { kind: "output", blockId: "ai", port: "text" } },
-            config: { text: "{{variables.aiReply}}" },
+            config: { text: "{{context.outputs.ai.text}}" },
             onSuccess: "done",
           },
           {

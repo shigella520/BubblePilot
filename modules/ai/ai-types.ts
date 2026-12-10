@@ -141,8 +141,7 @@ export type AiReasoningEffort =
   "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type AiReasoningPassthrough = "disabled" | "same-provider";
 export type AiCapabilityProbeState = "verified" | "failed" | "unknown";
-/** `required` is accepted only as a legacy alias of `auto`. */
-export type WebSearchPolicy = "disabled" | "auto" | "required";
+export type WebSearchPolicy = "disabled" | "auto";
 export type WebSearchSourceDisplay = "full" | "compact" | "hidden";
 export type WebSearchFailurePolicy = "mode-default" | "fail" | "continue";
 export interface WebSearchExecutionOptions {
