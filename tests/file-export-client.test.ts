@@ -27,7 +27,6 @@ it("discovers separately approved file export and transfers raw document bytes o
     const tools = await client.discover("sandbox");
     const prepare = tools.find((t) => t.definition.name === "prepare_sandbox")!;
     expect(prepare.fileExportVersion).toBe(1);
-    expect(prepare.imageExportVersion).toBeUndefined();
     expect(prepare.transportKind).toBe("sandbox");
     expect(prepare.exportFileTypes).toContain("txt");
     await client.call(prepare, {}, new AbortController().signal, 5000);
@@ -35,7 +34,6 @@ it("discovers separately approved file export and transfers raw document bytes o
       await client.exportImage(
         "/workspace/report.txt",
         new AbortController().signal,
-        true,
       ),
     ).toEqual(bytes);
     expect(exportFile.mock.calls[0]?.[2]).toBe(true);

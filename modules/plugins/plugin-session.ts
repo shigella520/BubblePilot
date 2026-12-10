@@ -241,6 +241,7 @@ export class PluginSession {
         t.server === target.server && t.definition.name === target.anchorTool,
     )!;
     const names = requiredTransportTools(anchor, purpose);
+    if (names.length === 0) pluginError("TRANSPORT_CAPABILITY_INVALID", 409);
     const tools = p.config.tools.filter(
       (t) => t.server === target.server && names.includes(t.definition.name),
     );
@@ -311,15 +312,11 @@ export class PluginSession {
     return {
       check,
       workspacePrefix: target.workspacePrefix,
-      export: async (path: string, signal: AbortSignal, file: boolean) => {
+      export: async (path: string, signal: AbortSignal) => {
         await check();
         await this.runGuards();
         const client = await this.clientFor(p, anchor, signal);
-        const data = await client.exportImage(
-          path,
-          signal,
-          file || anchor.imageExportVersion !== 1,
-        );
+        const data = await client.exportImage(path, signal);
         await check();
         await this.runGuards();
         signal.throwIfAborted();

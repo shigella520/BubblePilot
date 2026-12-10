@@ -49,10 +49,9 @@ export interface PluginPackage {
   hash: string;
 }
 export interface ApprovedTool {
-  imageExportVersion?: 1;
   fileExportVersion?: 1;
   attachmentTransferVersion?: 1;
-  /** Explicit v2 transport metadata declared by the MCP server. */
+  /** Explicit transport metadata declared by the MCP server. */
   transportKind?: "sandbox" | "generator";
   transportExportRequiredTools?: string[];
   transportAttachmentRequiredTools?: string[];

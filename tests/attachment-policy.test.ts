@@ -73,6 +73,13 @@ it("does not infer transfer capability from a tool name or plugin name", () => {
   } as unknown as InstalledPlugin;
   expect(attachmentTargets([p])).toEqual([]);
   p.config.tools[0]!.attachmentTransferVersion = 1;
+  p.config.tools[0]!.transportKind = "sandbox";
+  p.config.tools[0]!.transportAttachmentRequiredTools = [
+    "prepare_sandbox",
+    "run_command",
+    "read_file",
+    "write_file",
+  ];
   expect(attachmentTargets([p])).toHaveLength(1);
   p.config.disabledTools.push("sandbox/run_command");
   expect(attachmentTargets([p])).toEqual([]);

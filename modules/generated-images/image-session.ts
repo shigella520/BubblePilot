@@ -9,7 +9,6 @@ import {
   type ImageReply,
   allowedReplyFileTypes,
   generatedGifLimits,
-  needsFileExport,
   type ImageGeneratorBinding,
   type ReplyFileType,
 } from "./image-policy.js";
@@ -64,14 +63,9 @@ export class GeneratedImageSession {
     server: string;
     workspacePrefix: string;
     allowedTypes: readonly ReplyFileType[];
-    file: boolean;
     channel: {
       check: () => Promise<void>;
-      export: (
-        path: string,
-        signal: AbortSignal,
-        file: boolean,
-      ) => Promise<Buffer>;
+      export: (path: string, signal: AbortSignal) => Promise<Buffer>;
     };
   }> = [];
   constructor(
@@ -86,7 +80,6 @@ export class GeneratedImageSession {
         server: input.config.server,
         workspacePrefix: channel.workspacePrefix,
         allowedTypes: allowedReplyFileTypes(input.config),
-        file: needsFileExport(input.config),
         channel,
       });
     }
@@ -96,7 +89,6 @@ export class GeneratedImageSession {
         ...input.generator,
         workspacePrefix: generator.workspacePrefix,
         allowedTypes: ["png"],
-        file: false,
         channel: generator.export,
       });
     }
@@ -174,11 +166,7 @@ export class GeneratedImageSession {
             target.allowedTypes,
           );
           const started = Date.now();
-          const bytes = await target.channel.export(
-            parsed.data.path,
-            signal,
-            target.file,
-          );
+          const bytes = await target.channel.export(parsed.data.path, signal);
           const exported = Date.now();
           const artifact = await this.store.save(
             {

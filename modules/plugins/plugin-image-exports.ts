@@ -36,10 +36,13 @@ export function imageExportTargets(
             !p.config.disabledTools.includes(`${server}/${t.definition.name}`),
         );
         return tools.flatMap((anchor): ImageExportTarget[] => {
-          if (anchor.imageExportVersion !== 1 && anchor.fileExportVersion !== 1)
-            return [];
+          if (anchor.fileExportVersion !== 1) return [];
+          const kind = transportKind(anchor);
+          if (!kind) return [];
+          const required = requiredTransportTools(anchor, "export");
           if (
-            !requiredTransportTools(anchor, "export").every((name) =>
+            required.length === 0 ||
+            !required.every((name) =>
               tools.some((t) => t.definition.name === name),
             )
           )
@@ -48,21 +51,17 @@ export function imageExportTargets(
             (type): type is ReplyFileType =>
               (replyFileTypes as readonly string[]).includes(type),
           );
+          if (!declaredFileTypes || declaredFileTypes.length === 0) return [];
           return [
             {
               pluginId: p.id,
               pluginName: p.name,
               server,
               version: 1,
-              kind: transportKind(anchor),
+              kind,
               anchorTool: anchor.definition.name,
               workspacePrefix: transportWorkspacePrefix(anchor),
-              fileTypes:
-                declaredFileTypes && declaredFileTypes.length > 0
-                  ? [...declaredFileTypes]
-                  : anchor.fileExportVersion === 1
-                    ? [...replyFileTypes]
-                    : ["png"],
+              fileTypes: [...declaredFileTypes],
             },
           ];
         });

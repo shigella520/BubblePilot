@@ -24,12 +24,13 @@ function contract(tool: ApprovedTool) {
     // Declared only when present, so tools without it keep their approval;
     // adding, changing or removing it is reviewed like any contract change.
     ...(tool.ordering ? { ordering: tool.ordering } : {}),
-    // Binary transport versions (attachmentTransferVersion, imageExportVersion,
-    // fileExportVersion) are independently bound on workflow nodes and re-checked
-    // against both saved approval and live MCP capabilities before every transfer.
-    // Keeping all three out of the ordinary tool contract prevents plugin upgrades
-    // from breaking unrelated workflows, while mergeSyncedTool preserves only the
-    // administrator's previously approved transport flags.
+    // Binary transport metadata (attachmentTransferVersion, fileExportVersion,
+    // exportFileTypes, transportKind, required tool sets) is independently bound
+    // on workflow nodes and re-checked against both saved approval and live MCP
+    // capabilities before every transfer. Keeping these out of the ordinary tool
+    // contract prevents plugin upgrades from breaking unrelated workflows, while
+    // mergeSyncedTool preserves only the administrator's previously approved
+    // transport flags.
     // Generator namespaces and accepted inputs change what BP routes and
     // imports, so they still require review when changed.
     ...(tool.transportWorkspacePrefix
@@ -56,28 +57,46 @@ export function mergeSyncedTool(
 ): ApprovedTool {
   const {
     attachmentTransferVersion: _a,
-    imageExportVersion: _i,
     fileExportVersion: _f,
     exportFileTypes: _ft,
+    transportKind: _tk,
+    transportExportRequiredTools: _er,
+    transportAttachmentRequiredTools: _ar,
     ...synced
   } = next;
   void _a;
-  void _i;
   void _f;
   void _ft;
+  void _tk;
+  void _er;
+  void _ar;
   return {
     ...synced,
     ...(approved.attachmentTransferVersion !== undefined
       ? { attachmentTransferVersion: approved.attachmentTransferVersion }
-      : {}),
-    ...(approved.imageExportVersion !== undefined
-      ? { imageExportVersion: approved.imageExportVersion }
       : {}),
     ...(approved.fileExportVersion !== undefined
       ? { fileExportVersion: approved.fileExportVersion }
       : {}),
     ...(approved.exportFileTypes !== undefined
       ? { exportFileTypes: [...approved.exportFileTypes] }
+      : {}),
+    ...(approved.transportKind !== undefined
+      ? { transportKind: approved.transportKind }
+      : {}),
+    ...(approved.transportExportRequiredTools !== undefined
+      ? {
+          transportExportRequiredTools: [
+            ...approved.transportExportRequiredTools,
+          ],
+        }
+      : {}),
+    ...(approved.transportAttachmentRequiredTools !== undefined
+      ? {
+          transportAttachmentRequiredTools: [
+            ...approved.transportAttachmentRequiredTools,
+          ],
+        }
       : {}),
   };
 }

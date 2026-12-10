@@ -717,11 +717,12 @@ export class PluginService {
     const client = new PluginMcp(this.trustedHosts);
     try {
       await client.connect(p.config.connections[config.server]!);
+      const exportCap = client.fileExportCapability();
       if (
-        needsFileExport(config)
-          ? client.fileExportVersion() !== 1
-          : client.imageExportVersion() !== 1 &&
-            client.fileExportVersion() !== 1
+        !exportCap?.fileTypes ||
+        !allowedReplyFileTypes(config).every((type) =>
+          exportCap.fileTypes!.includes(type),
+        )
       )
         pluginError("IMAGE_EXPORT_UNSUPPORTED");
       await this.assertTransportToolsUnchanged(
@@ -778,7 +779,7 @@ export class PluginService {
       await client.connect(plugin.config.connections[binding.server]!);
       if (
         client.attachmentVersion() !== 1 ||
-        (client.fileExportVersion() !== 1 && client.imageExportVersion() !== 1)
+        !client.fileExportCapability()?.fileTypes?.includes("png")
       )
         pluginError("IMAGE_GENERATION_TARGET_UPGRADE_REQUIRED", 409);
       await this.assertTransportToolsUnchanged(
@@ -805,8 +806,10 @@ export class PluginService {
       (t) => t.server === server && t.definition.name === anchorTool,
     );
     if (!anchor) pluginError(code, 409);
+    const names = requiredTransportTools(anchor, purpose);
+    if (names.length === 0) pluginError(code, 409);
     const live = await client.discover(server);
-    for (const name of requiredTransportTools(anchor, purpose)) {
+    for (const name of names) {
       const approved = plugin.config.tools.find(
         (t) => t.server === server && t.definition.name === name,
       );
@@ -880,7 +883,10 @@ import {
   assertImageExportBinding,
   findImageExportTarget,
 } from "./plugin-image-exports.js";
-import { type ImageReply, needsFileExport } from "../generated-images/index.js";
+import {
+  allowedReplyFileTypes,
+  type ImageReply,
+} from "../generated-images/index.js";
 
 /** Keeps administrator ordering choices of tools that are still approved. */
 function orderingFor(

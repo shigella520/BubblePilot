@@ -33,13 +33,16 @@ export function attachmentTargets(
         );
         return tools.flatMap((anchor): AttachmentTarget[] => {
           if (anchor.attachmentTransferVersion !== 1) return [];
+          const kind = transportKind(anchor);
+          if (!kind) return [];
+          const required = requiredTransportTools(anchor, "attachment");
           if (
-            !requiredTransportTools(anchor, "attachment").every((name) =>
+            required.length === 0 ||
+            !required.every((name) =>
               tools.some((t) => t.definition.name === name),
             )
           )
             return [];
-          const kind = transportKind(anchor);
           if (kind === "generator" && !anchor.attachmentMimeTypes?.length)
             return [];
           return [

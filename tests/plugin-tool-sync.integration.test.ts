@@ -234,8 +234,9 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
   it("auto-syncs description tweaks when enabled without smuggling binary transport capabilities", async () => {
     next[0]!.definition.description = "Updated fictional lookup description.";
     next[0]!.attachmentTransferVersion = 1;
-    next[0]!.imageExportVersion = 1;
     next[0]!.fileExportVersion = 1;
+    next[0]!.transportKind = "sandbox";
+    next[0]!.exportFileTypes = ["png"];
     next[0]!.hash = digest(next[0]!.definition);
     await service.syncTools(id, "scheduled");
     const saved = await service.get(id);
@@ -244,8 +245,9 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
       "Updated fictional lookup description.",
     );
     expect(saved.config.tools[0]!.attachmentTransferVersion).toBeUndefined();
-    expect(saved.config.tools[0]!.imageExportVersion).toBeUndefined();
     expect(saved.config.tools[0]!.fileExportVersion).toBeUndefined();
+    expect(saved.config.tools[0]!.transportKind).toBeUndefined();
+    expect(saved.config.tools[0]!.exportFileTypes).toBeUndefined();
     expect(saved.toolSyncHistory?.[0]?.status).toBe("updated");
   });
   it("blocks description changes when autoSyncTools is off", async () => {

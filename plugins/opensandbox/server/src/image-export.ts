@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-export const imageExportProtocol = "io.bubblepilot/image-export";
 export const fileExportProtocol = "io.bubblepilot/file-export";
 export const fileExportMaxBytes = 20 * 1024 * 1024;
 export const imageExportMaxBytes = 8 * 1024 * 1024;
