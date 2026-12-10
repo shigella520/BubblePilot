@@ -4,6 +4,7 @@ import type { ApprovedTool, InstalledPlugin } from "./plugin-types.js";
 import {
   canonicalToolValue,
   compareTools,
+  mergeSyncedTool,
   type ToolSyncRecord,
 } from "./plugin-tool-sync.js";
 
@@ -83,7 +84,10 @@ export class PluginToolSynchronizer {
             else {
               pending.delete(change.tool);
               if (next && tool.hash !== next.hash) {
-                config.tools[config.tools.indexOf(tool)] = next;
+                config.tools[config.tools.indexOf(tool)] = mergeSyncedTool(
+                  tool,
+                  next,
+                );
                 updated = true;
               }
             }

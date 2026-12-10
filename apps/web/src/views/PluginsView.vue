@@ -694,7 +694,7 @@ async function remove() {
               />
             </div>
             <p>
-              保存后生效。每小时检查，仅自动接收格式变化和明确兼容的可选参数新增；不新增工具、不改变服务地址或授权范围。
+              保存后生效。每小时及调用前检查，自动同步已授权工具的兼容参数/输出扩展、枚举追加与说明文案微调并记录审计；不新增工具、不改变服务地址或宿主传输授权，必填/类型破坏与工具删除仍需人工复核。
             </p>
             <p v-if="selected.toolSyncLastCheck">
               最近检查：{{ formatDateTime(selected.toolSyncLastCheck) }}

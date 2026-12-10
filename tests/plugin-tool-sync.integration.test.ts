@@ -148,6 +148,13 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
     };
     t.hash = digest(t.definition);
   }
+  function breaking() {
+    const t = next[0]!;
+    (t.definition.parameters.properties as Record<string, unknown>).query = {
+      type: "number",
+    };
+    t.hash = digest(t.definition);
+  }
   async function run(session: PluginSession) {
     const registry = new AgentToolRegistry();
     session.register(registry);
@@ -208,8 +215,7 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
     expect(discoverMock).not.toHaveBeenCalled();
   });
   it("marks incompatible changes, deduplicates audit and preserves approved definition", async () => {
-    next[0]!.definition.description = "Different operation";
-    next[0]!.hash = "changed";
+    breaking();
     await service.syncTools(id, "call");
     await service.syncTools(id, "call");
     const p = await service.get(id);
@@ -224,6 +230,41 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
         )
       ).rows[0]?.count,
     ).toBe("1");
+  });
+  it("auto-syncs description tweaks when enabled without smuggling binary transport capabilities", async () => {
+    next[0]!.definition.description = "Updated fictional lookup description.";
+    next[0]!.attachmentTransferVersion = 1;
+    next[0]!.imageExportVersion = 1;
+    next[0]!.fileExportVersion = 1;
+    next[0]!.hash = digest(next[0]!.definition);
+    await service.syncTools(id, "scheduled");
+    const saved = await service.get(id);
+    expect(saved.pendingReview).toEqual([]);
+    expect(saved.config.tools[0]!.definition.description).toBe(
+      "Updated fictional lookup description.",
+    );
+    expect(saved.config.tools[0]!.attachmentTransferVersion).toBeUndefined();
+    expect(saved.config.tools[0]!.imageExportVersion).toBeUndefined();
+    expect(saved.config.tools[0]!.fileExportVersion).toBeUndefined();
+    expect(saved.toolSyncHistory?.[0]?.status).toBe("updated");
+  });
+  it("blocks description changes when autoSyncTools is off", async () => {
+    const p = await service.get(id);
+    delete p.config.autoSyncTools;
+    await service.mutate(id, p.version, { config: p.config });
+    const session = await PluginSession.create(service, [id]);
+    next[0]!.definition.description = "Updated fictional lookup description.";
+    next[0]!.hash = digest(next[0]!.definition);
+    vi.spyOn(PluginMcp.prototype, "discover").mockImplementation(() =>
+      Promise.resolve(next),
+    );
+    try {
+      expect(await run(session)).toMatchObject({
+        diagnostics: { errorCode: "PLUGIN_TOOL_REVIEW_REQUIRED" },
+      });
+    } finally {
+      await session.close();
+    }
   });
   it("records discovery failure without replacing approval or leaking transport details", async () => {
     discoverMock.mockRejectedValue(new Error("fictional-secret-do-not-log"));
@@ -314,8 +355,7 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
   });
   it("does not repeatedly contact an incompatible tool within one run", async () => {
     const session = await PluginSession.create(service, [id]);
-    next[0]!.definition.description = "Changed behavior";
-    next[0]!.hash = "changed";
+    breaking();
     const discover = vi
       .spyOn(PluginMcp.prototype, "discover")
       .mockImplementation(() => Promise.resolve(next));
@@ -332,8 +372,7 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
     }
   });
   it("omits known incompatible tools from new runs and restores them after compatibility returns", async () => {
-    next[0]!.definition.description = "Changed behavior";
-    next[0]!.hash = "changed";
+    breaking();
     await service.syncTools(id, "scheduled");
     const blocked = await PluginSession.create(service, [id]);
     try {
