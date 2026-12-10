@@ -157,7 +157,7 @@ export class MemoryRepository {
       // one inside the retention period is restored instead of rebuilt.
       const match = (
         await db.query<Generation>(
-          "SELECT * FROM memory_generations WHERE config=$1::jsonb AND identity=$2 AND status IN ('active','retired','building') ORDER BY (status='active') DESC,created_at DESC LIMIT 1 FOR UPDATE",
+          "SELECT * FROM memory_generations WHERE config=$1::jsonb AND identity=$2 AND status IN ('active','retired') ORDER BY (status='active') DESC,created_at DESC LIMIT 1 FOR UPDATE",
           [JSON.stringify(config), identity],
         )
       ).rows[0];
@@ -173,7 +173,7 @@ export class MemoryRepository {
         // A model change takes effect at once: the new generation serves
         // (and indexes) from now on and is filled from zero in the background.
         await db.query(
-          "UPDATE memory_generations SET status='retired',retired_at=now() WHERE status IN ('active','building') AND id IS DISTINCT FROM $1",
+          "UPDATE memory_generations SET status='retired',retired_at=now() WHERE status='active' AND id IS DISTINCT FROM $1",
           [match?.id ?? null],
         );
         if (match) {
@@ -416,7 +416,7 @@ export class MemoryRepository {
       );
       return (
         await db.query<{ id: string }>(
-          `UPDATE memory_generations SET status='purged' WHERE status IN ('retired','building')
+          `UPDATE memory_generations SET status='purged' WHERE status='retired'
           AND ($1 OR COALESCE(retired_at,created_at) < now() - make_interval(days =>
             COALESCE((SELECT generation_retention_days FROM memory_settings WHERE id=1),${defaultGenerationRetentionDays})))
           RETURNING id`,
@@ -910,64 +910,14 @@ export class MemoryRepository {
           "Refresh index job.",
           409,
         );
-      if (action === "activate") {
-        await db.query(
-          "SELECT pg_advisory_xact_lock(hashtext('memory-settings'))",
-        );
-        const target = (
-          await db.query<{ status: string }>(
-            "SELECT status FROM memory_generations WHERE id=$1 FOR UPDATE",
-            [job.generation_id],
-          )
-        ).rows[0];
-        if (!target || target.status !== "building")
-          throw new ApplicationError(
-            "MEMORY_GENERATION_UNAVAILABLE",
-            "Only a building generation can be activated.",
-            409,
-          );
-        const gaps = await db.query(
-          `SELECT 1 FROM messages m LEFT JOIN memory_indexed_messages i ON i.message_id=m.id AND i.generation_id=$2 WHERE m.chat_id=$1 AND m.message_index BETWEEN $3 AND $4 AND m.content_redacted_at IS NULL AND ($5::timestamptz IS NULL OR m.sent_at>=$5) AND ($6::timestamptz IS NULL OR m.sent_at<=$6) AND i.message_id IS NULL LIMIT 1`,
-          [
-            job.chat_id,
-            job.generation_id,
-            job.from_index,
-            job.through_index,
-            job.range_from,
-            job.range_to,
-          ],
-        );
-        const previousGaps = await db.query(
-          `SELECT 1 FROM memory_indexed_messages old JOIN memory_generations g ON g.id=old.generation_id AND g.status='active' JOIN messages m ON m.id=old.message_id JOIN memory_chats mc ON mc.chat_id=m.chat_id AND mc.enabled WHERE m.content_redacted_at IS NULL AND NOT EXISTS(SELECT 1 FROM memory_indexed_messages target WHERE target.generation_id=$1 AND target.message_id=m.id) LIMIT 1`,
-          [job.generation_id],
-        );
-        if (
-          job.status !== "succeeded" ||
-          gaps.rowCount ||
-          previousGaps.rowCount
-        )
-          throw new ApplicationError(
-            "MEMORY_COVERAGE_INCOMPLETE",
-            "Complete and verify the selected index range first.",
-            409,
-          );
-        await db.query(
-          "UPDATE memory_generations SET status='retired' WHERE status='active' AND id<>$1",
-          [job.generation_id],
-        );
-        await db.query(
-          "UPDATE memory_generations SET status='active' WHERE id=$1",
-          [job.generation_id],
-        );
-      } else {
-        const next =
-          action === "pause"
-            ? "paused"
-            : action === "cancel"
-              ? "cancelled"
-              : "queued";
-        const valid =
-          action === "pause"
+      const next =
+        action === "pause"
+          ? "paused"
+          : action === "cancel"
+            ? "cancelled"
+            : "queued";
+      const valid =
+        action === "pause"
             ? ["queued", "running"]
             : action === "cancel"
               ? ["queued", "running", "paused", "failed"]
@@ -978,11 +928,10 @@ export class MemoryRepository {
             "Action is not valid for this job state.",
             409,
           );
-        await db.query(
-          "UPDATE memory_jobs SET status=$2,reason=CASE WHEN $2='queued' AND reason!='rebuild' THEN 'backfill' ELSE reason END,version=version+1,lease_owner=NULL,lease_until=NULL,progress_worker=NULL,progress_samples='[]',progress_started_at=NULL,progress_last_at=NULL,attempts=0,next_attempt_at=now(),updated_at=now() WHERE id=$1",
-          [id, next],
-        );
-      }
+      await db.query(
+        "UPDATE memory_jobs SET status=$2,reason=CASE WHEN $2='queued' AND reason!='rebuild' THEN 'backfill' ELSE reason END,version=version+1,lease_owner=NULL,lease_until=NULL,progress_worker=NULL,progress_samples='[]',progress_started_at=NULL,progress_last_at=NULL,attempts=0,next_attempt_at=now(),updated_at=now() WHERE id=$1",
+        [id, next],
+      );
     });
   }
   async claim(): Promise<MemoryJob | null> {

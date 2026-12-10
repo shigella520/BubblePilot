@@ -4462,7 +4462,6 @@ components:
             - pause
             - resume
             - cancel
-            - activate
         expectedVersion:
           type: integer
           minimum: 1

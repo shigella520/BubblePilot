@@ -192,7 +192,7 @@ export interface components {
       to?: string;
     };
     MemoryJobAction: {
-      action: "pause" | "resume" | "cancel" | "activate";
+      action: "pause" | "resume" | "cancel";
       expectedVersion: number;
     };
     NetworkSettingsUpdate: {

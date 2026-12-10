@@ -314,7 +314,6 @@ export class InMemoryAiRepository implements AiRepository {
     const route: AiProviderRouteRecord = {
       ...cloned(configuration),
       id: randomUUID(),
-      versionId: randomUUID(),
       version: 1,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -342,7 +341,6 @@ export class InMemoryAiRepository implements AiRepository {
       return { status: "conflict", reason: "Route configuration conflicts." };
     }
     Object.assign(route, cloned(configuration), {
-      versionId: randomUUID(),
       version: route.version + 1,
       updatedAt: this.timestamp(),
     });

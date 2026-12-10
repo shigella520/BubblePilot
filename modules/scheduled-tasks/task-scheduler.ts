@@ -1,3 +1,4 @@
+import { chatDisplayNameSql } from "../archive/index.js";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { WorkflowEngine } from "../workflow/index.js";
@@ -256,9 +257,10 @@ export class TaskScheduler {
         type: "direct" | "group" | "unknown";
         display_name: string | null;
         next_message_index: string;
-      }>("SELECT * FROM chats WHERE id=$1 AND enabled AND deleted_at IS NULL", [
-        task.chat_id,
-      ])
+      }>(
+        `SELECT c.provider_chat_id, c.type, ${chatDisplayNameSql("c")} AS display_name, c.next_message_index FROM chats c WHERE c.id=$1 AND c.enabled AND c.deleted_at IS NULL`,
+        [task.chat_id],
+      )
     ).rows[0];
     let binding;
     try {

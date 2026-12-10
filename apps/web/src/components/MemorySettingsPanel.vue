@@ -28,7 +28,7 @@ interface Generation {
   model: string;
   dimensions: number;
   precision: EmbeddingPrecision;
-  /** active | retired | building (legacy) | purged */
+  /** active | retired | purged */
   status: string;
   createdAt: string | null;
   retiredAt: string | null;
@@ -192,7 +192,7 @@ const counts = computed(() => {
 const retiredGenerations = computed(
   () =>
     settings.value?.generations.filter((g) =>
-      ["retired", "building"].includes(g.status),
+      g.status === "retired",
     ) ?? [],
 );
 function purgeDate(generation: Generation) {
@@ -605,7 +605,7 @@ onBeforeUnmount(() => {
                   :status="g.status"
                   :label="generationStatus(g)"
                 />
-                <small v-if="['retired', 'building'].includes(g.status)"
+                <small v-if="g.status === 'retired'"
                   >预计 {{ purgeDate(g) }} 自动清理</small
                 >
               </td>

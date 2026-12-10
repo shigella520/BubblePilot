@@ -74,21 +74,15 @@ const defaultCapabilities = {
 function selectRoutes(db: DbOrTrx) {
   return db
     .selectFrom("ai_provider_routes as r")
-    .innerJoin(
-      "ai_provider_route_versions as rv",
-      "rv.id",
-      "r.current_version_id",
-    )
-    .leftJoin("ai_provider_route_members as m", "m.route_version_id", "rv.id")
+    .leftJoin("ai_provider_route_members as m", "m.route_id", "r.id")
     .select([
       "r.id",
       "r.name",
       "r.enabled",
-      "rv.id as version_id",
-      "rv.version",
-      "rv.fallback_enabled",
-      "rv.retry_policy",
-      "rv.degrade_policy",
+      "r.version",
+      "r.fallback_enabled",
+      "r.retry_policy",
+      "r.degrade_policy",
       sql<
         string[]
       >`COALESCE(ARRAY_AGG(m.provider_id ORDER BY m.position) FILTER (WHERE m.provider_id IS NOT NULL), ARRAY[]::uuid[])`.as(
@@ -160,7 +154,6 @@ function routeRecord(row: {
   id: string;
   name: string;
   enabled: boolean;
-  version_id: string;
   version: number;
   fallback_enabled: boolean;
   retry_policy: unknown;
@@ -177,7 +170,6 @@ function routeRecord(row: {
     retryPolicy: aiRouteRetryPolicySchema.parse(row.retry_policy),
     degradePolicy: aiRouteDegradePolicySchema.parse(row.degrade_policy),
     enabled: row.enabled,
-    versionId: row.version_id,
     version: row.version,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -650,11 +642,7 @@ export class PostgresAiRepository implements AiRepository {
       }
       const referenced = await trx
         .selectFrom("ai_provider_routes as r")
-        .innerJoin(
-          "ai_provider_route_members as m",
-          "m.route_version_id",
-          "r.current_version_id",
-        )
+        .innerJoin("ai_provider_route_members as m", "m.route_id", "r.id")
         .select("r.id")
         .where("r.deleted_at", "is", null)
         .where("m.provider_id", "=", providerId)
@@ -829,7 +817,7 @@ export class PostgresAiRepository implements AiRepository {
   async listRoutes(): Promise<readonly AiProviderRouteRecord[]> {
     const rows = await selectRoutes(this.db)
       .where("r.deleted_at", "is", null)
-      .groupBy(["r.id", "rv.id"])
+      .groupBy("r.id")
       .orderBy("r.created_at", "desc")
       .orderBy("r.id", "asc")
       .execute();
@@ -840,7 +828,7 @@ export class PostgresAiRepository implements AiRepository {
     const row = await selectRoutes(this.db)
       .where("r.id", "=", routeId)
       .where("r.deleted_at", "is", null)
-      .groupBy(["r.id", "rv.id"])
+      .groupBy("r.id")
       .executeTakeFirst();
     return row === undefined ? null : routeRecord(row);
   }
@@ -856,20 +844,12 @@ export class PostgresAiRepository implements AiRepository {
           return conflict("The route contains a missing AI provider.");
         }
         const routeId = randomUUID();
-        const versionId = randomUUID();
         await trx
           .insertInto("ai_provider_routes")
           .values({
             id: routeId,
             name: configuration.name,
             enabled: configuration.enabled,
-          })
-          .execute();
-        await trx
-          .insertInto("ai_provider_route_versions")
-          .values({
-            id: versionId,
-            route_id: routeId,
             version: 1,
             fallback_enabled: configuration.fallbackEnabled,
             retry_policy: sql`${JSON.stringify(configuration.retryPolicy)}::jsonb`,
@@ -878,14 +858,9 @@ export class PostgresAiRepository implements AiRepository {
           .execute();
         await this.insertRouteMembers(
           trx,
-          versionId,
+          routeId,
           configuration.providerIds,
         );
-        await trx
-          .updateTable("ai_provider_routes")
-          .set({ current_version_id: versionId })
-          .where("id", "=", routeId)
-          .execute();
         const route = await this.readRoute(trx, routeId);
         if (route === null) {
           throw new Error("The created AI provider route could not be read.");
@@ -1617,7 +1592,7 @@ export class PostgresAiRepository implements AiRepository {
 
   private async insertRouteMembers(
     trx: Transaction<Database>,
-    versionId: string,
+    routeId: string,
     providerIds: readonly string[],
   ): Promise<void> {
     if (providerIds.length === 0) return;
@@ -1625,7 +1600,7 @@ export class PostgresAiRepository implements AiRepository {
       .insertInto("ai_provider_route_members")
       .values(
         providerIds.map((providerId, index) => ({
-          route_version_id: versionId,
+          route_id: routeId,
           provider_id: providerId,
           position: index + 1,
         })),
@@ -1651,22 +1626,12 @@ export class PostgresAiRepository implements AiRepository {
           return conflict("The route contains a missing AI provider.");
         }
         await trx
-          .updateTable("ai_provider_route_versions")
-          .set({
-            version: existing.version + 1,
-            fallback_enabled: configuration.fallbackEnabled,
-            retry_policy: sql`${JSON.stringify(configuration.retryPolicy)}::jsonb`,
-            degrade_policy: sql`${JSON.stringify(configuration.degradePolicy)}::jsonb`,
-          })
-          .where("id", "=", existing.versionId)
-          .execute();
-        await trx
           .deleteFrom("ai_provider_route_members")
-          .where("route_version_id", "=", existing.versionId)
+          .where("route_id", "=", routeId)
           .execute();
         await this.insertRouteMembers(
           trx,
-          existing.versionId,
+          routeId,
           configuration.providerIds,
         );
         await trx
@@ -1674,6 +1639,10 @@ export class PostgresAiRepository implements AiRepository {
           .set({
             name: configuration.name,
             enabled: configuration.enabled,
+            version: existing.version + 1,
+            fallback_enabled: configuration.fallbackEnabled,
+            retry_policy: sql`${JSON.stringify(configuration.retryPolicy)}::jsonb`,
+            degrade_policy: sql`${JSON.stringify(configuration.degradePolicy)}::jsonb`,
             updated_at: sql`NOW()`,
           })
           .where("id", "=", routeId)
@@ -1709,7 +1678,7 @@ export class PostgresAiRepository implements AiRepository {
     const row = await selectRoutes(trx)
       .where("r.id", "=", routeId)
       .where("r.deleted_at", "is", null)
-      .groupBy(["r.id", "rv.id"])
+      .groupBy("r.id")
       .executeTakeFirst();
     return row === undefined ? null : routeRecord(row);
   }

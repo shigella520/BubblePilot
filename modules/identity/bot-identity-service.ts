@@ -344,8 +344,7 @@ export class BotIdentityService {
     await this.db.destroy();
   }
 
-  async rebuild(chatId: string, _target: "memory" = "memory") {
-    void _target;
+  async rebuild(chatId: string) {
     return this.db.transaction().execute(async (trx) => {
       const c = await trx
         .selectFrom("chats")

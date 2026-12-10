@@ -1,7 +1,7 @@
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
-import type { ReplyPreview, RevisionState } from "../archive/index.js";
+import { chatDisplayNameSql, type ReplyPreview, type RevisionState } from "../archive/index.js";
 import {
   beforeKeysetCursor,
   createKysely,
@@ -379,7 +379,9 @@ export class PostgresDataExportRepository implements DataExportRepository {
               "m.provider_message_id",
               "m.chat_id",
               "c.provider_chat_id",
-              "c.display_name as chat_display_name",
+              sql<string | null>`${sql.raw(chatDisplayNameSql("c"))}`.as(
+                "chat_display_name",
+              ),
               "m.sender_id",
               "m.sent_at",
               "m.body",

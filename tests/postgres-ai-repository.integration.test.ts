@@ -184,11 +184,11 @@ describe.runIf(testDatabaseUrl !== undefined)("PostgresAiRepository", () => {
       return;
     }
 
-    const storedRouteVersions = await inspectionPool.query<{ count: string }>(
-      "SELECT COUNT(*)::text AS count FROM ai_provider_route_versions WHERE route_id = $1",
+    const storedRoute = await inspectionPool.query<{ version: number }>(
+      "SELECT version FROM ai_provider_routes WHERE id = $1",
       [route.value.id],
     );
-    expect(storedRouteVersions.rows[0]?.count).toBe("1");
+    expect(storedRoute.rows[0]?.version).toBe(2);
 
     const workflowId = randomUUID();
     const workflowVersionId = randomUUID();

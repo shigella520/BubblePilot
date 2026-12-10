@@ -647,7 +647,7 @@ describe.runIf(!!url)("idle scheduling with PostgreSQL", () => {
       [row.id],
     );
     await pool.query(
-      "UPDATE idle_attempts SET state='accepted' WHERE execution_id=$1",
+      "UPDATE idle_attempts SET state='reserved' WHERE execution_id=$1",
       [row.id],
     );
     await s.message({ isFromMe: true });

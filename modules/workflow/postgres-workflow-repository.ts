@@ -1114,7 +1114,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           "m.link_preview_error_code",
           "c.provider_chat_id",
           "c.type as chat_type",
-          "c.display_name",
+          sql<string | null>`${sql.raw(chatDisplayNameSql("c"))}`.as(
+            "display_name",
+          ),
           "i.payload_hash",
           "i.event_type",
           "t.name as trigger_name",

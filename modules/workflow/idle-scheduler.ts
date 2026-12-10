@@ -291,7 +291,7 @@ export class IdleScheduler {
       FROM idle_attempts a JOIN workflow_executions e ON e.id=a.execution_id
       JOIN bot_triggers t ON t.id=a.trigger_id
       JOIN workflow_versions v ON v.id=a.workflow_version_id
-      WHERE a.state IN ('accepted','reserved') AND e.status IN ('created','running','retrying')
+      WHERE a.state='reserved' AND e.status IN ('created','running','retrying')
       ORDER BY a.created_at,a.id`);
     const candidates: Candidate[] = [];
     for (const row of pending.rows) {
@@ -359,7 +359,7 @@ export class IdleScheduler {
         chat: {
           providerChatId: activity.provider_chat_id,
           type: activity.type,
-          displayName: activity.display_name,
+          displayName: activity.resolved_display_name ?? activity.display_name,
         },
         idle: {
           chatId: activity.chat_id,
@@ -392,7 +392,7 @@ export class IdleScheduler {
               await db.query("COMMIT");
               if (
                 existing.trigger_id !== trigger.id ||
-                !["accepted", "reserved"].includes(existing.state) ||
+                existing.state !== "reserved" ||
                 !existing.execution_id
               )
                 return null;
@@ -439,14 +439,6 @@ export class IdleScheduler {
                 );
                 return null;
               }
-              // Preserve reservations for accepted rows from earlier releases.
-              await db.query(
-                "UPDATE idle_attempts SET state='reserved',workflow_day=COALESCE(workflow_day,$2),updated_at=now() WHERE execution_id=$1 AND state='accepted'",
-                [
-                  existing.execution_id,
-                  idleDay(new Date(event.idle.triggeredAt), config.timeZone),
-                ],
-              );
               await db.query(
                 "UPDATE node_executions SET status='failed',completed_at=now(),error_code='IDLE_EXECUTION_INTERRUPTED',error_summary='进程中断后恢复' WHERE execution_id=$1 AND status='running'",
                 [existing.execution_id],
@@ -618,7 +610,7 @@ export class IdleScheduler {
     )
       return "idle-execution-ended";
     const attempt = await this.pool.query(
-      "SELECT 1 FROM idle_attempts WHERE execution_id=$1 AND state IN ('accepted','reserved','confirmed','unknown')",
+      "SELECT 1 FROM idle_attempts WHERE execution_id=$1 AND state IN ('reserved','confirmed','unknown')",
       [executionId],
     );
     return attempt.rowCount ? null : "idle-execution-unavailable";
@@ -629,7 +621,7 @@ export class IdleScheduler {
       WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status='confirmed') THEN 'confirmed'
       WHEN EXISTS(SELECT 1 FROM outbound_deliveries d WHERE d.execution_id=a.execution_id AND d.status IN ('sending','unknown','pending')) THEN 'unknown'
       ELSE 'released' END,updated_at=now()
-      FROM workflow_executions e WHERE e.id=a.execution_id AND ($1::uuid IS NULL OR a.chat_id=$1) AND a.state IN ('accepted','reserved')
+      FROM workflow_executions e WHERE e.id=a.execution_id AND ($1::uuid IS NULL OR a.chat_id=$1) AND a.state='reserved'
       AND e.status NOT IN ('created','running','retrying')`,
       [chatId],
     );

@@ -39,7 +39,6 @@ export interface Database {
     detail: string;
     version: Generated<number>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-    trusted_link_preview_hosts: Generated<unknown>;
   };
   ai_image_inputs: {
     id: string;
@@ -143,24 +142,14 @@ export interface Database {
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   ai_provider_route_members: {
-    route_version_id: string;
     provider_id: string;
     position: number;
-  };
-  ai_provider_route_versions: {
-    id: string;
     route_id: string;
-    version: number;
-    fallback_enabled: Generated<boolean>;
-    retry_policy: unknown;
-    degrade_policy: unknown;
-    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   ai_provider_routes: {
     id: string;
     name: string;
     enabled: Generated<boolean>;
-    current_version_id: string | null;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
     deleted_at: ColumnType<
@@ -168,6 +157,10 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
+    version: Generated<number>;
+    fallback_enabled: Generated<boolean>;
+    retry_policy: Generated<unknown>;
+    degrade_policy: Generated<unknown>;
   };
   ai_providers: {
     id: string;
@@ -272,11 +265,6 @@ export interface Database {
     message_id: string | null;
     workflow_id: string | null;
     status: Generated<string>;
-    cursor_index: ColumnType<
-      string,
-      string | number | undefined,
-      string | number
-    >;
     through_index: ColumnType<string, string | number, string | number>;
     processed: Generated<number>;
     linked: Generated<number>;
@@ -433,11 +421,6 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
-    instance_day: ColumnType<
-      Date | null,
-      Date | string | null,
-      Date | string | null
-    >;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
@@ -466,12 +449,6 @@ export interface Database {
     >;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
     last_activity_source: Generated<string>;
-  };
-  idle_settings: {
-    id: number;
-    daily_limit: Generated<number>;
-    version: Generated<number>;
-    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   idle_trigger_checks: {
     trigger_id: string;

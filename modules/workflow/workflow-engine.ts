@@ -369,7 +369,7 @@ export class WorkflowEngine implements MessageAutomation {
     trigger: TriggerBinding;
     event: BackgroundWorkflowEvent;
     accept: () => Promise<WorkflowExecutionRecord | null>;
-    guard: (executionId: string, sending: boolean) => Promise<string | null>;
+    guard: (executionId: string) => Promise<string | null>;
     afterSend?: (executionId: string, knownFailed: boolean) => Promise<void>;
     commitSend?: (
       executionId: string,
@@ -384,7 +384,7 @@ export class WorkflowEngine implements MessageAutomation {
           execution,
           input.trigger,
           execution.triggerEvent ?? input.event,
-          (sending) => input.guard(execution.id, sending),
+          () => input.guard(execution.id),
           input.commitSend
             ? (deliveryId) => input.commitSend!(execution.id, deliveryId)
             : undefined,
@@ -405,7 +405,7 @@ export class WorkflowEngine implements MessageAutomation {
     execution: WorkflowExecutionRecord,
     trigger: TriggerBinding,
     envelope: WorkflowEvent,
-    idleGuard?: (sending: boolean) => Promise<string | null>,
+    idleGuard?: () => Promise<string | null>,
     commitScheduledSend?: (deliveryId: string) => Promise<string | null>,
     afterScheduledSend?: (knownFailed: boolean) => Promise<void>,
   ): Promise<void> {
@@ -443,7 +443,7 @@ export class WorkflowEngine implements MessageAutomation {
 
     while (currentNodeId !== null) {
       if (idleGuard) {
-        const reason = await idleGuard(false);
+        const reason = await idleGuard();
         if (reason) {
           await this.repository.finishExecution(execution.id, "skipped", {
             code: reason,
@@ -527,7 +527,7 @@ export class WorkflowEngine implements MessageAutomation {
             set idleDecisionAccepted(value) {
               idleDecisionAccepted = value ?? false;
             },
-            ...(idleGuard ? { beforeIdleSend: () => idleGuard(true) } : {}),
+            ...(idleGuard ? { beforeIdleSend: () => idleGuard() } : {}),
             ...(commitScheduledSend ? { commitScheduledSend } : {}),
             ...(afterScheduledSend ? { afterScheduledSend } : {}),
             history,

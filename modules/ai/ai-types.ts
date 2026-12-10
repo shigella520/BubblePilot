@@ -237,7 +237,6 @@ export interface AiRouteConfiguration {
 
 export interface AiProviderRouteRecord extends AiRouteConfiguration {
   id: string;
-  versionId: string;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -462,7 +461,6 @@ export interface AiRequestTraceItem {
   prefixHash: string;
   region:
     | "system"
-    | "summary"
     | "history"
     | "participants"
     | "link-previews"
@@ -490,7 +488,6 @@ export interface AiRequestTrace {
     | "append-only-growth"
     | "request-configuration-changed"
     | "cache-key-changed"
-    | "summary-changed"
     | "system-prompt-changed"
     | "history-window-shifted"
     | "history-message-changed"
