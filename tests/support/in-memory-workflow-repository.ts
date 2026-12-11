@@ -30,7 +30,10 @@ import type {
 } from "../../modules/ingestion/reply-wakeup.js";
 
 interface StoredWorkflow extends WorkflowRecord {
+  /** Live revision used by matching, idle and scheduled work. */
   current: WorkflowVersionRecord;
+  /** Pending edit of a published workflow; promoted only by publishing it. */
+  draft?: WorkflowVersionRecord;
 }
 
 interface StoredExecution extends WorkflowExecutionRecord {
@@ -92,22 +95,22 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       workflow.name = name;
     }
     workflow.updatedAt = now;
-    if (workflow.status === "active") {
-      workflow.status = "draft";
-    }
-    workflow.publishedVersion = null;
-    const nextVersion = workflow.current.version + 1;
-    workflow.current = {
+    const nextVersion =
+      Math.max(workflow.current.version, workflow.draft?.version ?? 0) + 1;
+    const edited: WorkflowVersionRecord = {
       id: workflowId,
       workflowId,
       workflowName: workflow.name,
       version: nextVersion,
       status: "validated",
       definition: structuredClone(definition),
-      createdAt: workflow.createdAt,
+      createdAt:
+        workflow.current.publishedAt === null ? workflow.createdAt : now,
       publishedAt: null,
     };
-    return structuredClone(workflow.current);
+    if (workflow.current.publishedAt === null) workflow.current = edited;
+    else workflow.draft = edited;
+    return structuredClone(edited);
   }
 
   async publishWorkflowVersion(
@@ -118,11 +121,17 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     if (
       workflow === undefined ||
       this.deletedWorkflowIds.has(workflowId) ||
-      workflow.current.version !== versionNumber
+      (workflow.current.version !== versionNumber &&
+        workflow.draft?.version !== versionNumber)
     ) {
       return null;
     }
     const now = new Date().toISOString();
+    if (workflow.draft?.version === versionNumber) {
+      workflow.current = { ...workflow.draft, createdAt: workflow.createdAt };
+      workflow.current.publishedAt = now;
+      delete workflow.draft;
+    }
     workflow.current.status = "published";
     workflow.current.publishedAt ??= now;
     workflow.status = "active";
@@ -196,14 +205,13 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     versionNumber: number,
   ): Promise<WorkflowVersionRecord | null> {
     const workflow = this.workflows.get(workflowId);
-    if (
-      workflow === undefined ||
-      this.deletedWorkflowIds.has(workflowId) ||
-      workflow.current.version !== versionNumber
-    ) {
+    if (workflow === undefined || this.deletedWorkflowIds.has(workflowId)) {
       return Promise.resolve(null);
     }
-    return Promise.resolve(structuredClone(workflow.current));
+    const version = [workflow.draft, workflow.current].find(
+      (item) => item?.version === versionNumber,
+    );
+    return Promise.resolve(version ? structuredClone(version) : null);
   }
 
   listWorkflowVersions(
@@ -213,7 +221,13 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     if (workflow === undefined || this.deletedWorkflowIds.has(workflowId)) {
       return Promise.resolve([]);
     }
-    return Promise.resolve([structuredClone(workflow.current)]);
+    return Promise.resolve(
+      structuredClone(
+        workflow.draft
+          ? [workflow.draft, workflow.current]
+          : [workflow.current],
+      ),
+    );
   }
 
   listWorkflows(): Promise<readonly WorkflowRecord[]> {

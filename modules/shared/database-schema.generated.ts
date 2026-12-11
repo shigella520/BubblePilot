@@ -1168,5 +1168,12 @@ export interface Database {
       Date | string | null,
       Date | string | null
     >;
+    draft_definition: unknown | null;
+    draft_revision: number | null;
+    draft_created_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
   };
 }

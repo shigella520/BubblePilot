@@ -240,6 +240,11 @@ describe.skipIf(testDatabaseUrl === undefined)(
           unboundDef,
         );
         expect(next?.version).toBe(2);
+        // The live revision still binds the plugin until the unbind is published.
+        await expect(pluginService.remove(pluginId, 1)).rejects.toMatchObject({
+          code: "PLUGIN_WORKFLOW_REFERENCES_EXIST",
+        });
+        await workflowRepo.publishWorkflowVersion(created.workflowId, 2);
         await expect(
           pluginService.remove(pluginId, 1),
         ).resolves.toBeUndefined();

@@ -1116,7 +1116,27 @@ describe("workflow application", () => {
       versions
         .json<{ data: Array<{ version: number }> }>()
         .data.map((version) => version.version),
-    ).toEqual([2]);
+    ).toEqual([2, 1]);
+
+    // Saving an edit must not take the live revision offline before publish.
+    const beforePublish = await application.inject({
+      method: "GET",
+      url: "/api/v1/triggers",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(beforePublish.json()).toMatchObject({
+      data: [{ id: configured.triggerId, workflowVersion: 1, enabled: true }],
+    });
+    const workflowsBeforePublish = await application.inject({
+      method: "GET",
+      url: "/api/v1/workflows",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(workflowsBeforePublish.json()).toMatchObject({
+      data: [
+        { id: configured.workflowId, status: "active", publishedVersion: 1 },
+      ],
+    });
 
     const published = await application.inject({
       method: "POST",

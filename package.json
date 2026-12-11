@@ -42,6 +42,7 @@
     "agent:evaluate": "tsx app/evaluate-agent.ts",
     "chat:benchmark": "tsx app/benchmark-chat-queries.ts",
     "memes:organize": "tsx app/organize-memes.ts",
+    "tasks:repair-revoked": "tsx app/repair-revoked-tasks.ts",
     "sandbox:verify": "pnpm --dir plugins/opensandbox/server typecheck && pnpm --dir plugins/opensandbox/server test && pnpm --dir plugins/opensandbox/server build",
     "imagegen:verify": "pnpm --dir plugins/image-gen/server typecheck && pnpm --dir plugins/image-gen/server test && pnpm --dir plugins/image-gen/server build"
   },

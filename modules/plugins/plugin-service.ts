@@ -366,7 +366,9 @@ export class PluginService {
       .selectFrom("workflows")
       .select(["id as workflow_id", "revision as version"])
       .where("deleted_at", "is", null)
-      .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
+      .where(
+        sql<boolean>`(definition::text || COALESCE(draft_definition::text, '')) LIKE ${`%${id}%`}`,
+      )
       .execute();
     return {
       ...p,
@@ -855,7 +857,9 @@ export class PluginService {
         .selectFrom("workflows")
         .select(["id as workflow_id", "revision as version"])
         .where("deleted_at", "is", null)
-        .where(sql<boolean>`definition::text LIKE ${`%${id}%`}`)
+        .where(
+          sql<boolean>`(definition::text || COALESCE(draft_definition::text, '')) LIKE ${`%${id}%`}`,
+        )
         .execute();
       if (refs.length) pluginError("WORKFLOW_REFERENCES_EXIST", 409);
       const p = await trx

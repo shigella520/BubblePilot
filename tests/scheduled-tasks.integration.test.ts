@@ -18,6 +18,7 @@ import { WorkflowEngine } from "../modules/workflow/workflow-engine.js";
 import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js";
 import { TaskScheduler } from "../modules/scheduled-tasks/task-scheduler.js";
 import { TaskService } from "../modules/scheduled-tasks/task-service.js";
+import { repairRevokedTasks } from "../modules/scheduled-tasks/task-revocation-repair.js";
 import { parseWorkflowDefinition } from "../modules/workflow/workflow-definition.js";
 import { parseTriggerConditions } from "../modules/workflow/trigger-matcher.js";
 import { AgentRunner } from "../modules/ai/agent-runner.js";
@@ -286,6 +287,141 @@ describe.runIf(!!url)("scheduled tasks with PostgreSQL", () => {
     expect((await s.tasks.detail(c.task.id)).task.request_snapshot).toBe(
       c.input.requestSnapshot,
     );
+  });
+  it("keeps scheduled tasks when an active workflow is edited and republished", async () => {
+    const s = await setup();
+    const c = await create(s);
+    const workflowId = s.version.workflowId;
+    const lifecycle = async () =>
+      (
+        await pool.query<{ lifecycle: string; status: string }>(
+          "SELECT lifecycle,status FROM scheduled_tasks WHERE id=$1",
+          [c.task.id],
+        )
+      ).rows[0];
+    const edited = structuredClone(s.version.definition);
+    const ai = edited.nodes.find((n) => n.type === "ai-chat");
+    if (ai?.type !== "ai-chat") throw new Error("Invalid fixture");
+    ai.config.systemPrompt = "Fictional edited role";
+    // The web editor saves and then immediately publishes an active workflow.
+    const draft = await repository.createWorkflowVersion(workflowId, edited);
+    expect(draft?.version).toBe(2);
+    expect(await lifecycle()).toEqual({
+      lifecycle: "active",
+      status: "pending",
+    });
+    const live = (await repository.listActiveTriggerBindings()).find(
+      (t) => t.id === s.trigger!.id,
+    );
+    expect(live?.workflowVersion).toBe(1);
+    await repository.publishWorkflowVersion(workflowId, 2);
+    expect(await lifecycle()).toEqual({
+      lifecycle: "active",
+      status: "pending",
+    });
+    expect(
+      (await repository.listActiveTriggerBindings()).find(
+        (t) => t.id === s.trigger!.id,
+      )?.workflowVersion,
+    ).toBe(2);
+
+    // Publishing an edit that really removes the chat binding still revokes.
+    const unbound = structuredClone(edited);
+    const trigger = unbound.nodes.find((n) => n.type === "message-trigger");
+    if (trigger?.type !== "message-trigger" || !trigger.config.scheduled)
+      throw new Error("Invalid fixture");
+    trigger.config.scheduled.chatIds = [`fictional-other-${randomUUID()}`];
+    await repository.createWorkflowVersion(workflowId, unbound);
+    expect((await lifecycle())?.lifecycle).toBe("active");
+    await repository.publishWorkflowVersion(workflowId, 3);
+    expect(await lifecycle()).toEqual({
+      lifecycle: "cancelled",
+      status: "cancelled",
+    });
+  });
+  it("repairs tasks revoked by the in-place edit regression without resurrecting real cancellations", async () => {
+    const since = new Date(Date.now() - 1000);
+    const s = await setup();
+    const revoked = await create(s);
+    const adminCancelled = await create(s);
+    const passed = await create(s);
+    const workflowId = s.version.workflowId;
+    await pool.query(
+      "UPDATE scheduled_tasks SET lifecycle='cancelled',status='cancelled',finished_at=now() WHERE id=$1",
+      [adminCancelled.task.id],
+    );
+    await pool.query(
+      "INSERT INTO scheduled_task_events(id,task_id,event_type,actor_type,to_version) VALUES($1,$2,'cancel','admin',2)",
+      [randomUUID(), adminCancelled.task.id],
+    );
+    // Reproduce the regression: a save demoted the workflow, then it was republished.
+    await pool.query(
+      "UPDATE workflows SET status='draft',published_at=NULL,revision=revision+1 WHERE id=$1",
+      [workflowId],
+    );
+    await pool.query(
+      "UPDATE workflows SET status='active',published_at=now() WHERE id=$1",
+      [workflowId],
+    );
+    await pool.query(
+      `UPDATE scheduled_tasks SET schedule=jsonb_set(schedule,'{scheduledAt}',to_jsonb((now()-interval '1 hour')::text)) WHERE id=$1`,
+      [passed.task.id],
+    );
+    const state = async (id: string) =>
+      (
+        await pool.query<{ lifecycle: string; status: string }>(
+          "SELECT lifecycle,status FROM scheduled_tasks WHERE id=$1",
+          [id],
+        )
+      ).rows[0];
+    expect(await state(revoked.task.id)).toEqual({
+      lifecycle: "cancelled",
+      status: "cancelled",
+    });
+    const mine = (items: Awaited<ReturnType<typeof repairRevokedTasks>>) =>
+      Object.fromEntries(
+        items
+          .filter((i) =>
+            [revoked.task.id, adminCancelled.task.id, passed.task.id].includes(
+              i.id,
+            ),
+          )
+          .map((i) => [i.id, i.action]),
+      );
+
+    const dryRun = await repairRevokedTasks(pool, { since, apply: false });
+    expect(mine(dryRun)).toEqual({
+      [revoked.task.id]: "restore",
+      [passed.task.id]: "skip",
+    });
+    expect((await state(revoked.task.id))?.lifecycle).toBe("cancelled");
+
+    await repairRevokedTasks(pool, { since, apply: true });
+    expect(await state(revoked.task.id)).toEqual({
+      lifecycle: "active",
+      status: "pending",
+    });
+    expect((await state(adminCancelled.task.id))?.lifecycle).toBe("cancelled");
+    expect((await state(passed.task.id))?.lifecycle).toBe("cancelled");
+    const event = (
+      await pool.query<{
+        event_type: string;
+        actor_type: string;
+        reason_code: string;
+      }>(
+        "SELECT event_type,actor_type,reason_code FROM scheduled_task_events WHERE task_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
+        [revoked.task.id],
+      )
+    ).rows[0];
+    expect(event).toEqual({
+      event_type: "resume",
+      actor_type: "system",
+      reason_code: "task-revocation-repaired",
+    });
+    // Idempotent: a second run finds nothing new to restore.
+    expect(
+      mine(await repairRevokedTasks(pool, { since, apply: true })),
+    ).toEqual({ [passed.task.id]: "skip" });
   });
   it("paginates by creation time, not due time, and keeps status filtering explicit", async () => {
     const s = await setup();
