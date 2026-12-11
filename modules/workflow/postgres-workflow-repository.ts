@@ -104,16 +104,66 @@ function selectVersions(db: DbOrTrx) {
     .selectFrom("workflows as w")
     .select([
       "w.id",
-      "w.id as workflow_id",
       "w.name as workflow_name",
-      "w.revision as version",
-      sql<string>`CASE WHEN w.published_at IS NOT NULL THEN 'published' ELSE 'validated' END`.as(
-        "status",
-      ),
+      "w.revision",
       "w.definition",
       "w.created_at",
       "w.published_at",
+      "w.draft_revision",
+      "w.draft_definition",
+      "w.draft_created_at",
     ]);
+}
+
+type WorkflowVersionsRow = {
+  id: string;
+  workflow_name: string;
+  revision: number;
+  definition: unknown;
+  created_at: Date;
+  published_at: Date | null;
+  draft_revision: number | null;
+  draft_definition: unknown;
+  draft_created_at: Date | null;
+};
+
+/**
+ * A workflow row carries its live revision and, while an edit of a published
+ * workflow is pending, one draft revision. Newest first.
+ */
+function versionRecords(row: WorkflowVersionsRow): WorkflowVersionRecord[] {
+  const live = versionRecord({
+    id: row.id,
+    workflow_id: row.id,
+    workflow_name: row.workflow_name,
+    version: row.revision,
+    status: row.published_at === null ? "validated" : "published",
+    definition: row.definition,
+    created_at: row.created_at,
+    published_at: row.published_at,
+  });
+  if (row.draft_revision === null) return [live];
+  return [
+    versionRecord({
+      id: row.id,
+      workflow_id: row.id,
+      workflow_name: row.workflow_name,
+      version: row.draft_revision,
+      status: "validated",
+      definition: row.draft_definition,
+      created_at: row.draft_created_at ?? row.created_at,
+      published_at: null,
+    }),
+    live,
+  ];
+}
+
+function findVersion(
+  row: WorkflowVersionsRow | undefined,
+  version: number,
+): WorkflowVersionRecord | null {
+  if (row === undefined) return null;
+  return versionRecords(row).find((item) => item.version === version) ?? null;
 }
 
 function selectTriggers(db: DbOrTrx) {
@@ -399,7 +449,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     const row = await selectVersions(this.db)
       .where("w.id", "=", workflowId)
       .executeTakeFirstOrThrow();
-    return versionRecord(row);
+    return findVersion(row, 1)!;
   }
 
   async createWorkflowVersion(
@@ -408,25 +458,33 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     name?: string,
   ): Promise<WorkflowVersionRecord | null> {
     return this.db.transaction().execute(async (trx) => {
+      // A published workflow keeps serving its live revision (and keeps its
+      // scheduled tasks bound) until the edit is explicitly published; only a
+      // never-published workflow is edited in place.
+      const json = JSON.stringify(definition);
+      const nextRevision = sql<number>`GREATEST(revision, COALESCE(draft_revision, 0)) + 1`;
       const updated = await trx
         .updateTable("workflows")
         .set({
           ...(name !== undefined ? { name } : {}),
-          definition: sql`${JSON.stringify(definition)}::jsonb`,
-          revision: sql`revision + 1`,
-          status: sql`CASE WHEN status = 'active' THEN 'draft' ELSE status END`,
-          published_at: null,
+          definition: sql`CASE WHEN published_at IS NULL THEN ${json}::jsonb ELSE definition END`,
+          revision: sql`CASE WHEN published_at IS NULL THEN ${nextRevision} ELSE revision END`,
+          draft_definition: sql`CASE WHEN published_at IS NULL THEN NULL ELSE ${json}::jsonb END`,
+          draft_revision: sql`CASE WHEN published_at IS NULL THEN NULL ELSE ${nextRevision} END`,
+          draft_created_at: sql`CASE WHEN published_at IS NULL THEN NULL ELSE NOW() END`,
           updated_at: sql`NOW()`,
         })
         .where("id", "=", workflowId)
         .where("deleted_at", "is", null)
-        .returning("id")
+        .returning(
+          sql<number>`COALESCE(draft_revision, revision)`.as("version"),
+        )
         .executeTakeFirst();
       if (updated === undefined) return null;
       const row = await selectVersions(trx)
         .where("w.id", "=", workflowId)
         .executeTakeFirst();
-      return row === undefined ? null : versionRecord(row);
+      return findVersion(row, updated.version);
     });
   }
 
@@ -435,15 +493,28 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     version: number,
   ): Promise<WorkflowVersionRecord | null> {
     return this.db.transaction().execute(async (trx) => {
+      // Publishing the draft promotes it to the live columns in one statement;
+      // publishing the live revision only (re)activates it.
+      const promote = sql<boolean>`draft_revision IS NOT DISTINCT FROM ${version}`;
       const updated = await trx
         .updateTable("workflows")
         .set({
           status: "active",
-          published_at: sql`COALESCE(published_at, NOW())`,
+          definition: sql`CASE WHEN ${promote} THEN draft_definition ELSE definition END`,
+          revision: sql`CASE WHEN ${promote} THEN draft_revision ELSE revision END`,
+          published_at: sql`CASE WHEN ${promote} THEN NOW() ELSE COALESCE(published_at, NOW()) END`,
+          draft_definition: sql`CASE WHEN ${promote} THEN NULL ELSE draft_definition END`,
+          draft_revision: sql`CASE WHEN ${promote} THEN NULL ELSE draft_revision END`,
+          draft_created_at: sql`CASE WHEN ${promote} THEN NULL ELSE draft_created_at END`,
           updated_at: sql`NOW()`,
         })
         .where("id", "=", workflowId)
-        .where("revision", "=", version)
+        .where((eb) =>
+          eb.or([
+            eb("revision", "=", version),
+            eb("draft_revision", "=", version),
+          ]),
+        )
         .where("deleted_at", "is", null)
         .returning(["id", "definition"])
         .executeTakeFirst();
@@ -471,7 +542,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       const row = await selectVersions(trx)
         .where("w.id", "=", workflowId)
         .executeTakeFirst();
-      return row === undefined ? null : versionRecord(row);
+      return findVersion(row, version);
     });
   }
 
@@ -481,10 +552,9 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
   ): Promise<WorkflowVersionRecord | null> {
     const row = await selectVersions(this.db)
       .where("w.id", "=", workflowId)
-      .where("w.revision", "=", version)
       .where("w.deleted_at", "is", null)
       .executeTakeFirst();
-    return row === undefined ? null : versionRecord(row);
+    return findVersion(row, version);
   }
 
   async listWorkflowVersions(
@@ -494,7 +564,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       .where("w.id", "=", workflowId)
       .where("w.deleted_at", "is", null)
       .execute();
-    return rows.map(versionRecord);
+    return rows.flatMap(versionRecords);
   }
 
   async listWorkflows(): Promise<readonly WorkflowRecord[]> {

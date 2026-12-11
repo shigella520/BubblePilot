@@ -328,8 +328,15 @@ function registerStateMachineInvariantSuite(
       expect(v2!.version).toBe(2);
       expect(v2!.id).toBe(v1.workflowId);
 
-      // Editing in place replaces the current definition and bumps revision.
-      expect(await repository.getWorkflowVersion(v1.workflowId, 1)).toBeNull();
+      // Editing a published workflow stages a draft; v1 stays live until v2 is published.
+      expect(
+        (await repository.getWorkflowVersion(v1.workflowId, 1))?.status,
+      ).toBe("published");
+      expect(
+        (await repository.listActiveTriggerBindings()).find(
+          (item) => item.id === trigger!.id,
+        )?.workflowVersion,
+      ).toBe(1);
       const publishedV2 = await repository.publishWorkflowVersion(
         v1.workflowId,
         2,
@@ -344,9 +351,13 @@ function registerStateMachineInvariantSuite(
         v1.workflowId,
         simpleReplyDefinition("fictional immutable v3"),
       );
+      expect(await repository.getWorkflowVersion(v1.workflowId, 1)).toBeNull();
       expect(v3?.version).toBe(3);
       const versions = await repository.listWorkflowVersions(v1.workflowId);
-      expect(versions.map((v) => v.version)).toEqual([3]);
+      expect(versions.map((v) => [v.version, v.status])).toEqual([
+        [3, "validated"],
+        [2, "published"],
+      ]);
 
       // The historical execution's frozen definition_snapshot remains byte-for-byte
       // unchanged even after the workflow was edited to v2 and v3.

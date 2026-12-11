@@ -231,9 +231,11 @@ async function saveVersion(
         );
         publishedVersion.value = version.version;
       } catch (publishError) {
-        workflowStatus.value = "draft";
-        publishedVersion.value = null;
-        throw publishError;
+        // The saved edit stays a draft; the previous live version keeps serving.
+        saveState.value = "error";
+        message.value = `已保存草稿 v${version.version}，但发布失败，线上仍为 v${publishedVersion.value ?? "-"}：${errorMessage(publishError)}`;
+        messageIsError.value = true;
+        return;
       }
     }
     saveState.value = "saved";
