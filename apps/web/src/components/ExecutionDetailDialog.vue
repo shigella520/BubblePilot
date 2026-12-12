@@ -49,6 +49,7 @@ import {
   pluginToolPresentation,
 } from "../utils/plugin-tool-diagnostics";
 import { enumLabel } from "../utils/status-labels";
+import { reasoningTextLabel } from "../utils/reasoning-diagnostics";
 
 interface RawResponse {
   body: string;
@@ -735,9 +736,15 @@ async function copyRawResponse(attemptId: string) {
                         ? "模型输出未完成 · "
                         : ""
                     }}Finish Reason：{{ item.diagnostics.responseFinishReason }}
-                    · 推理字段
-                    {{ item.diagnostics.responseReasoningCharacters ?? 0 }}
-                    字符</span
+                  </span>
+                  <span v-if="item.diagnostics" class="keyline">
+                    推理文本／摘要：
+                    {{
+                      reasoningTextLabel(
+                        item.diagnostics.responseReasoningCharacters,
+                      )
+                    }}
+                    · 仅统计上游返回的文本，不代表模型内部推理量</span
                   >
                   <details v-if="item.diagnostics" class="keyline">
                     <summary>诊断标识</summary>

@@ -516,6 +516,7 @@ export interface AiCallDiagnostics {
   responseBodyHash: string | null;
   responseFinishReason: string | null;
   responseContentCharacters: number | null;
+  /** Returned reasoning text/summary length; null if absent. Legacy zero may be unmeasured. */
   responseReasoningCharacters: number | null;
   promptTokens: number | null;
   completionTokens: number | null;

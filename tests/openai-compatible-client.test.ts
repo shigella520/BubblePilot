@@ -1221,6 +1221,177 @@ describe("OpenAiCompatibleClient", () => {
     });
   });
 
+  it.each([
+    { label: "missing text", item: { type: "reasoning" }, expected: null },
+    {
+      label: "encrypted state only",
+      item: {
+        type: "reasoning",
+        summary: [],
+        encrypted_content: "opaque-state",
+      },
+      expected: null,
+    },
+    {
+      label: "empty returned text",
+      item: {
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "" }],
+      },
+      expected: 0,
+    },
+    {
+      label: "multiple summaries",
+      item: {
+        type: "reasoning",
+        summary: [
+          { type: "summary_text", text: "虚构摘要" },
+          { type: "summary_text", text: "Second summary." },
+        ],
+      },
+      expected: "虚构摘要Second summary.".length,
+    },
+    {
+      label: "returned reasoning content",
+      item: {
+        type: "reasoning",
+        content: [
+          { type: "reasoning_text", text: "Fictional reasoning text." },
+        ],
+      },
+      expected: "Fictional reasoning text.".length,
+    },
+    {
+      label: "unrecognized summary data",
+      item: {
+        type: "reasoning",
+        summary: [null, "ignored", { type: "unknown", text: "not measured" }],
+      },
+      expected: null,
+    },
+  ])(
+    "counts only returned Responses reasoning text: $label",
+    async ({ item, expected }) => {
+      for (const reasoningPassthrough of [
+        "disabled",
+        "same-provider",
+      ] as const) {
+        const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              status: "completed",
+              output: [
+                item,
+                {
+                  type: "message",
+                  content: [{ type: "output_text", text: "Answer" }],
+                },
+              ],
+              usage: {
+                output_tokens: 120,
+                output_tokens_details: { reasoning_tokens: 114 },
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+        const client = new OpenAiCompatibleClient(
+          new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+          fetchImplementation,
+        );
+        const result = await client.call(
+          { ...provider, apiKind: "responses", reasoningPassthrough },
+          request,
+        );
+        expect(result).toMatchObject({
+          status: "succeeded",
+          text: "Answer",
+          diagnostics: {
+            responseContentCharacters: 6,
+            responseReasoningCharacters: expected,
+            reasoningTokens: 114,
+          },
+        });
+        expect(JSON.stringify(result.diagnostics)).not.toContain(
+          "Fictional reasoning text",
+        );
+        expect(JSON.stringify(result.diagnostics)).not.toContain(
+          "opaque-state",
+        );
+        if (result.status === "succeeded") {
+          expect(result.reasoningState?.responseItems).toEqual(
+            reasoningPassthrough === "same-provider" ? [item] : undefined,
+          );
+        }
+      }
+    },
+  );
+
+  it("does not use Responses reasoning text as the final answer", async () => {
+    const client = new OpenAiCompatibleClient(
+      new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            status: "completed",
+            output: [
+              {
+                type: "reasoning",
+                summary: [{ type: "summary_text", text: "First" }],
+              },
+              {
+                type: "reasoning",
+                content: [{ type: "reasoning_text", text: "Second" }],
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const result = await client.call(
+      { ...provider, apiKind: "responses" },
+      request,
+    );
+    expect(result).toMatchObject({
+      status: "failed",
+      code: "AI_PROVIDER_EMPTY_OUTPUT",
+      diagnostics: {
+        responseContentCharacters: 0,
+        responseReasoningCharacters: 11,
+        reasoningTokens: null,
+      },
+    });
+  });
+
+  it.each([undefined, "", "Fictional text"])(
+    "distinguishes missing and empty Chat Completions reasoning text (%s)",
+    async (reasoningContent) => {
+      const client = new OpenAiCompatibleClient(
+        new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+        vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: "Answer",
+                    reasoning_content: reasoningContent,
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      const result = await client.call(provider, request);
+      expect(result.diagnostics?.responseReasoningCharacters).toBe(
+        reasoningContent?.length ?? null,
+      );
+    },
+  );
+
   it("uses the Responses contract and extracts nested output text", async () => {
     const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -1237,7 +1408,11 @@ describe("OpenAiCompatibleClient", () => {
 
     await expect(
       client.call({ ...provider, apiKind: "responses" }, request),
-    ).resolves.toMatchObject({ status: "succeeded", text: "Response" });
+    ).resolves.toMatchObject({
+      status: "succeeded",
+      text: "Response",
+      diagnostics: { responseReasoningCharacters: null },
+    });
     const body = fetchImplementation.mock.calls[0]?.[1]?.body;
     const payload = JSON.parse(
       typeof body === "string" ? body : "null",

@@ -771,10 +771,40 @@ function chatResponse(
     text,
     finishReason: choice.finish_reason ?? null,
     contentCharacters: text.length,
-    reasoningCharacters: choice.message.reasoning_content?.length ?? 0,
+    reasoningCharacters: choice.message.reasoning_content?.length ?? null,
     toolCalls,
     ...(reasoningState !== undefined ? { reasoningState } : {}),
   };
+}
+
+/** Count only returned text, never opaque reasoning IDs or encrypted state. */
+function responsesReasoningCharacters(
+  items: readonly Record<string, unknown>[],
+): number | null {
+  let characters: number | null = null;
+  for (const item of items) {
+    if (item.type !== "reasoning") continue;
+    for (const [field, textType] of [
+      ["summary", "summary_text"],
+      ["content", "reasoning_text"],
+    ] as const) {
+      const parts = item[field];
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts as readonly unknown[]) {
+        if (
+          part !== null &&
+          typeof part === "object" &&
+          "type" in part &&
+          part.type === textType &&
+          "text" in part &&
+          typeof part.text === "string"
+        ) {
+          characters = (characters ?? 0) + part.text.length;
+        }
+      }
+    }
+  }
+  return characters;
 }
 
 function responsesResponse(
@@ -795,6 +825,7 @@ function responsesResponse(
   const text =
     parsed.data.output_text ??
     parsed.data.output
+      ?.filter((item) => item.type !== "reasoning")
       ?.flatMap((item) => item.content ?? [])
       .map((content) => content.text ?? "")
       .join("") ??
@@ -826,7 +857,7 @@ function responsesResponse(
     text,
     finishReason: parsed.data.status ?? null,
     contentCharacters: text.length,
-    reasoningCharacters: 0,
+    reasoningCharacters: responsesReasoningCharacters(parsed.data.output ?? []),
     toolCalls: (parsed.data.output ?? []).flatMap((item) =>
       item.type === "function_call" &&
       item.call_id !== undefined &&
