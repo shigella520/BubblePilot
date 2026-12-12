@@ -235,6 +235,28 @@ export interface Database {
     version: Generated<number>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
+  asr_providers: {
+    id: string;
+    name: string;
+    protocol: string;
+    endpoint: string;
+    model: string;
+    request_format: Generated<string>;
+    encrypted_api_key: string;
+    polish: Generated<boolean>;
+    request_timeout_ms: number;
+    max_audio_bytes: number;
+    vocabulary: Generated<unknown>;
+    enabled: Generated<boolean>;
+    version: Generated<number>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    deleted_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+  };
   audit_events: {
     id: string;
     actor_type: string;
@@ -705,6 +727,40 @@ export interface Database {
     version: Generated<number>;
     request_timeout_seconds: Generated<number>;
     generation_retention_days: Generated<number>;
+  };
+  message_audio_transcripts: {
+    id: string;
+    message_id: string;
+    provider_attachment_id: string;
+    attachment_index: number;
+    config_fingerprint: string;
+    status: string;
+    text: string | null;
+    text_kind: string | null;
+    audio_content_hash: string | null;
+    audio_format: string | null;
+    audio_bytes: number | null;
+    asr_provider_id: string | null;
+    provider: string;
+    model: string;
+    request_id: string | null;
+    usage: unknown | null;
+    error_code: string | null;
+    attempt_count: Generated<number>;
+    duration_ms: number | null;
+    lease_token: string | null;
+    lease_expires_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    completed_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   message_bot_attributions: {
     message_id: string;

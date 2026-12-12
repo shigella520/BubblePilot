@@ -5,7 +5,10 @@ import {
   type WorkflowEvent,
 } from "./workflow-event.js";
 import type { MessageEnvelope } from "../ingestion/index.js";
-import type { ContextMessage } from "../archive/index.js";
+import type {
+  ContextMessage,
+  ContextVoiceTranscript,
+} from "../archive/index.js";
 import {
   BoundedExecutionGate,
   type WorkflowGateStatus,
@@ -256,7 +259,16 @@ export class WorkflowEngine implements MessageAutomation {
             const created = await this.repository.createExecution({
               envelope,
               trigger,
-              messageMatchSource: trigger === reply ? "reply" : "ordinary",
+              messageMatchSource:
+                trigger === reply
+                  ? "reply"
+                  : matchTrigger(
+                        envelope,
+                        trigger.conditions,
+                        trigger.includeFromMe,
+                      ).matchSource === "voice"
+                    ? "voice"
+                    : "ordinary",
               ...(options.contextTrigger === undefined
                 ? {}
                 : { contextTrigger: options.contextTrigger }),
@@ -427,6 +439,7 @@ export class WorkflowEngine implements MessageAutomation {
         Math.max(priorAttempts.get(node.nodeId) ?? 0, node.attempt),
       );
     let idleDecisionAccepted = false;
+    let voiceTranscripts: ContextVoiceTranscript[] | undefined;
     let currentNodeId: string | null = definition.startNodeId;
     let steps = 0;
 
@@ -531,6 +544,12 @@ export class WorkflowEngine implements MessageAutomation {
             },
             participantIdentities,
             outputs,
+            get voiceTranscripts() {
+              return voiceTranscripts;
+            },
+            set voiceTranscripts(value) {
+              voiceTranscripts = value;
+            },
             contextSnapshot:
               (execution.contextSnapshot as ConversationContextSnapshot | null) ??
               null,

@@ -10,7 +10,14 @@ import type { ReplyPreview, RevisionState } from "../archive/index.js";
 import type { Pool, PoolClient } from "pg";
 import type { MessageAuthor } from "../identity/index.js";
 import type { ImageSummaryRepository } from "../ai/index.js";
-import type { ContextMessage } from "../archive/index.js";
+import type {
+  ContextMessage,
+  ContextVoiceTranscript,
+} from "../archive/index.js";
+import type {
+  MessageVoiceTranscript,
+  TranscriptRepository,
+} from "../speech/index.js";
 import type { MessageAttachment } from "../ingestion/index.js";
 import {
   linkPreviewItemSchema,
@@ -226,6 +233,21 @@ export function fitContextMessages(
   return selected;
 }
 
+/** Projects stored transcripts onto a history message; absent when none exist. */
+export function withVoiceTranscripts(
+  stored: readonly MessageVoiceTranscript[] | undefined,
+): { voiceTranscripts?: ContextVoiceTranscript[] } {
+  if (!stored?.length) return {};
+  return {
+    voiceTranscripts: stored.map((t) => ({
+      attachmentIndex: t.attachmentIndex,
+      status: t.status,
+      text: t.text,
+      textKind: t.textKind,
+    })),
+  };
+}
+
 export class ConversationContextService {
   private readonly pool: Pool;
   constructor(
@@ -233,6 +255,10 @@ export class ConversationContextService {
     queryTimeoutMs?: number,
     private readonly imageSummaries?: Pick<
       ImageSummaryRepository,
+      "listForProviderMessageIds"
+    >,
+    private readonly voiceTranscripts?: Pick<
+      TranscriptRepository,
       "listForProviderMessageIds"
     >,
   ) {
@@ -580,9 +606,13 @@ export class ConversationContextService {
       const images = await this.imageSummaries?.listForProviderMessageIds(
         raw.map((m) => m.providerMessageId),
       );
+      const voices = await this.voiceTranscripts?.listForProviderMessageIds(
+        raw.map((m) => m.providerMessageId),
+      );
       const candidates = raw.map((m) => ({
         ...m,
         imageSummaries: images?.get(m.providerMessageId) ?? [],
+        ...withVoiceTranscripts(voices?.get(m.providerMessageId)),
       }));
       const messages = fitContextMessages(
         candidates,

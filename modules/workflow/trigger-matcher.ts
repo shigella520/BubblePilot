@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { MessageEnvelope } from "../ingestion/index.js";
+import { isAudioCandidate } from "../speech/index.js";
 
 const weekdays = [
   "monday",
@@ -29,6 +30,12 @@ export const triggerConditionsSchema = z.object({
     })
     .nullable()
     .default(null),
+  /**
+   * Voice entry: a message carrying exactly one audio attachment may skip the
+   * text condition (its words are only known after transcription). Chat,
+   * sender, content type, time window and self-message limits still apply.
+   */
+  voice: z.boolean().optional(),
   timeWindow: z
     .object({
       timeZone: z.string().min(1).max(100),
@@ -53,7 +60,7 @@ export type TriggerConditions = z.infer<typeof triggerConditionsSchema>;
 
 export interface TriggerMatchExplanation {
   matched: boolean;
-  matchSource?: "ordinary" | "reply" | null;
+  matchSource?: "ordinary" | "voice" | "reply" | null;
   checks: readonly {
     field:
       "chat" | "sender" | "contentType" | "text" | "timeWindow" | "isFromMe";
@@ -147,6 +154,13 @@ function timeWindowMatches(
   );
 }
 
+/** At least one audio candidate; the node later rejects multi-audio messages explicitly. */
+export function hasVoiceAttachment(
+  attachments: MessageEnvelope["message"]["attachments"],
+): boolean {
+  return attachments.some(isAudioCandidate);
+}
+
 export function parseTriggerConditions(value: unknown): TriggerConditions {
   const conditions = triggerConditionsSchema.parse(value);
   if (conditions.text?.kind === "regex") {
@@ -216,14 +230,31 @@ export function matchTrigger(
     },
   ];
   const ordinary = checks.every((check) => check.matched);
-  if (replyToThisWorkflow === undefined) return { matched: ordinary, checks };
+  const exceptText = checks.every(
+    (check) => check.field === "text" || check.matched,
+  );
+  const voice =
+    !ordinary &&
+    conditions.voice === true &&
+    exceptText &&
+    hasVoiceAttachment(envelope.message.attachments);
   const reply =
-    replyToThisWorkflow &&
+    replyToThisWorkflow === true &&
+    !ordinary &&
+    !voice &&
     !envelope.message.isFromMe &&
-    checks.every((check) => check.field === "text" || check.matched);
+    exceptText;
+  if (replyToThisWorkflow === undefined && conditions.voice !== true)
+    return { matched: ordinary, checks };
   return {
-    matched: ordinary || reply,
+    matched: ordinary || voice || reply,
     checks,
-    matchSource: ordinary ? "ordinary" : reply ? "reply" : null,
+    matchSource: ordinary
+      ? "ordinary"
+      : voice
+        ? "voice"
+        : reply
+          ? "reply"
+          : null,
   };
 }

@@ -4,6 +4,7 @@ export type {
   AutomationOutcome,
   ChatParticipantIdentity,
   ContextMessage,
+  ContextVoiceTranscript,
   IngestionResult,
 } from "./archive-repository.js";
 export { chatDisplayNameSql } from "./chat-display-name-sql.js";

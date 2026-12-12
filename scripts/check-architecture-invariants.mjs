@@ -18,6 +18,7 @@ const layer2 = new Set([
   "export",
   "identity",
   "maintenance",
+  "speech",
 ]);
 const layer3 = new Set(["workflow", "integrations"]);
 

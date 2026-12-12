@@ -149,6 +149,7 @@ const plainLabels = {
     condition: "条件判断",
     "render-text": "渲染文本",
     "load-context": "加载聊天上下文",
+    "transcribe-audio": "语音转写",
     "ai-chat": "AI 对话",
     reply: "发送回复",
     log: "日志记录",

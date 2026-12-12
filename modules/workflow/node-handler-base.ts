@@ -2,6 +2,7 @@ import type { BotIdentity } from "../identity/index.js";
 import type {
   ChatParticipantIdentity,
   ContextMessage,
+  ContextVoiceTranscript,
 } from "../archive/index.js";
 import {
   backgroundMetadata,
@@ -33,6 +34,8 @@ export interface NodeExecutionContext {
   contextIncompleteReasons?: string[] | undefined;
   participantIdentities: Record<string, ChatParticipantIdentity>;
   outputs: Record<string, Record<string, unknown>>;
+  /** Transcripts of the current message, set by the transcribe-audio node. */
+  voiceTranscripts?: ContextVoiceTranscript[] | undefined;
   contextSnapshot: ConversationContextSnapshot | null;
 }
 

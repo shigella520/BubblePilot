@@ -1916,6 +1916,169 @@ paths:
           description: 返回连接状态、耗时和脱敏错误分类。
         "403":
           $ref: "#/components/responses/Error"
+  /api/v1/asr/providers:
+    get:
+      operationId: listAsrProviders
+      description: 列出管理员自建的语音识别服务（与 AI Provider 相同的自管理方式），返回名称、协议、端点、模型名、润色、超时、大小上限、热词、启用状态及 Key 是否已配置，不返回 Key 原文；defaults 提供表单默认值。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      responses:
+        "200":
+          description: 未删除的语音识别服务列表。
+        "401":
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createAsrProvider
+      description: 新增语音识别服务；需要敏感操作二次密码并审计。首版协议仅 dashscope（百炼 multimodal-generation HTTP），模型名由用户填写，端点须为不含凭据的 https 地址且与 Key 地域一致；名称不区分大小写唯一。
+      security:
+        - sessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                [
+                  name,
+                  protocol,
+                  endpoint,
+                  model,
+                  apiKey,
+                  polish,
+                  requestTimeoutMs,
+                  maxAudioBytes,
+                  enabled,
+                ]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                protocol: { type: string, enum: [dashscope] }
+                endpoint: { type: string, format: uri, maxLength: 500 }
+                model:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                requestFormat:
+                  type: string
+                  enum: [auto, input-audio, audio]
+                  default: auto
+                  description: auto 先按 Qwen-Audio 3.1 的 input_audio 结构请求，厂商在校验阶段拒绝该结构时换 Qwen3-ASR 的 audio 结构重试一次；audio 结构不支持润色与热词。
+                apiKey: { type: string, minLength: 1, maxLength: 4096 }
+                polish: { type: boolean }
+                requestTimeoutMs:
+                  { type: integer, minimum: 5000, maximum: 120000 }
+                maxAudioBytes:
+                  { type: integer, minimum: 65536, maximum: 20971520 }
+                vocabulary:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 30 }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: 新服务视图（不含 Key）。
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/asr/providers/{providerId}:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      operationId: updateAsrProvider
+      description: 按 expectedVersion 乐观更新语音识别服务；省略 apiKey 时保留原 Key。需要敏感操作二次密码并审计。
+      security:
+        - sessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                [
+                  name,
+                  protocol,
+                  endpoint,
+                  model,
+                  polish,
+                  requestTimeoutMs,
+                  maxAudioBytes,
+                  enabled,
+                  expectedVersion,
+                ]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                protocol: { type: string, enum: [dashscope] }
+                endpoint: { type: string, format: uri, maxLength: 500 }
+                model:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: "^[A-Za-z0-9._:/-]+$"
+                requestFormat:
+                  type: string
+                  enum: [auto, input-audio, audio]
+                  default: auto
+                  description: auto 先按 Qwen-Audio 3.1 的 input_audio 结构请求，厂商在校验阶段拒绝该结构时换 Qwen3-ASR 的 audio 结构重试一次；audio 结构不支持润色与热词。
+                apiKey: { type: string, minLength: 1, maxLength: 4096 }
+                polish: { type: boolean }
+                requestTimeoutMs:
+                  { type: integer, minimum: 5000, maximum: 120000 }
+                maxAudioBytes:
+                  { type: integer, minimum: 65536, maximum: 20971520 }
+                vocabulary:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 30 }
+                enabled: { type: boolean }
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: 更新后的服务视图。
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteAsrProvider
+      description: 软删除语音识别服务；仍被任一工作流（线上或草稿）的语音转写节点选择时返回 409 ASR_PROVIDER_IN_USE。需要敏感操作二次密码并审计。
+      security:
+        - sessionAuth: []
+      responses:
+        "200":
+          description: 已删除。
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/asr/providers/{providerId}/test:
+    parameters:
+      - name: providerId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: testAsrProvider
+      description: 用该服务已保存的配置提交 1 秒内置静音探针；返回 no-speech 或成功即 connected，证明 Key、端点地域与模型可用。需要敏感操作二次密码并审计；不涉及用户音频。
+      security:
+        - sessionAuth: []
+      responses:
+        "200":
+          description: 返回 connected/failed、耗时、ASR_* 错误码和安全说明。
+        "404":
+          $ref: "#/components/responses/Error"
   /api/v1/audit-events:
     get:
       operationId: listAuditEvents
@@ -2772,8 +2935,8 @@ paths:
                     properties:
                       matched: { type: boolean }
                       matchSource:
-                        enum: [ordinary, reply, null]
-                        description: 样本提供 replyTarget 时返回；两种条件均匹配时为 ordinary。
+                        enum: [ordinary, voice, reply, null]
+                        description: 样本提供 replyTarget 或条件开启语音入口时返回；原条件匹配优先为 ordinary，其次 voice（含语音附件时放行文本条件），再次 reply。
                       checks:
                         type: array
                         items:
@@ -3377,7 +3540,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、reply 或 null，分别表示原条件、回复 Bot 消息或未记录。可选 reconciled=true 表示触发消息由消息补录对账补入。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
+          description: timing 耗时口径与列表一致。可选 startupClosure（runId/reasonCode/reason/previousStatus/closedAt）说明启动自动关闭；未知投递仍待核实。可选 messageMatchSource 为 ordinary、voice、reply 或 null，分别表示原条件、语音入口、回复 Bot 消息或未记录。可选 reconciled=true 表示触发消息由消息补录对账补入。执行、节点尝试、含用途和脱敏请求诊断（请求/响应哈希、请求 ID、HTTP 状态、大小/字符计数、finish_reason、Token/缓存计数）的 AI Provider Attempt 及出站发送完整轨迹；接口不返回完整 Prompt、聊天正文、AI 输出、Secret、原图或原始响应体。表情工具可选 version=1、kind=meme 诊断描述候选数量、截断、选择或受控失败；select_meme 的 resultCount 为 null，选择成功不代表已发送。旧诊断缺失不反推结果。
         "404":
           $ref: "#/components/responses/Error"
   /api/v1/executions/{executionId}/ai-attempts/{attemptId}/raw-request:

@@ -50,6 +50,32 @@ export interface PromptAttachment {
   status: "provided" | "summarized" | "unavailable";
   summary?: string;
 }
+export interface PromptVoiceTranscript {
+  attachmentIndex: number;
+  status: "succeeded" | "no-speech" | "failed";
+  text: string | null;
+  textKind: "polished" | "raw" | null;
+}
+const voiceNotices = {
+  "no-speech": "语音中没有可识别的内容。",
+  failed: "语音未能识别，不得推断语音内容。",
+} as const;
+function voiceData(transcripts: readonly PromptVoiceTranscript[] | undefined) {
+  if (!transcripts?.length) return undefined;
+  return {
+    transcript: transcripts.map((t) => ({
+      "@attachment_index": String(t.attachmentIndex),
+      "@status": t.status,
+      ...(t.status === "succeeded" && t.textKind
+        ? { "@text_kind": t.textKind }
+        : {}),
+      "#":
+        t.status === "succeeded" && t.text
+          ? t.text
+          : voiceNotices[t.status === "succeeded" ? "failed" : t.status],
+    })),
+  };
+}
 export interface PromptMessage {
   id: string;
   senderId: string | null;
@@ -61,6 +87,7 @@ export interface PromptMessage {
   editedAt?: string | null;
   attachments?: readonly PromptAttachment[];
   linkPreview?: LinkPreviewBundle;
+  voiceTranscripts?: readonly PromptVoiceTranscript[];
 }
 function authorData(author: MessageAuthor) {
   return {
@@ -117,6 +144,7 @@ export function promptMessage(
   const reply = data.replyTo;
   const links = linkData(data.linkPreview);
   const notice = messageRevisionNotice(data);
+  const voice = voiceData(data.voiceTranscripts);
   return serialize({
     [section]: {
       message: {
@@ -131,6 +159,7 @@ export function promptMessage(
             : authorData(data.author),
         text: { "#": visibleRevisionText(data, data.text) },
         ...(notice ? { revision_notice: notice } : {}),
+        ...(voice === undefined ? {} : { voice_transcripts: voice }),
         ...(reply
           ? {
               reply_to: {

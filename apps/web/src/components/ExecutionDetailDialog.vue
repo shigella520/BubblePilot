@@ -329,9 +329,11 @@ async function copyRawResponse(attemptId: string) {
               消息触发方式：{{
                 detail.messageMatchSource === "reply"
                   ? "回复 Bot 消息"
-                  : detail.messageMatchSource === "ordinary"
-                    ? "原条件匹配"
-                    : "未记录"
+                  : detail.messageMatchSource === "voice"
+                    ? "语音入口"
+                    : detail.messageMatchSource === "ordinary"
+                      ? "原条件匹配"
+                      : "未记录"
               }}
             </p>
             <p v-if="detail.reconciled">

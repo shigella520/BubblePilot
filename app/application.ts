@@ -53,6 +53,10 @@ import {
   MessageReconciler,
   type MessageReconcilerDependencies,
 } from "../modules/integrations/bluebubbles/message-reconciler.js";
+import {
+  registerAsrProviderRoutes,
+  type AsrProviderService,
+} from "../modules/speech/index.js";
 import { registerBlueBubblesSettingsRoutes } from "../modules/integrations/bluebubbles/settings-routes.js";
 import type { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
@@ -174,6 +178,7 @@ export interface ApplicationOptions {
     revisions?: MessageRevisionService;
   };
   messageRetention?: MessageRetentionWorker;
+  speech?: { providers: AsrProviderService };
   imageSummary?: {
     scheduler: ImageSummaryScheduler;
     worker: ImageSummaryWorker;
@@ -752,6 +757,8 @@ export function buildApplication(
       registerMemeDeliveryRoutes(kit, options.memeDelivery);
     if (options.blueBubbles !== undefined)
       registerBlueBubblesSettingsRoutes(kit, options.blueBubbles.settings);
+    if (options.speech !== undefined)
+      registerAsrProviderRoutes(kit, options.speech.providers);
 
     registerAuthRoutes(routeContext);
     registerArchiveRoutes(routeContext);

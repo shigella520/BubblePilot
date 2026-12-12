@@ -27,6 +27,11 @@ import {
   type NodeRetryPolicy,
 } from "./node-handler-base.js";
 import { ReplyNodeHandler } from "./reply-node-handler.js";
+import type { TranscriptionService } from "../speech/index.js";
+import {
+  TranscribeAudioNodeHandler,
+  type StoredTranscriptReader,
+} from "./transcribe-audio-node-handler.js";
 import type { WorkflowNode } from "./workflow-definition.js";
 import { WorkflowExecutionError } from "./workflow-errors.js";
 import type { WorkflowRepository } from "./workflow-repository.js";
@@ -340,6 +345,10 @@ export function createDefaultNodeRegistry(
     conversationContext?: ConversationContextService;
     imageSummaries?: ImageSummaryRepository;
     contextSettings?: ContextSettingsService;
+    transcription?: {
+      service: TranscriptionService;
+      stored: StoredTranscriptReader;
+    };
   },
 ): NodeRegistry {
   const registry = new NodeRegistry();
@@ -356,6 +365,13 @@ export function createDefaultNodeRegistry(
         capabilities.contextSettings,
       ),
     );
+    if (capabilities.transcription)
+      registry.register(
+        new TranscribeAudioNodeHandler(
+          capabilities.transcription.service,
+          capabilities.transcription.stored,
+        ),
+      );
     registry.register(
       new AiChatNodeHandler(
         capabilities.aiRouting,

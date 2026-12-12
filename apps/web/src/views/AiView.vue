@@ -11,6 +11,7 @@ import ImageInputSettingsPanel from "../components/ImageInputSettingsPanel.vue";
 import MemoryJobsPanel from "../components/MemoryJobsPanel.vue";
 import MemorySettingsPanel from "../components/MemorySettingsPanel.vue";
 import WebSearchSettingsPanel from "../components/WebSearchSettingsPanel.vue";
+import AsrSettingsPanel from "../components/AsrSettingsPanel.vue";
 import {
   Activity,
   Bot,
@@ -20,6 +21,7 @@ import {
   Globe,
   GripVertical,
   Image,
+  Mic,
   ListChecks,
   MessageCircle,
   Pencil,
@@ -667,6 +669,7 @@ onMounted(async () => {
           { id: 'search-settings', label: '联网搜索', icon: Globe },
           { id: 'context-settings', label: '聊天上下文', icon: MessageCircle },
           { id: 'image-input-settings', label: '原生图片输入', icon: Image },
+          { id: 'asr-settings', label: '语音识别', icon: Mic },
           { id: 'providers', label: 'Provider', icon: Bot },
           { id: 'routes', label: '路由策略', icon: Route },
         ]"
@@ -682,6 +685,7 @@ onMounted(async () => {
       <WebSearchSettingsPanel />
       <ContextSettingsPanel />
       <ImageInputSettingsPanel />
+      <AsrSettingsPanel />
       <section id="providers" class="admin-panel">
         <div class="panel-head">
           <div>
