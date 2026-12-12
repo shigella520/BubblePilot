@@ -813,14 +813,15 @@ td strong,
 td .keyline {
   display: block;
 }
+/* Secondary detail lines carry diagnostics, IDs and explanations that are
+   short but must stay readable, so they wrap instead of being clipped. */
 .keyline {
-  max-width: 520px;
+  max-width: 100%;
   margin-top: 4px;
-  overflow: hidden;
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .cache-rate-line {
@@ -845,9 +846,7 @@ td .keyline {
 .decision-identifiers span,
 .decision-identifiers small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .decision-identifiers small {
   margin-top: 4px;
@@ -2168,11 +2167,9 @@ legend {
 }
 .provider-main p {
   margin: 5px 0;
-  overflow: hidden;
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .provider-main footer span {
   padding: 4px 7px;
@@ -2742,9 +2739,8 @@ legend {
 .cache-diagnostic code {
   display: block;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .request-trace-items {
   max-height: 260px;
@@ -3413,4 +3409,9 @@ legend {
   .settings-actions .button {
     flex: 1 1 auto;
   }
+}
+
+/* One diagnostic item per line, never run together with its neighbour. */
+.keyline-block {
+  display: block;
 }
