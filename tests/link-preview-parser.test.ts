@@ -68,25 +68,25 @@ describe("BlueBubbles link preview parser", () => {
 
 describe("Open Graph public network guard", () => {
   it("returns the pinned address in Node single and all lookup modes", () => {
-    const pinnedLookup = createPinnedLookup("69.63.200.84", 4);
+    const pinnedLookup = createPinnedLookup("8.8.8.8", 4);
     pinnedLookup(
       "images.example.test",
       { all: false },
       (error, value, family) => {
         expect(error).toBeNull();
-        expect(value).toBe("69.63.200.84");
+        expect(value).toBe("8.8.8.8");
         expect(family).toBe(4);
       },
     );
     pinnedLookup("images.example.test", { all: true }, (error, value) => {
       expect(error).toBeNull();
-      expect(value).toEqual([{ address: "69.63.200.84", family: 4 }]);
+      expect(value).toEqual([{ address: "8.8.8.8", family: 4 }]);
     });
   });
 
   it.each([
-    ["69.63.200.84", 4],
-    ["::ffff:69.63.200.84", 6],
+    ["8.8.8.8", 4],
+    ["::ffff:8.8.8.8", 6],
   ] as const)("allows public address %s", (address, family) => {
     expect(
       isPublicResourceAddressAllowed("images.example.test", address, family),
