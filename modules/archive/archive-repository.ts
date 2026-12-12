@@ -156,6 +156,15 @@ export interface ContextMessage {
   attachments: readonly MessageAttachment[];
   linkPreview: LinkPreviewBundle;
   imageSummaries?: readonly MessageImageSummary[];
+  /** Stored voice-derived text; read-only projection, never a new utterance. */
+  voiceTranscripts?: readonly ContextVoiceTranscript[];
+}
+
+export interface ContextVoiceTranscript {
+  attachmentIndex: number;
+  status: "succeeded" | "no-speech" | "failed";
+  text: string | null;
+  textKind: "polished" | "raw" | null;
 }
 
 export interface ContextWindowOptions {

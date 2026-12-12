@@ -48,6 +48,7 @@ const emit = defineEmits<{
   (event: "version", name: string, definition: any): void;
   (event: "change", name: string, definition: any): void;
 }>();
+const branchHandles = new Set(["true", "false", "no-speech", "unsupported"]);
 const nodes = ref<any[]>([]);
 const edges = ref<any[]>([]);
 const selected = ref<any | null>(null);
@@ -209,7 +210,12 @@ function addBlock(block: Block, position = creatorPosition.value) {
         sourceHandle: pending.handle,
         target: id,
         targetHandle: "control",
-        kind: pending.handle === "failure" ? "failure" : "success",
+        kind:
+          pending.handle === "failure"
+            ? "failure"
+            : branchHandles.has(pending.handle)
+              ? "branch"
+              : "success",
         type: "workflow",
       });
     }
@@ -350,8 +356,7 @@ function portType(node: any, handle: string | null | undefined): string {
     handle === "control" ||
     handle === "success" ||
     handle === "failure" ||
-    handle === "true" ||
-    handle === "false"
+    branchHandles.has(handle)
   )
     return "control";
   const [mode, name] = handle.split(":");
@@ -433,8 +438,7 @@ function connect(connection: Connection) {
   const kind =
     connection.sourceHandle === "failure"
       ? "failure"
-      : connection.sourceHandle === "true" ||
-          connection.sourceHandle === "false"
+      : branchHandles.has(connection.sourceHandle ?? "")
         ? "branch"
         : data
           ? "data"
@@ -550,6 +554,14 @@ function toDefinition() {
       .filter((edge) => edge.sourceHandle === "false")
       .map((edge) => [edge.source, edge.target]),
   );
+  const branchTarget = (handle: string) =>
+    new Map(
+      edges.value
+        .filter((edge) => edge.sourceHandle === handle)
+        .map((edge) => [edge.source, edge.target]),
+    );
+  const onNoSpeech = branchTarget("no-speech");
+  const onUnsupported = branchTarget("unsupported");
   const runtimeNodes = nodes.value.map((node) => {
     const nodeConfig = configFor(node);
     if (node.data.block.type === "ai-chat")
@@ -576,6 +588,19 @@ function toDefinition() {
         ...(onFalse.get(node.id) ? { onFalse: onFalse.get(node.id) } : {}),
       };
     if (node.data.block.type === "end") return { ...common, type: "end" };
+    if (node.data.block.type === "transcribe-audio")
+      return {
+        ...common,
+        type: "transcribe-audio",
+        ...(next.get(node.id) ? { onSuccess: next.get(node.id) } : {}),
+        ...(onNoSpeech.get(node.id)
+          ? { onNoSpeech: onNoSpeech.get(node.id) }
+          : {}),
+        ...(onUnsupported.get(node.id)
+          ? { onUnsupported: onUnsupported.get(node.id) }
+          : {}),
+        ...(failure.get(node.id) ? { onFailure: failure.get(node.id) } : {}),
+      };
     return {
       ...common,
       type: node.data.block.type,
@@ -666,6 +691,8 @@ function hydrate(definition: any) {
       ["failure", item.onFailure],
       ["true", item.onTrue],
       ["false", item.onFalse],
+      ["no-speech", item.onNoSpeech],
+      ["unsupported", item.onUnsupported],
     ] as const)
       if (typeof target === "string")
         result.push({

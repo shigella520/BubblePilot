@@ -72,6 +72,11 @@ import { DataRetentionSettingsRepository } from "../modules/maintenance/data-ret
 import { SettingsCipher } from "../modules/shared/settings-cipher.js";
 import { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import { ManagedLinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
+import {
+  AsrProviderService,
+  TranscriptRepository,
+  TranscriptionService,
+} from "../modules/speech/index.js";
 import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js";
 import { InProcessWorkflowExecutionDispatcher } from "../modules/workflow/execution-dispatcher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
@@ -282,10 +287,27 @@ const imageSummaryRepository = new PostgresImageSummaryRepository(
   config.databaseUrl,
   config.databaseQueryTimeoutMs,
 );
+// Speech: administrator-defined ASR providers; keys encrypted at rest.
+const speechPool = createPostgresPool(
+  config.databaseUrl,
+  3,
+  config.databaseQueryTimeoutMs,
+);
+const asrProviders = new AsrProviderService(
+  speechPool,
+  new SettingsCipher(config.settingsEncryptionKey),
+);
+const transcriptRepository = new TranscriptRepository(speechPool);
+const transcription = new TranscriptionService(
+  asrProviders,
+  transcriptRepository,
+  new BlueBubblesAttachmentDownloader(blueBubblesSettings),
+);
 const conversationContext = new ConversationContextService(
   config.databaseUrl,
   config.databaseQueryTimeoutMs,
   imageSummaryRepository,
+  transcriptRepository,
 );
 const contextSettings = new ContextSettingsService(
   new PostgresContextSettingsRepository(
@@ -363,6 +385,7 @@ const workflowEngine = new WorkflowEngine(
     conversationContext,
     contextSettings,
     imageSummaries: imageSummaryRepository,
+    transcription: { service: transcription, stored: transcriptRepository },
   }),
   {
     maxConcurrency: config.workflowMaxConcurrency,
@@ -444,6 +467,7 @@ const application = buildApplication(config, repository, {
     repository: dataExportRepository,
     service: new DataExportService(dataExportRepository),
   },
+  speech: { providers: asrProviders },
   blueBubbles: {
     settings: blueBubblesSettings,
     linkPreviewEnricher,

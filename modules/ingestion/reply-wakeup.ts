@@ -18,7 +18,7 @@ export interface ReplyWakeSnapshot {
 export type ReplyWakeDecision =
   "ordinary" | "reply" | "blocked" | "not-applicable";
 
-export type MessageMatchSource = "ordinary" | "reply";
+export type MessageMatchSource = "ordinary" | "reply" | "voice";
 
 export interface ReplyWakeChoice {
   decision: ReplyWakeDecision;

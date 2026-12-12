@@ -91,6 +91,7 @@ const messageTriggerNodeSchema = z.object({
       .default([]),
     includeFromMe: z.literal(false).default(false),
     enabled: z.boolean().default(false),
+    voice: z.boolean().optional(),
     text: z
       .object({
         kind: z.enum(["keyword", "prefix", "regex"]),
@@ -133,6 +134,28 @@ const loadContextNodeSchema = z.object({
   // Conversation context window settings are global.
   config: z.object({}).strict().default({}),
   onSuccess: nextNodeIdSchema,
+  onFailure: nextNodeIdSchema.optional(),
+});
+
+/**
+ * Transcribes the current message's single audio attachment with the selected
+ * administrator-defined ASR provider. Drafts may omit the provider (e.g. after
+ * a portable import); publishing requires an enabled one. Messages without
+ * audio pass through onSuccess unchanged. no-speech / unsupported without a
+ * branch end the execution as skipped.
+ */
+const transcribeAudioNodeSchema = z.object({
+  ...canvasNodeFields,
+  id: nodeIdSchema,
+  type: z.literal("transcribe-audio"),
+  version: z.literal(1),
+  config: z
+    .object({ asrProviderId: z.string().uuid().optional() })
+    .strict()
+    .default({}),
+  onSuccess: nextNodeIdSchema,
+  onNoSpeech: nextNodeIdSchema.optional(),
+  onUnsupported: nextNodeIdSchema.optional(),
   onFailure: nextNodeIdSchema.optional(),
 });
 
@@ -265,6 +288,7 @@ export const workflowNodeSchema = z.discriminatedUnion("type", [
   logNodeSchema,
   renderTextNodeSchema,
   loadContextNodeSchema,
+  transcribeAudioNodeSchema,
   aiChatNodeSchema,
   replyNodeSchema,
   endNodeSchema,
@@ -295,6 +319,13 @@ function targets(node: WorkflowNode): readonly string[] {
       return node.onFailure === undefined
         ? [node.onSuccess]
         : [node.onSuccess, node.onFailure];
+    case "transcribe-audio":
+      return [
+        node.onSuccess,
+        ...(node.onNoSpeech === undefined ? [] : [node.onNoSpeech]),
+        ...(node.onUnsupported === undefined ? [] : [node.onUnsupported]),
+        ...(node.onFailure === undefined ? [] : [node.onFailure]),
+      ];
     case "reply":
       return node.onFailure === undefined
         ? [node.onSuccess]
@@ -502,6 +533,19 @@ function validateSemantics(definition: WorkflowDefinition): void {
         );
       }
     }
+  }
+
+  const trigger = definition.nodes.find(
+    (node) => node.type === "message-trigger",
+  );
+  if (
+    trigger?.type === "message-trigger" &&
+    trigger.config.voice === true &&
+    !definition.nodes.some((node) => node.type === "transcribe-audio")
+  ) {
+    throw new Error(
+      "The voice entry requires a transcribe-audio node in the workflow.",
+    );
   }
 
   if (!nodes.has(definition.startNodeId)) {

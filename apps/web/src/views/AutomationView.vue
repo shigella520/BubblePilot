@@ -366,6 +366,10 @@ async function load() {
       workflows: () => apiRequest<Workflow[]>("/api/v1/workflows"),
       triggers: () => apiRequest<Trigger[]>("/api/v1/triggers"),
       aiRoutes: () => apiRequest<AiRoute[]>("/api/v1/ai/routes"),
+      asrProviders: () =>
+        apiRequest<
+          { id: string; name: string; model: string; enabled: boolean }[]
+        >("/api/v1/asr/providers"),
       actionBlocks: () => apiRequest<any[]>("/api/v1/workflows/action-blocks"),
       chats: () =>
         apiAllPages<{ providerChatId: string; displayName: string }>(
@@ -385,6 +389,7 @@ async function load() {
           workflows: "工作流列表",
           triggers: "触发器",
           aiRoutes: "AI 路由",
+          asrProviders: "语音识别服务",
           actionBlocks: "动作块",
           chats: "聊天列表",
         },
@@ -392,23 +397,36 @@ async function load() {
       );
       messageIsError.value = true;
     }
+    const asrOptions = (values.asrProviders ?? []).map((provider) => ({
+      value: provider.id,
+      label: `${provider.name} · ${provider.model}${provider.enabled ? "" : "（已停用）"}`,
+    }));
     actionBlocks.value = actionBlocks.value.map((block) =>
-      block.type === "ai-chat" || block.type === "load-context"
+      block.type === "transcribe-audio"
         ? {
             ...block,
             config: block.config.map((item: any) =>
-              item.name === "providerRouteId"
-                ? {
-                    ...item,
-                    options: aiRoutes.value.map((route) => ({
-                      value: route.id,
-                      label: route.name,
-                    })),
-                  }
+              item.name === "asrProviderId"
+                ? { ...item, options: asrOptions }
                 : item,
             ),
           }
-        : block,
+        : block.type === "ai-chat" || block.type === "load-context"
+          ? {
+              ...block,
+              config: block.config.map((item: any) =>
+                item.name === "providerRouteId"
+                  ? {
+                      ...item,
+                      options: aiRoutes.value.map((route) => ({
+                        value: route.id,
+                        label: route.name,
+                      })),
+                    }
+                  : item,
+              ),
+            }
+          : block,
     );
     // Start in create mode. Existing workflows are loaded only after the user
     // explicitly clicks “编辑” in the management list.

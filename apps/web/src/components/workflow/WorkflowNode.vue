@@ -29,6 +29,10 @@ function branchHandle(name: string): string {
       return "false";
     case "onFailure":
       return "failure";
+    case "onNoSpeech":
+      return "no-speech";
+    case "onUnsupported":
+      return "unsupported";
     default:
       return "success";
   }
@@ -37,7 +41,7 @@ function branchClass(name: string): string {
   const handle = branchHandle(name);
   return handle === "failure" || handle === "false"
     ? "workflow-handle failure"
-    : handle === "true"
+    : handle === "true" || handle === "no-speech" || handle === "unsupported"
       ? "workflow-handle branch"
       : "workflow-handle success";
 }

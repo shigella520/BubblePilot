@@ -707,6 +707,19 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
             );
         }
       }
+      for (const node of candidate?.definition.nodes ?? []) {
+        if (node.type !== "transcribe-audio") continue;
+        const providerId = node.config.asrProviderId;
+        if (
+          providerId === undefined ||
+          !(await options.speech?.providers.usable(providerId))
+        )
+          throw new ApplicationError(
+            "ASR_NOT_PUBLISHABLE",
+            `语音转写节点 '${node.id}' 需要选择一个已启用的语音识别服务。`,
+            409,
+          );
+      }
       const routePolicies = new Map<string, "disabled" | "auto">();
       for (const node of candidate?.definition.nodes ?? []) {
         const routeId =
@@ -768,6 +781,7 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
           senderIds: triggerNode.config.senderIds,
           contentTypes: triggerNode.config.contentTypes,
           text: triggerNode.config.text,
+          ...(triggerNode.config.voice ? { voice: true } : {}),
           timeWindow: null,
         });
         const existing = (await workflowRepository.listTriggers()).find(

@@ -10,6 +10,7 @@ export function serializeTriggerConfig(nodeConfig: Record<string, unknown>) {
       : [],
     includeFromMe: Boolean(nodeConfig.includeFromMe),
     enabled: Boolean(nodeConfig.enabled),
+    ...(nodeConfig.voice ? { voice: true } : {}),
     text: nodeConfig.textValue
       ? {
           kind: nodeConfig.textKind ?? "prefix",

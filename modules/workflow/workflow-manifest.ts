@@ -33,6 +33,7 @@ const manifestNodeSchema = z.looseObject({
     "log",
     "render-text",
     "load-context",
+    "transcribe-audio",
     "ai-chat",
     "reply",
     "end",
@@ -225,6 +226,8 @@ export function exportWorkflowManifest(input: {
         delete config.attachmentHandling;
       }
     }
+    if (node.type === "transcribe-audio" && input.mode === "portable")
+      delete config.asrProviderId;
     if (
       input.mode === "portable" &&
       node.inputs &&
@@ -451,6 +454,17 @@ export function importWorkflowManifest(input: {
         suggestion: "在目标实例重新选择沙箱并审阅后发布。",
       });
     }
+    if (
+      node.type === "transcribe-audio" &&
+      typeof config.asrProviderId !== "string"
+    )
+      attachmentWarnings.push({
+        path: `/spec/nodes/${node.id}/config/asrProviderId`,
+        severity: "warning",
+        code: "ASR_PROVIDER_REBIND_REQUIRED",
+        message: "语音转写节点未选择语音识别服务。",
+        suggestion: "在目标实例的节点设置中选择已启用的语音识别服务后发布。",
+      });
     if (typeof config.providerRouteRef === "string") {
       config.providerRouteId = selected.get(config.providerRouteRef);
       delete config.providerRouteRef;

@@ -1038,6 +1038,57 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/asr/providers": {
+    get: {
+      response: void;
+    };
+    post: {
+      body: {
+        name: string;
+        protocol: "dashscope";
+        endpoint: string;
+        model: string;
+        requestFormat?: "auto" | "input-audio" | "audio";
+        apiKey: string;
+        polish: boolean;
+        requestTimeoutMs: number;
+        maxAudioBytes: number;
+        vocabulary?: Array<string>;
+        enabled: boolean;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/asr/providers/{providerId}": {
+    put: {
+      params: { providerId: string };
+      body: {
+        name: string;
+        protocol: "dashscope";
+        endpoint: string;
+        model: string;
+        requestFormat?: "auto" | "input-audio" | "audio";
+        apiKey?: string;
+        polish: boolean;
+        requestTimeoutMs: number;
+        maxAudioBytes: number;
+        vocabulary?: Array<string>;
+        enabled: boolean;
+        expectedVersion: number;
+      };
+      response: void;
+    };
+    delete: {
+      params: { providerId: string };
+      response: void;
+    };
+  };
+  "/api/v1/asr/providers/{providerId}/test": {
+    post: {
+      params: { providerId: string };
+      response: void;
+    };
+  };
   "/api/v1/audit-events": {
     get: {
       query?: { limit?: number; cursor?: string };
@@ -1298,7 +1349,7 @@ export interface paths {
       response: {
         data: {
           matched: boolean;
-          matchSource?: "ordinary" | "reply" | null;
+          matchSource?: "ordinary" | "voice" | "reply" | null;
           checks: Array<{
             field:
               | "chat"

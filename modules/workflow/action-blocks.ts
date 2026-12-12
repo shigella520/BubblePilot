@@ -110,6 +110,13 @@ export const actionBlockDefinitions: readonly ActionBlockDefinition[] = [
         description: "启用工作流后是否接收匹配消息。",
       },
       {
+        name: "voice",
+        label: "语音入口",
+        type: "boolean",
+        description:
+          "开启后，含语音附件的消息可不满足文本匹配内容而触发（需在工作流中添加“语音转写”节点）。聊天、发送者等其他限制仍生效；每条命中的语音都会产生识别费用。",
+      },
+      {
         name: "textValue",
         label: "消息匹配内容",
         type: "text",
@@ -239,6 +246,57 @@ export const actionBlockDefinitions: readonly ActionBlockDefinition[] = [
       },
     ],
     config: [],
+  },
+  {
+    type: "transcribe-audio",
+    version: 1,
+    name: "语音转写",
+    description:
+      "用所选语音识别服务识别当前消息的单个语音附件（可开启润色），结果注入下游 AI 的当前消息。没有语音时直接继续。",
+    category: "context",
+    inputs: noInputs,
+    outputs: [
+      {
+        name: "text",
+        label: "转写文本",
+        type: "string",
+        description: "识别成功时的润色文本；没有语音或未识别时为空。",
+      },
+      {
+        name: "status",
+        label: "转写状态",
+        type: "string",
+        description: "succeeded、not-applicable、no-speech 或 unsupported。",
+      },
+    ],
+    config: [
+      {
+        name: "asrProviderId",
+        label: "语音识别服务",
+        type: "select",
+        required: true,
+        description:
+          "在“AI 服务 → 语音识别”中添加的服务；发布前必须选择已启用的服务。",
+      },
+    ],
+    branches: [
+      {
+        name: "onSuccess",
+        label: "继续",
+        description: "识别成功，或消息没有语音。",
+      },
+      {
+        name: "onNoSpeech",
+        label: "无语音",
+        description: "语音中没有可识别内容；未连接时以跳过结束。",
+      },
+      {
+        name: "onUnsupported",
+        label: "不支持",
+        description: "消息含多个音频附件；未连接时以跳过结束。",
+      },
+      { name: "onFailure", label: "失败", description: "识别失败。" },
+    ],
   },
   {
     type: "ai-chat",

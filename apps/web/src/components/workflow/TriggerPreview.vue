@@ -9,7 +9,7 @@ type CheckField =
   "chat" | "sender" | "contentType" | "text" | "timeWindow" | "isFromMe";
 type Preview = {
   matched: boolean;
-  matchSource?: "ordinary" | "reply" | null;
+  matchSource?: "ordinary" | "voice" | "reply" | null;
   checks: Array<{ field: CheckField; matched: boolean }>;
 };
 const labels: Record<CheckField, string> = {
@@ -118,7 +118,11 @@ async function preview() {
     <div v-if="result" class="sample-result" aria-live="polite">
       <strong>{{ result.matched ? "匹配" : "不匹配" }}</strong>
       <span v-if="result.matchSource">{{
-        result.matchSource === "reply" ? "回复 Bot 消息" : "原条件匹配"
+        result.matchSource === "reply"
+          ? "回复 Bot 消息"
+          : result.matchSource === "voice"
+            ? "语音入口"
+            : "原条件匹配"
       }}</span>
       <span v-for="check in result.checks" :key="check.field">
         {{ labels[check.field] }}：{{
@@ -126,7 +130,9 @@ async function preview() {
             ? "通过"
             : check.field === "text" && result.matchSource === "reply"
               ? "未匹配，引用已放行"
-              : "未通过"
+              : check.field === "text" && result.matchSource === "voice"
+                ? "未匹配，语音入口已放行"
+                : "未通过"
         }}
       </span>
     </div>

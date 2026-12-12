@@ -8,7 +8,7 @@ export interface ExecutionSummary {
   sourceMessageId?: string | null;
   timing?: ExecutionTiming;
   startedAt?: string | null;
-  messageMatchSource?: "ordinary" | "reply" | null;
+  messageMatchSource?: "ordinary" | "voice" | "reply" | null;
   /** Triggered by a message that message reconciliation added. */
   reconciled?: boolean;
   triggerEvent?: {
