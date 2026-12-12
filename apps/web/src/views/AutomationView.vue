@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {
+  withAsrProviderOptions,
+  type AsrProviderOption,
+} from "../utils/workflow-block-options";
 import CopyableId from "../components/CopyableId.vue";
 import ScheduledTaskSettingsPanel from "../components/ScheduledTaskSettingsPanel.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
@@ -367,9 +371,7 @@ async function load() {
       triggers: () => apiRequest<Trigger[]>("/api/v1/triggers"),
       aiRoutes: () => apiRequest<AiRoute[]>("/api/v1/ai/routes"),
       asrProviders: () =>
-        apiRequest<
-          { id: string; name: string; model: string; enabled: boolean }[]
-        >("/api/v1/asr/providers"),
+        apiRequest<AsrProviderOption[]>("/api/v1/asr/providers"),
       actionBlocks: () => apiRequest<any[]>("/api/v1/workflows/action-blocks"),
       chats: () =>
         apiAllPages<{ providerChatId: string; displayName: string }>(
@@ -397,36 +399,26 @@ async function load() {
       );
       messageIsError.value = true;
     }
-    const asrOptions = (values.asrProviders ?? []).map((provider) => ({
-      value: provider.id,
-      label: `${provider.name} · ${provider.model}${provider.enabled ? "" : "（已停用）"}`,
-    }));
-    actionBlocks.value = actionBlocks.value.map((block) =>
-      block.type === "transcribe-audio"
+    actionBlocks.value = withAsrProviderOptions(
+      actionBlocks.value,
+      values.asrProviders ?? [],
+    ).map((block) =>
+      block.type === "ai-chat" || block.type === "load-context"
         ? {
             ...block,
             config: block.config.map((item: any) =>
-              item.name === "asrProviderId"
-                ? { ...item, options: asrOptions }
+              item.name === "providerRouteId"
+                ? {
+                    ...item,
+                    options: aiRoutes.value.map((route) => ({
+                      value: route.id,
+                      label: route.name,
+                    })),
+                  }
                 : item,
             ),
           }
-        : block.type === "ai-chat" || block.type === "load-context"
-          ? {
-              ...block,
-              config: block.config.map((item: any) =>
-                item.name === "providerRouteId"
-                  ? {
-                      ...item,
-                      options: aiRoutes.value.map((route) => ({
-                        value: route.id,
-                        label: route.name,
-                      })),
-                    }
-                  : item,
-              ),
-            }
-          : block,
+        : block,
     );
     // Start in create mode. Existing workflows are loaded only after the user
     // explicitly clicks “编辑” in the management list.

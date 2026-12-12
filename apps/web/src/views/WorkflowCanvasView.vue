@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {
+  withAsrProviderOptions,
+  type AsrProviderOption,
+} from "../utils/workflow-block-options";
 import { useDirtyGuard } from "../composables/useDirtyGuard";
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-call */
 import {
@@ -143,10 +147,11 @@ async function load() {
   message.value = "";
   try {
     const editingExisting = !isNew.value;
-    const [actionBlocks, aiRoutes, chats, workflows, versions] =
+    const [actionBlocks, aiRoutes, asrProviders, chats, workflows, versions] =
       await Promise.all([
         apiRequest<any[]>("/api/v1/workflows/action-blocks"),
         apiRequest<AiRouteOption[]>("/api/v1/ai/routes"),
+        apiRequest<AsrProviderOption[]>("/api/v1/asr/providers"),
         apiAllPages<ChatOption>("/api/v1/chats?limit=100"),
         editingExisting
           ? apiRequest<any[]>("/api/v1/workflows")
@@ -155,7 +160,10 @@ async function load() {
           ? apiRequest<any[]>(`/api/v1/workflows/${workflowId.value}/versions`)
           : Promise.resolve(null),
       ]);
-    blocks.value = enrichActionBlocks(actionBlocks, aiRoutes, chats);
+    blocks.value = withAsrProviderOptions(
+      enrichActionBlocks(actionBlocks, aiRoutes, chats),
+      asrProviders,
+    );
     if (editingExisting) {
       const workflow = workflows?.find((item) => item.id === workflowId.value);
       if (!workflow) throw new Error("工作流不存在或已删除。");
