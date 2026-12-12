@@ -174,6 +174,53 @@ export async function unpackZip(
     ),
   );
 }
+function missing(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "ENOENT"
+  );
+}
+
+/**
+ * Size of a running git workspace, stopping early once over `limit`.
+ * git constantly creates and removes temporary files (index.lock, pack
+ * temp files), so an entry listed by readdir may be gone before lstat:
+ * such vanished entries count as 0 instead of failing the measurement.
+ * Any other error still propagates so the caller can stop git.
+ */
+export async function gitWorkspaceBytes(
+  path: string,
+  limit: number,
+  fs: {
+    lstat: typeof lstat;
+    readdir: (path: string) => Promise<string[]>;
+  } = { lstat, readdir: (dir) => readdir(dir) },
+): Promise<number> {
+  let stat;
+  try {
+    stat = await fs.lstat(path);
+  } catch (error) {
+    if (missing(error)) return 0;
+    throw error;
+  }
+  if (!stat.isDirectory()) return stat.size;
+  let names: string[];
+  try {
+    names = await fs.readdir(path);
+  } catch (error) {
+    if (missing(error)) return 0;
+    throw error;
+  }
+  let total = 0;
+  for (const name of names) {
+    total += await gitWorkspaceBytes(join(path, name), limit, fs);
+    if (total > limit) break;
+  }
+  return total;
+}
+
 export async function importGit(
   root: string,
   url: string,
@@ -191,16 +238,8 @@ export async function importGit(
   const dir = join(root, `.tmp-${randomUUID()}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const deadline = Date.now() + pluginLimits.timeoutMs;
-  const diskSize = async (path: string): Promise<number> => {
-    const stat = await lstat(path);
-    if (!stat.isDirectory()) return stat.size;
-    let total = 0;
-    for (const name of await readdir(path)) {
-      total += await diskSize(join(path, name));
-      if (total > pluginLimits.expandedBytes * 2) break;
-    }
-    return total;
-  };
+  const diskSize = (path: string) =>
+    gitWorkspaceBytes(path, pluginLimits.expandedBytes * 2);
   const runBytes = (args: string[]) =>
     new Promise<Buffer>((res, rej) => {
       const child = spawn(
