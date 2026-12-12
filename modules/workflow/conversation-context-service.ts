@@ -131,6 +131,11 @@ export interface ConversationContextLoadInput {
   settings: ContextRuntimeSettings;
   settingsVersion: number;
   contextSnapshot?: ConversationContextSnapshot | null;
+  /**
+   * Out-of-order grace: before the first history freeze of a message
+   * execution, wait until the trigger has been archived this long.
+   */
+  orderingDelayMs?: number;
 }
 export interface ConversationContextResult {
   messages: readonly ContextMessage[];
@@ -141,6 +146,8 @@ export interface ConversationContextResult {
   contextIncomplete: boolean;
   historyCoverage: HistoryCoverage;
   contextIncompleteReasons: string[];
+  /** Milliseconds actually waited for late-archived earlier messages. */
+  orderingWaitMs: number;
 }
 function linkPreview(row: MessageRow): LinkPreviewBundle {
   const status = linkPreviewStatusSchema.safeParse(row.link_preview_status);
@@ -430,6 +437,32 @@ export class ConversationContextService {
       compatibilityInitialized: !snapshot,
     };
   }
+  /**
+   * Webhooks are delivered asynchronously, so a message sent just before the
+   * trigger may be archived just after it. Only a message execution whose
+   * history is not frozen yet waits, and only for the remainder of the grace
+   * period measured from the trigger's archive time (database clock). Retries,
+   * recovered runs, idle and scheduled runs never wait.
+   */
+  private async awaitOrderingGrace(
+    input: ConversationContextLoadInput,
+  ): Promise<number> {
+    const delay = Math.min(Math.max(input.orderingDelayMs ?? 0, 0), 5_000);
+    if (delay === 0 || !input.executionId || input.backgroundExecutionId)
+      return 0;
+    const remaining = (
+      await this.pool.query<{ wait_ms: number }>(
+        `SELECT GREATEST(0, $2::int - (EXTRACT(EPOCH FROM (clock_timestamp() - m.created_at)) * 1000)::int) AS wait_ms
+         FROM workflow_executions e JOIN messages m ON m.id=e.source_message_id
+         WHERE e.id=$1 AND e.history_boundary IS NOT NULL AND NOT (e.history_boundary ? 'upperIndex')`,
+        [input.executionId, delay],
+      )
+    ).rows[0]?.wait_ms;
+    const wait = Math.min(remaining ?? 0, delay);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    return wait;
+  }
+
   async load(
     input: ConversationContextLoadInput,
   ): Promise<ConversationContextResult> {
@@ -450,6 +483,7 @@ export class ConversationContextService {
                 compatibilityInitialized: true,
               })
             ).contextSnapshot;
+    const orderingWaitMs = await this.awaitOrderingGrace(input);
     const db = await this.pool.connect();
     // Read once per load; queries over many rows inline it instead of calling
     // execution_history_allows() per row. Only read after the freeze below.
@@ -642,6 +676,7 @@ export class ConversationContextService {
         contextIncomplete: reasons.length > 0,
         historyCoverage: historyCoverage(candidates, messages, windowEvicted),
         contextIncompleteReasons: reasons,
+        orderingWaitMs,
       };
     } catch (e) {
       await db.query("ROLLBACK");

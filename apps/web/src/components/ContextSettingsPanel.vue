@@ -14,6 +14,7 @@ const defaults = {
   baseMessageWindow: 10,
   redundancyMessageWindow: 10,
   characterLimit: 6000,
+  orderingDelayMs: 1000,
 };
 
 const settings = ref<ContextSettings | null>(null);
@@ -29,6 +30,7 @@ function apply(value: ContextSettings) {
     baseMessageWindow: value.baseMessageWindow,
     redundancyMessageWindow: value.redundancyMessageWindow,
     characterLimit: value.characterLimit,
+    orderingDelayMs: value.orderingDelayMs,
   });
 }
 
@@ -109,7 +111,22 @@ onMounted(load);
             max="50"
             required
         /></label>
+        <label
+          ><span>乱序消息等待（毫秒）</span
+          ><input
+            v-model.number="form.orderingDelayMs"
+            type="number"
+            min="0"
+            max="5000"
+            step="100"
+            required
+        /></label>
       </div>
+      <p class="panel-description">
+        BlueBubbles
+        异步推送消息，紧挨着发送的图片或文字可能比触发消息晚入库。加载上下文前会等到触发消息入库满该时长再固定历史范围，让这些消息进入本轮上下文；前面节点已耗时足够时不再额外等待。设为
+        0 关闭；空闲和定时任务不等待。每轮回复最多因此延迟该时长。
+      </p>
       <p class="panel-description">
         来源：{{ settings.source === "database" ? "已保存配置" : "默认值" }} ·
         版本 {{ settings.version }} · 更新于

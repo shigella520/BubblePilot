@@ -4,18 +4,18 @@ import type {
   ContextSettingsRepository,
 } from "./context-settings-repository.js";
 import type {
-  ContextRuntimeSettings,
+  ContextGlobalSettings,
   ContextSettingsUpdate,
 } from "./context-settings-types.js";
 
 export class ContextSettingsService extends SingletonSettingsService<
-  ContextRuntimeSettings,
+  ContextGlobalSettings,
   ContextSettingsUpdate,
   ContextSettingsRecord
 > {
   constructor(
     repository: ContextSettingsRepository,
-    fallback: ContextRuntimeSettings,
+    fallback: ContextGlobalSettings,
   ) {
     super(repository, fallback);
   }

@@ -1,9 +1,9 @@
 import type {
-  ContextRuntimeSettings,
+  ContextGlobalSettings,
   ContextSettingsUpdate,
 } from "./context-settings-types.js";
 
-export interface ContextSettingsRecord extends ContextRuntimeSettings {
+export interface ContextSettingsRecord extends ContextGlobalSettings {
   version: number;
   updatedAt: string;
 }

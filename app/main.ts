@@ -14,7 +14,7 @@ import { GeneratedImageStore } from "../modules/generated-images/image-store.js"
 import { GeneratedImageDelivery } from "../modules/generated-images/image-delivery.js";
 import { TaskService } from "../modules/scheduled-tasks/task-service.js";
 import { TaskScheduler } from "../modules/scheduled-tasks/task-scheduler.js";
-import { DEFAULT_CONTEXT_SETTINGS } from "../modules/workflow/context-settings-types.js";
+import { DEFAULT_CONTEXT_GLOBAL_SETTINGS } from "../modules/workflow/context-settings-types.js";
 import { IdleScheduler } from "../modules/workflow/idle-scheduler.js";
 import { runtimeTimeZone } from "../modules/workflow/context-time.js";
 import { PluginService } from "../modules/plugins/plugin-service.js";
@@ -314,7 +314,7 @@ const contextSettings = new ContextSettingsService(
     config.databaseUrl,
     config.databaseQueryTimeoutMs,
   ),
-  DEFAULT_CONTEXT_SETTINGS,
+  DEFAULT_CONTEXT_GLOBAL_SETTINGS,
 );
 const messageRetention =
   config.messageRetentionDays > 0

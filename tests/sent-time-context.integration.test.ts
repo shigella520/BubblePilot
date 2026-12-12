@@ -166,6 +166,69 @@ describe.runIf(!!url)(
       );
     }
 
+    it("waits the ordering grace once so a late-archived earlier message joins the frozen context", async () => {
+      const f = await fixture();
+      const startedAt = Date.now();
+      const pending = context.load({
+        executionId: f.execution,
+        provider: f.scope.provider,
+        providerChatId: f.scope.providerChatId,
+        beforeProviderMessageId: f.trigger.guid,
+        settings,
+        settingsVersion: 1,
+        contextSnapshot: f.snapshot,
+        orderingDelayMs: 800,
+      });
+      // Sent before the trigger, archived during the grace period.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const late = await f.send("Fictional late image caption", 10, true);
+      const loaded = await pending;
+      expect(loaded.orderingWaitMs).toBeGreaterThan(0);
+      expect(loaded.orderingWaitMs).toBeLessThanOrEqual(800);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(
+        loaded.orderingWaitMs - 50,
+      );
+      expect(loaded.messages.map((m) => m.providerMessageId)).toEqual([
+        f.earlier.guid,
+        late.guid,
+      ]);
+      // Frozen now: a retry never waits again and keeps the same membership.
+      const retried = await context.load({
+        executionId: f.execution,
+        provider: f.scope.provider,
+        providerChatId: f.scope.providerChatId,
+        beforeProviderMessageId: f.trigger.guid,
+        settings,
+        settingsVersion: 1,
+        contextSnapshot: loaded.contextSnapshot,
+        orderingDelayMs: 800,
+      });
+      expect(retried.orderingWaitMs).toBe(0);
+      expect(retried.messages.map((m) => m.providerMessageId)).toEqual([
+        f.earlier.guid,
+        late.guid,
+      ]);
+    }, 10_000);
+
+    it("does not wait when the trigger was archived longer ago than the grace period", async () => {
+      const f = await fixture();
+      await db.query(
+        "UPDATE messages SET created_at=now()-interval '5 seconds' WHERE id=$1",
+        [f.trigger.id],
+      );
+      const loaded = await context.load({
+        executionId: f.execution,
+        provider: f.scope.provider,
+        providerChatId: f.scope.providerChatId,
+        beforeProviderMessageId: f.trigger.guid,
+        settings,
+        settingsVersion: 1,
+        contextSnapshot: f.snapshot,
+        orderingDelayMs: 1_000,
+      });
+      expect(loaded.orderingWaitMs).toBe(0);
+    });
+
     it("loads context while an image summary owns the source message and inserts its chat lease", async () => {
       const f = await fixture();
       const job = randomUUID();
