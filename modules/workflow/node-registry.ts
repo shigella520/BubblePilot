@@ -188,8 +188,15 @@ class LoadContextNodeHandler extends BaseNodeHandler {
             ...(context.envelope.message === null
               ? { backgroundExecutionId: context.executionId }
               : {}),
-            settings,
+            // Window fields only: snapshots must not carry the ordering delay.
+            settings: {
+              includeFromMe: settings.includeFromMe,
+              baseMessageWindow: settings.baseMessageWindow,
+              characterLimit: settings.characterLimit,
+              redundancyMessageWindow: settings.redundancyMessageWindow,
+            },
             settingsVersion: settings.version,
+            orderingDelayMs: settings.orderingDelayMs,
             contextSnapshot:
               context.contextSnapshot?.contract === "raw-context-v1" ||
               context.contextSnapshot?.contract === "raw-context-v2"
@@ -268,6 +275,7 @@ class LoadContextNodeHandler extends BaseNodeHandler {
           contextIncomplete: loaded?.contextIncomplete ?? false,
           historyCoverage: loaded?.historyCoverage ?? null,
           contextIncompleteReasons: loaded?.contextIncompleteReasons ?? [],
+          orderingWaitMs: loaded?.orderingWaitMs ?? 0,
         },
         outputs: {
           messages,

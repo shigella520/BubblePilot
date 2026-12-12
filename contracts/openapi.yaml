@@ -4756,6 +4756,12 @@ components:
           type: integer
           minimum: 100
           maximum: 60000
+        orderingDelayMs:
+          type: integer
+          minimum: 0
+          maximum: 5000
+          default: 1000
+          description: 乱序消息等待。普通消息执行首次固定历史范围前，等到触发消息入库满该毫秒数；0 关闭。空闲与定时任务不等待，重试和恢复不重复等待。
         expectedVersion:
           type: integer
           minimum: 0
@@ -4766,6 +4772,7 @@ components:
         - baseMessageWindow
         - redundancyMessageWindow
         - characterLimit
+        - orderingDelayMs
         - source
         - version
         - updatedAt
@@ -4777,6 +4784,8 @@ components:
         redundancyMessageWindow:
           type: integer
         characterLimit:
+          type: integer
+        orderingDelayMs:
           type: integer
         source:
           type: string

@@ -362,6 +362,7 @@ export interface Database {
     character_limit: Generated<number>;
     version: Generated<number>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    ordering_delay_ms: Generated<number>;
   };
   conversation_context_windows: {
     chat_id: string;

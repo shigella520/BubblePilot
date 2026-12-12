@@ -30,6 +30,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         baseMessageWindow: 4,
         characterLimit: 6_000,
         redundancyMessageWindow: 3,
+        orderingDelayMs: 1_000,
         expectedVersion: 0,
       });
       expect(created).toMatchObject({
@@ -42,6 +43,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         baseMessageWindow: 8,
         characterLimit: 8_000,
         redundancyMessageWindow: 5,
+        orderingDelayMs: 2_500,
         expectedVersion: 1,
       });
       expect(updated).toMatchObject({
@@ -50,6 +52,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
           version: 2,
           baseMessageWindow: 8,
           redundancyMessageWindow: 5,
+          orderingDelayMs: 2_500,
         },
       });
     });
@@ -59,6 +62,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         baseMessageWindow: 10,
         redundancyMessageWindow: 10,
         characterLimit: 6000,
+        orderingDelayMs: 1_000,
         expectedVersion: 0,
       };
       const writes = await Promise.all([
@@ -90,6 +94,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
           await repository.save({
             ...settings,
             includeFromMe: true,
+            orderingDelayMs: 0,
             expectedVersion: index,
           }),
         ).toMatchObject({
@@ -103,8 +108,14 @@ describe.runIf(testDatabaseUrl !== undefined)(
           "UPDATE conversation_context_settings SET character_limit=60001 WHERE id=1",
         ),
       ).rejects.toMatchObject({ code: "23514" });
+      await expect(
+        inspectionPool.query(
+          "UPDATE conversation_context_settings SET ordering_delay_ms=5001 WHERE id=1",
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
       expect(await repository.find()).toMatchObject({
         characterLimit: 60_000,
+        orderingDelayMs: 0,
         version: 2,
       });
     });

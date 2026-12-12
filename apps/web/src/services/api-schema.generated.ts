@@ -269,6 +269,7 @@ export interface components {
       baseMessageWindow: number;
       redundancyMessageWindow: number;
       characterLimit: number;
+      orderingDelayMs?: number;
       expectedVersion: number;
     };
     ConversationContextSettingsView: {
@@ -276,6 +277,7 @@ export interface components {
       baseMessageWindow: number;
       redundancyMessageWindow: number;
       characterLimit: number;
+      orderingDelayMs: number;
       source: "defaults" | "database";
       version: number;
       updatedAt: string | null;
