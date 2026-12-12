@@ -618,7 +618,7 @@ onMounted(load);
                 </td>
               </tr>
               <tr v-for="workflow in workflows" :key="workflow.id">
-                <td>
+                <td class="workflow-name-cell">
                   <strong>{{ workflow.name }}</strong
                   ><span class="keyline"
                     >角色：{{ roleNickname(workflow) }}</span

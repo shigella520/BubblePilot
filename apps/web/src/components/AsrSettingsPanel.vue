@@ -199,14 +199,20 @@ onMounted(load);
     </div>
 
     <div v-if="providers.length" class="provider-list">
-      <article v-for="provider in providers" :key="provider.id">
+      <article
+        v-for="provider in providers"
+        :key="provider.id"
+        class="provider-card-simple"
+      >
         <div class="provider-main">
-          <strong>{{ provider.name }}</strong>
-          <span
-            class="table-status"
-            :class="provider.enabled ? 'healthy' : 'disabled'"
-            >{{ provider.enabled ? "已启用" : "已停用" }}</span
-          >
+          <header>
+            <strong>{{ provider.name }}</strong
+            ><span
+              class="table-status"
+              :class="provider.enabled ? 'healthy' : 'danger'"
+              >{{ provider.enabled ? "已启用" : "已停用" }}</span
+            >
+          </header>
           <p class="keyline">
             {{ provider.model }} · {{ provider.endpoint }} · 润色{{
               provider.polish ? "开启" : "关闭"
@@ -240,32 +246,32 @@ onMounted(load);
             >
           </p>
         </div>
-        <div class="form-actions">
+        <div class="row-actions">
           <button
-            class="button secondary"
+            class="button tiny secondary"
             type="button"
             :disabled="!session.sensitiveActive || testingId === provider.id"
             @click="test(provider.id)"
           >
-            <TestTube2 :size="16" />{{
-              testingId === provider.id ? "测试中…" : "测试连接"
+            <TestTube2 :size="14" />{{
+              testingId === provider.id ? "测试中…" : "测试"
             }}
           </button>
           <button
-            class="button secondary"
+            class="button tiny secondary"
             type="button"
             :disabled="!session.sensitiveActive"
             @click="startEdit(provider)"
           >
-            <Pencil :size="16" />编辑
+            <Pencil :size="14" />编辑
           </button>
           <button
-            class="button secondary"
+            class="button tiny danger-ghost"
             type="button"
             :disabled="!session.sensitiveActive"
             @click="remove(provider)"
           >
-            <Trash2 :size="16" />删除
+            <Trash2 :size="14" />删除
           </button>
         </div>
       </article>
