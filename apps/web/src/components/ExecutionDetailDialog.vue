@@ -719,14 +719,14 @@ async function copyRawResponse(attemptId: string) {
                   </p>
                   <span
                     v-if="item.diagnostics?.providerRequestId"
-                    class="keyline"
+                    class="keyline keyline-block"
                     >Provider Request ID：{{
                       item.diagnostics.providerRequestId
                     }}</span
                   >
                   <span
                     v-if="item.diagnostics?.responseFinishReason"
-                    class="keyline"
+                    class="keyline keyline-block"
                   >
                     {{
                       item.diagnostics.responseFinishReason === "length" ||
@@ -737,7 +737,7 @@ async function copyRawResponse(attemptId: string) {
                         : ""
                     }}Finish Reason：{{ item.diagnostics.responseFinishReason }}
                   </span>
-                  <span v-if="item.diagnostics" class="keyline">
+                  <span v-if="item.diagnostics" class="keyline keyline-block">
                     推理文本／摘要：
                     {{
                       reasoningTextLabel(
