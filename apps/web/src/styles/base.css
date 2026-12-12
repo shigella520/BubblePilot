@@ -814,13 +814,15 @@ td .keyline {
   display: block;
 }
 /* Secondary detail lines carry diagnostics, IDs and explanations that are
-   short but must stay readable, so they wrap instead of being clipped. */
+   short but must stay readable, so they wrap instead of being clipped.
+   break-word (not anywhere) keeps table columns from collapsing: long
+   tokens break only when they would overflow, never to shrink a column. */
 .keyline {
   max-width: 100%;
   margin-top: 4px;
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   white-space: normal;
 }
 
@@ -846,7 +848,7 @@ td .keyline {
 .decision-identifiers span,
 .decision-identifiers small {
   display: block;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .decision-identifiers small {
   margin-top: 4px;
@@ -1612,6 +1614,9 @@ textarea:focus {
 .workflow-actions-heading {
   text-align: right;
 }
+.workflow-name-cell {
+  min-width: 160px;
+}
 .workflow-row-actions {
   display: flex;
   align-items: center;
@@ -1637,6 +1642,7 @@ textarea:focus {
 }
 .workflow-match-content {
   display: block;
+  min-width: 7em;
   max-width: 220px;
   overflow: hidden;
   color: var(--bubblepilot-text);
@@ -2169,7 +2175,7 @@ legend {
   margin: 5px 0;
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .provider-main footer span {
   padding: 4px 7px;
@@ -2739,7 +2745,7 @@ legend {
 .cache-diagnostic code {
   display: block;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   white-space: normal;
 }
 .request-trace-items {
@@ -3414,4 +3420,19 @@ legend {
 /* One diagnostic item per line, never run together with its neighbour. */
 .keyline-block {
   display: block;
+}
+
+/* Provider cards without ordering controls: actions beside the details on
+   wide screens, below them on narrow ones. */
+.provider-list > article.provider-card-simple {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+@media (max-width: 860px) {
+  .provider-list > article.provider-card-simple {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .provider-card-simple .row-actions {
+    grid-column: 1;
+    justify-content: flex-start;
+  }
 }
