@@ -4,6 +4,7 @@ import {
   type AsrProviderOption,
 } from "../utils/workflow-block-options";
 import CopyableId from "../components/CopyableId.vue";
+import RoleMemoryPanel from "../components/RoleMemoryPanel.vue";
 import ScheduledTaskSettingsPanel from "../components/ScheduledTaskSettingsPanel.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
 import ScheduledTasksPanel from "../components/workflow/ScheduledTasksPanel.vue";
@@ -14,6 +15,7 @@ import { formatDateTime } from "../utils/format";
 import StatusBadge from "../components/StatusBadge.vue";
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call */
 import {
+  Brain,
   CalendarClock,
   ClipboardCopy,
   Download,
@@ -509,6 +511,7 @@ onMounted(load);
       <SectionNavigation
         :items="[
           { id: 'workflows', label: '工作流', icon: WorkflowIcon },
+          { id: 'role-memory', label: '角色记忆', icon: Brain },
           { id: 'scheduled-tasks', label: '定时任务', icon: CalendarClock },
           {
             id: 'scheduled-task-settings',
@@ -880,6 +883,11 @@ onMounted(load);
           </fieldset>
         </div>
       </AdminDetailDialog>
+      <RoleMemoryPanel
+        id="role-memory"
+        :workflows="workflows"
+        :ai-routes="aiRoutes"
+      />
       <ScheduledTasksPanel id="scheduled-tasks" />
       <ScheduledTaskSettingsPanel />
       <IdleAuditPanel id="idle-conversations" />

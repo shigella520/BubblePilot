@@ -1091,6 +1091,54 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/role-memory/workflows/{workflowId}": {
+    get: {
+      params: { workflowId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/workflows/{workflowId}/settings": {
+    put: {
+      params: { workflowId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/workflows/{workflowId}/documents": {
+    get: {
+      params: { workflowId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/documents/{documentId}": {
+    put: {
+      params: { documentId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/documents/{documentId}/versions": {
+    get: {
+      params: { documentId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/documents/{documentId}/rollback": {
+    post: {
+      params: { documentId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/documents/{documentId}/clear": {
+    post: {
+      params: { documentId: string };
+      response: void;
+    };
+  };
+  "/api/v1/role-memory/workflows/{workflowId}/reflect": {
+    post: {
+      params: { workflowId: string };
+      response: void;
+    };
+  };
   "/api/v1/audit-events": {
     get: {
       query?: { limit?: number; cursor?: string };

@@ -326,7 +326,8 @@ export interface AiRouteTraceRecordInput {
   id: string;
   executionId: string | null;
   backgroundOperationId: string | null;
-  purpose: "workflow-reply" | "image-summary" | "meme-summary";
+  purpose:
+    "workflow-reply" | "image-summary" | "meme-summary" | "memory-reflection";
   nodeId: string;
   routeId: string;
   routeName: string | null;
@@ -565,7 +566,8 @@ export type AiCallResult =
 
 export interface AiAttemptRecordInput {
   executionId: string | null;
-  purpose: "workflow-reply" | "image-summary" | "meme-summary";
+  purpose:
+    "workflow-reply" | "image-summary" | "meme-summary" | "memory-reflection";
   backgroundOperationId: string | null;
   routeTraceId?: string | null;
   routePhase?: AiRouteTracePhase;
@@ -718,7 +720,8 @@ export interface AiRouteRequest {
   agentTurn?: number;
   promptTraceKey?: string;
   sessionAffinityKey?: string;
-  purpose?: "workflow-reply" | "image-summary" | "meme-summary";
+  purpose?:
+    "workflow-reply" | "image-summary" | "meme-summary" | "memory-reflection";
   backgroundOperationId?: string;
   allowImageDegrade?: boolean;
 }

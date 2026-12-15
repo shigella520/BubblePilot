@@ -168,6 +168,23 @@ watch(
   },
 );
 
+const injectedRoleMemory = computed(() => {
+  const nodes = props.detail?.nodes ?? [];
+  for (const node of nodes) {
+    if (node.nodeType !== "ai-chat") continue;
+    const summary = node.outputSummary as {
+      roleMemory?: {
+        botVersion?: number | null;
+        botChars?: number;
+        chatVersion?: number | null;
+        chatChars?: number;
+      };
+    } | null;
+    if (summary?.roleMemory) return summary.roleMemory;
+  }
+  return null;
+});
+
 const canOperate = computed(
   () =>
     props.detail !== null &&
@@ -393,6 +410,33 @@ async function copyRawResponse(attemptId: string) {
             <p v-if="detail.reconciled">
               消息来源：BlueBubbles
               漏推，由消息补录对账补入后触发（补录时距发送不超过 10 分钟）
+            </p>
+            <p v-if="injectedRoleMemory">
+              角色记忆注入：
+              <template
+                v-if="typeof injectedRoleMemory.botVersion === 'number'"
+              >
+                全局 v{{ injectedRoleMemory.botVersion }}（{{
+                  injectedRoleMemory.botChars ?? 0
+                }}
+                字）
+              </template>
+              <template
+                v-if="
+                  typeof injectedRoleMemory.botVersion === 'number' &&
+                  typeof injectedRoleMemory.chatVersion === 'number'
+                "
+              >
+                ·
+              </template>
+              <template
+                v-if="typeof injectedRoleMemory.chatVersion === 'number'"
+              >
+                本群 v{{ injectedRoleMemory.chatVersion }}（{{
+                  injectedRoleMemory.chatChars ?? 0
+                }}
+                字）
+              </template>
             </p>
           </section>
           <section v-if="detail.contextSnapshot" class="context-snapshot-card">

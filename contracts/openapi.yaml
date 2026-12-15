@@ -2079,6 +2079,184 @@ paths:
           description: 返回 connected/failed、耗时、ASR_* 错误码和安全说明。
         "404":
           $ref: "#/components/responses/Error"
+  /api/v1/role-memory/workflows/{workflowId}:
+    get:
+      operationId: getRoleMemoryOverview
+      description: 返回指定工作流的角色结构化记忆配置、仅含元数据的文档摘要（不含记忆正文）及近期反思任务记录。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 返回 settings、documents（脱敏摘要）、recentJobs 和 defaults。
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/workflows/{workflowId}/settings:
+    put:
+      operationId: updateRoleMemorySettings
+      description: 保存指定工作流的角色结构化记忆配置，采用 expectedVersion 乐观锁；需要敏感操作授权并写入审计。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 保存后的角色记忆配置。
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/workflows/{workflowId}/documents:
+    get:
+      operationId: listRoleMemoryDocuments
+      description: 敏感解锁后读取指定工作流下全局自我认知及授权聊天的完整 Markdown 记忆正文；审计 role-memory.document.view，响应 private, no-store。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 包含完整 contentMarkdown 的记忆文档列表。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/documents/{documentId}:
+    put:
+      operationId: updateRoleMemoryDocument
+      description: 管理员手动编辑角色记忆文档正文，校验字数上限和版本号并写入新版本；需要敏感操作授权并审计。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 更新后的文档与新建版本记录。
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/documents/{documentId}/versions:
+    get:
+      operationId: listRoleMemoryDocumentVersions
+      description: 敏感解锁后查看角色记忆文档的不可变版本历史、变更理由与证据消息序号；响应 private, no-store。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 按版本号倒序返回的历史版本列表。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/documents/{documentId}/rollback:
+    post:
+      operationId: rollbackRoleMemoryDocument
+      description: 原子回滚角色记忆文档至指定历史版本（生成新的 rollback 版本保留审计链）；需要敏感操作授权。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 回滚后的文档与新版本记录。
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/documents/{documentId}/clear:
+    post:
+      operationId: clearRoleMemoryDocument
+      description: 清空角色记忆文档当前正文与暂存笔记（保留历史版本供回滚）；需要敏感操作授权并审计。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 清空后的文档与新版本记录。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/role-memory/workflows/{workflowId}/reflect:
+    post:
+      operationId: triggerRoleMemoryReflection
+      description: 手动触发一次指定范围（bot 或单聊天）的角色记忆反思，走全量程序硬护栏并自动生效或拦截；需要敏感操作授权。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 返回反思执行结果（status、jobId、versionNumber、rejectionCode 和 reason）。
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
   /api/v1/audit-events:
     get:
       operationId: listAuditEvents
