@@ -200,6 +200,23 @@ export function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : "请求未能完成。";
 }
 
+export async function apiBlob(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ blob: Blob; contentType: string }> {
+  const response = await fetch(path, {
+    ...init,
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    throw await responseError(response);
+  }
+  return {
+    blob: await response.blob(),
+    contentType: response.headers.get("content-type") ?? "",
+  };
+}
+
 export async function downloadFile(
   path: string,
 ): Promise<{ blob: Blob; filename: string }> {

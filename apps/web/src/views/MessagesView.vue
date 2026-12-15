@@ -37,6 +37,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 import CursorPagination from "../components/CursorPagination.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
+import VoiceMessagePanel from "../components/VoiceMessagePanel.vue";
 import { useCursorPager } from "../composables/useCursorPager";
 import {
   apiAllPages,
@@ -46,6 +47,10 @@ import {
   jsonBody,
 } from "../services/api";
 import { useSessionStore } from "../stores/session";
+import {
+  hasVoiceContent,
+  type VoiceTranscriptView,
+} from "../utils/voice-message";
 
 interface Chat {
   id: string;
@@ -234,6 +239,7 @@ interface MessageResult {
     status: string;
     errorCode: string | null;
   }>;
+  voiceTranscripts?: VoiceTranscriptView[];
 }
 
 type ImageSummaryStatus =
@@ -1179,11 +1185,27 @@ onBeforeUnmount(() => {
                 <p>{{ item.body }}</p>
               </details>
             </template>
-            <p v-else>
+            <p
+              v-else-if="
+                item.body ||
+                !hasVoiceContent(item.attachments, item.voiceTranscripts)
+              "
+            >
               {{
                 item.body || `【${enumLabel("contentType", item.contentType)}】`
               }}
             </p>
+            <VoiceMessagePanel
+              v-if="
+                !item.contentRedactedAt &&
+                (item.revisionState ?? 'active') === 'active' &&
+                hasVoiceContent(item.attachments, item.voiceTranscripts)
+              "
+              :message-id="item.id"
+              :attachments="item.attachments"
+              :transcripts="item.voiceTranscripts"
+              :sensitive-active="session.sensitiveActive"
+            />
             <div
               v-if="item.linkPreview.status !== 'not-requested'"
               class="message-link-preview"
@@ -1314,9 +1336,33 @@ onBeforeUnmount(() => {
           原文未保留
         </p>
       </div>
-      <p v-else style="white-space: pre-wrap; overflow-wrap: anywhere">
+      <p
+        v-else-if="
+          quotedMessage.body ||
+          !hasVoiceContent(
+            quotedMessage.attachments,
+            quotedMessage.voiceTranscripts,
+          )
+        "
+        style="white-space: pre-wrap; overflow-wrap: anywhere"
+      >
         {{ quotedMessage.body || "非文本消息" }}
       </p>
+      <VoiceMessagePanel
+        v-if="
+          !quotedMessage.contentRedactedAt &&
+          (quotedMessage.revisionState ?? 'active') === 'active' &&
+          hasVoiceContent(
+            quotedMessage.attachments,
+            quotedMessage.voiceTranscripts,
+          )
+        "
+        :message-id="quotedMessage.id"
+        :attachments="quotedMessage.attachments"
+        :transcripts="quotedMessage.voiceTranscripts"
+        :sensitive-active="session.sensitiveActive"
+        compact
+      />
     </template>
   </AdminDetailDialog>
   <Teleport to="body">

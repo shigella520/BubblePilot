@@ -1200,6 +1200,13 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/messages/{messageId}/audio": {
+    get: {
+      params: { messageId: string };
+      query?: { attachmentIndex: number };
+      response: void;
+    };
+  };
   "/api/v1/exports": {
     get: {
       query?: { limit?: number; cursor?: string };

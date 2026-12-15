@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  AudioLines,
   ClipboardCopy,
   FileJson,
   Image,
@@ -19,6 +20,7 @@ import GeneratedImageDeliveries from "./GeneratedImageDeliveries.vue";
 import LockedHint from "./LockedHint.vue";
 import MemeDeliveries from "./MemeDeliveries.vue";
 import MemorySources from "./MemorySources.vue";
+import VoiceMessagePanel from "./VoiceMessagePanel.vue";
 import { useModalFocusTrap } from "../composables/useModalFocusTrap";
 import { apiRequest, errorMessage } from "../services/api";
 import {
@@ -38,7 +40,7 @@ import {
   waitSeconds,
   type ExecutionDetail,
 } from "../utils/execution-diagnostics";
-import { formatDateTime } from "../utils/format";
+import { formatBytes, formatDateTime } from "../utils/format";
 import { memeToolLabel } from "../utils/meme-tool-diagnostics";
 import { memoryToolLabel } from "../utils/memory-tool-diagnostics";
 import {
@@ -50,6 +52,14 @@ import {
 } from "../utils/plugin-tool-diagnostics";
 import { enumLabel } from "../utils/status-labels";
 import { reasoningTextLabel } from "../utils/reasoning-diagnostics";
+import {
+  hasVoiceContent,
+  transcriptionNodeSummary,
+  transcriptionOriginLabel,
+  transcriptionStatusLabel,
+  type VoiceAttachmentCandidate,
+  type VoiceTranscriptView,
+} from "../utils/voice-message";
 
 interface RawResponse {
   body: string;
@@ -74,12 +84,53 @@ const emit = defineEmits<{
   feedback: [text: string, isError: boolean];
 }>();
 
+interface VoiceAuditSource {
+  messageId: string;
+  revisionState: string;
+  attachments: VoiceAttachmentCandidate[];
+  voiceTranscripts?: VoiceTranscriptView[];
+}
+
 const detailDialog = ref<HTMLElement | null>(null);
 const rawResponses = ref<Record<string, RawResponse>>({});
 const responseLoadingId = ref<string | null>(null);
 const rawRequests = ref<Record<string, string>>({});
 const rawRequestLoadingId = ref<string | null>(null);
+const voiceAuditSource = ref<VoiceAuditSource | null>(null);
+const voiceAuditLoading = ref(false);
+const voiceAuditError = ref("");
 let rawRequestEpoch = 0;
+
+function clearVoiceAudit() {
+  voiceAuditSource.value = null;
+  voiceAuditLoading.value = false;
+  voiceAuditError.value = "";
+}
+
+async function toggleVoiceAudit() {
+  if (!props.detail || !props.sensitiveActive || voiceAuditLoading.value)
+    return;
+  if (voiceAuditSource.value) {
+    clearVoiceAudit();
+    return;
+  }
+  const epoch = rawRequestEpoch;
+  const executionId = props.detail.id;
+  voiceAuditLoading.value = true;
+  voiceAuditError.value = "";
+  try {
+    const result = await apiRequest<VoiceAuditSource>(
+      `/api/v1/executions/${encodeURIComponent(executionId)}/source-message`,
+      { cache: "no-store" },
+    );
+    if (epoch !== rawRequestEpoch || !props.sensitiveActive) return;
+    voiceAuditSource.value = result;
+  } catch (cause) {
+    if (epoch === rawRequestEpoch) voiceAuditError.value = errorMessage(cause);
+  } finally {
+    if (epoch === rawRequestEpoch) voiceAuditLoading.value = false;
+  }
+}
 
 useModalFocusTrap({
   open: () => props.detail !== null,
@@ -101,6 +152,7 @@ watch(
     rawRequestEpoch += 1;
     rawRequests.value = {};
     rawResponses.value = {};
+    clearVoiceAudit();
   },
 );
 
@@ -111,6 +163,7 @@ watch(
       rawRequestEpoch += 1;
       rawRequests.value = {};
       rawResponses.value = {};
+      clearVoiceAudit();
     }
   },
 );
@@ -538,6 +591,156 @@ async function copyRawResponse(attemptId: string) {
                     v-if="node.nodeType === 'ai-chat'"
                     :summary="node.outputSummary"
                   />
+                  <template
+                    v-if="
+                      node.nodeType === 'transcribe-audio' &&
+                      transcriptionNodeSummary(node.outputSummary)
+                    "
+                  >
+                    <p class="keyline">
+                      {{
+                        transcriptionStatusLabel(
+                          transcriptionNodeSummary(node.outputSummary)!.status,
+                        )
+                      }}
+                      <template
+                        v-if="
+                          transcriptionNodeSummary(node.outputSummary)!.model
+                        "
+                      >
+                        ·
+                        {{
+                          transcriptionNodeSummary(node.outputSummary)!.model
+                        }}
+                      </template>
+                      <template
+                        v-if="
+                          transcriptionOriginLabel(
+                            transcriptionNodeSummary(node.outputSummary)!
+                              .origin,
+                          )
+                        "
+                      >
+                        ·
+                        {{
+                          transcriptionOriginLabel(
+                            transcriptionNodeSummary(node.outputSummary)!
+                              .origin,
+                          )
+                        }}
+                      </template>
+                      <template
+                        v-if="
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .status === 'succeeded' &&
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .characters !== null
+                        "
+                      >
+                        ·
+                        {{
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .characters
+                        }}
+                        字符{{
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .textKind === "polished"
+                            ? "（已润色）"
+                            : ""
+                        }}
+                      </template>
+                      <template
+                        v-if="
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .audioFormat
+                        "
+                      >
+                        ·
+                        {{
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .audioFormat
+                        }}
+                      </template>
+                      <template
+                        v-if="
+                          transcriptionNodeSummary(node.outputSummary)!
+                            .audioBytes !== null
+                        "
+                      >
+                        ·
+                        {{
+                          formatBytes(
+                            transcriptionNodeSummary(node.outputSummary)!
+                              .audioBytes,
+                          )
+                        }}
+                      </template>
+                    </p>
+                    <div
+                      v-if="
+                        detail.sourceMessageId &&
+                        ['succeeded', 'no-speech', 'failed'].includes(
+                          transcriptionNodeSummary(node.outputSummary)!.status,
+                        )
+                      "
+                      style="margin-top: 8px"
+                    >
+                      <button
+                        class="button tiny secondary"
+                        type="button"
+                        :disabled="!sensitiveActive || voiceAuditLoading"
+                        :title="
+                          sensitiveActive
+                            ? '查看语音播放与 ASR 润色文本对照'
+                            : '需要敏感操作授权'
+                        "
+                        @click="toggleVoiceAudit"
+                      >
+                        <LoaderCircle
+                          v-if="voiceAuditLoading"
+                          :size="13"
+                          class="button-spinner"
+                        />
+                        <AudioLines v-else :size="13" />
+                        {{
+                          voiceAuditSource
+                            ? "隐藏语音与润色文本"
+                            : "查看语音与润色文本"
+                        }}
+                      </button>
+                      <LockedHint
+                        v-if="!sensitiveActive"
+                        reason="完成敏感操作授权后可播放语音并查看 ASR 润色文本。"
+                      />
+                      <p
+                        v-if="voiceAuditError"
+                        class="keyline"
+                        role="alert"
+                        style="
+                          color: var(--bubblepilot-danger);
+                          margin-top: 6px;
+                        "
+                      >
+                        {{ voiceAuditError }}
+                      </p>
+                      <VoiceMessagePanel
+                        v-if="
+                          voiceAuditSource &&
+                          sensitiveActive &&
+                          voiceAuditSource.revisionState === 'active' &&
+                          hasVoiceContent(
+                            voiceAuditSource.attachments,
+                            voiceAuditSource.voiceTranscripts,
+                          )
+                        "
+                        :message-id="voiceAuditSource.messageId"
+                        :attachments="voiceAuditSource.attachments"
+                        :transcripts="voiceAuditSource.voiceTranscripts"
+                        :sensitive-active="sensitiveActive"
+                        compact
+                      />
+                    </div>
+                  </template>
                   <details>
                     <summary>脱敏摘要</summary>
                     <pre>{{

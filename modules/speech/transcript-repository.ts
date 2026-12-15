@@ -20,6 +20,39 @@ export interface MessageVoiceTranscript {
   completedAt: string | null;
 }
 
+/**
+ * Admin UI projection of one stored transcript. Only exposes polished ASR text
+ * and omits external attachment identifiers.
+ */
+export interface PolishedVoiceTranscriptView {
+  attachmentIndex: number;
+  status: Exclude<TranscriptStatus, "processing">;
+  polishedText: string | null;
+  textKind: "polished" | "raw" | null;
+  provider: string;
+  model: string;
+  errorCode: string | null;
+  completedAt: string | null;
+}
+
+export function toPolishedVoiceTranscriptView(
+  transcript: MessageVoiceTranscript,
+): PolishedVoiceTranscriptView {
+  return {
+    attachmentIndex: transcript.attachmentIndex,
+    status: transcript.status,
+    polishedText:
+      transcript.status === "succeeded" && transcript.textKind === "polished"
+        ? transcript.text
+        : null,
+    textKind: transcript.textKind,
+    provider: transcript.provider,
+    model: transcript.model,
+    errorCode: transcript.errorCode,
+    completedAt: transcript.completedAt,
+  };
+}
+
 export interface TranscriptSource {
   messageId: string;
 }
@@ -274,6 +307,64 @@ export class TranscriptRepository {
         completedAt: row.completed_at?.toISOString() ?? null,
       });
       map.set(row.provider_message_id, list);
+    }
+    for (const list of map.values())
+      list.sort((a, b) => a.attachmentIndex - b.attachmentIndex);
+    return map;
+  }
+
+  /**
+   * Finished transcripts keyed by internal archive message UUID. Prefers
+   * succeeded polished rows when multiple ASR configurations exist for the
+   * same attachment. Never triggers recognition.
+   */
+  async listForMessageIds(
+    messageIds: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly PolishedVoiceTranscriptView[]>> {
+    const map = new Map<string, PolishedVoiceTranscriptView[]>();
+    if (messageIds.length === 0) return map;
+    const result = await this.pool.query<{
+      message_id: string;
+      provider_message_id: string;
+      attachment_index: number;
+      provider_attachment_id: string;
+      status: Exclude<TranscriptStatus, "processing">;
+      text: string | null;
+      text_kind: "polished" | "raw" | null;
+      provider: string;
+      model: string;
+      error_code: string | null;
+      completed_at: Date | null;
+    }>(
+      `SELECT DISTINCT ON (t.message_id,t.provider_attachment_id)
+         t.message_id,m.provider_message_id,t.attachment_index,t.provider_attachment_id,
+         t.status,t.text,t.text_kind,t.provider,t.model,t.error_code,t.completed_at
+       FROM message_audio_transcripts t
+       JOIN messages m ON m.id=t.message_id JOIN chats c ON c.id=m.chat_id
+       WHERE t.message_id=ANY($1::uuid[]) AND t.status<>'processing' AND ${readableMessage}
+       ORDER BY t.message_id,t.provider_attachment_id,
+         (t.status='succeeded' AND t.text_kind='polished') DESC,
+         (t.status IN ('succeeded','no-speech')) DESC,
+         t.completed_at DESC NULLS LAST`,
+      [[...new Set(messageIds)]],
+    );
+    for (const row of result.rows) {
+      const list = map.get(row.message_id) ?? [];
+      list.push(
+        toPolishedVoiceTranscriptView({
+          providerMessageId: row.provider_message_id,
+          attachmentIndex: row.attachment_index,
+          providerAttachmentId: row.provider_attachment_id,
+          status: row.status,
+          text: row.text,
+          textKind: row.text_kind,
+          provider: row.provider,
+          model: row.model,
+          errorCode: row.error_code,
+          completedAt: row.completed_at?.toISOString() ?? null,
+        }),
+      );
+      map.set(row.message_id, list);
     }
     for (const list of map.values())
       list.sort((a, b) => a.attachmentIndex - b.attachmentIndex);

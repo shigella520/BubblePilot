@@ -485,7 +485,7 @@ paths:
         - $ref: "#/components/parameters/ExecutionId"
       responses:
         "200":
-          description: 当前归档消息的 ID、时间、发送者、正文、撤回留存正文、修订状态和附件元数据；不含下载地址或供应商原始事件。
+          description: 当前归档消息的 ID、时间、发送者、正文、撤回留存正文、修订状态、附件元数据（含 attachmentIndex 与 isAudio）以及已保存的语音转写润色文本视图（voiceTranscripts，仅在 textKind=polished 时返回 polishedText）；不含下载地址或供应商原始事件。
         "401":
           $ref: "#/components/responses/Error"
         "403":
@@ -2401,8 +2401,9 @@ paths:
         "200":
           description: >-
             按发送时间倒序返回符合聊天、关键词、发送者和时间范围的消息，并附带
-            可跳转的关联执行、工作流版本、状态和 correlationId 摘要；已清理内容
-            通过 contentRedactedAt、空 body 和空 attachments 明确表示。
+            可跳转的关联执行、工作流版本、状态、correlationId 摘要以及已保存的
+            语音转写视图（voiceTranscripts，仅在 textKind=polished 时返回 polishedText）；
+            已清理内容通过 contentRedactedAt、空 body 和空 attachments 明确表示。
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -2461,6 +2462,46 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/messages/{messageId}/audio:
+    get:
+      operationId: getMessageAudioPlayback
+      description: 通过服务端安全读取指定活跃消息的语音附件并返回经魔数校验的音频响应（优先请求网关兼容格式，支持单区间 Range 播放）；需要敏感操作授权，不接受原始附件 ID 或外部 URL，审计 message.content.view，响应 private, no-store。
+      security:
+        - bearerAuth: []
+        - sessionAuth: []
+      parameters:
+        - in: path
+          name: messageId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: attachmentIndex
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 99
+      responses:
+        "200":
+          description: 完整音频二进制内容，Content-Type 为魔数确认的音频 MIME，支持 Accept-Ranges。
+        "206":
+          description: 满足 Range 请求的分片音频二进制内容。
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "416":
+          $ref: "#/components/responses/Error"
+        "502":
           $ref: "#/components/responses/Error"
   /api/v1/exports:
     get:

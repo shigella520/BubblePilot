@@ -4,6 +4,12 @@ import {
   messageImageMediaSources,
   messageImageMediaViews,
 } from "../../modules/ai/message-image-media.js";
+import {
+  AsrError,
+  isAudioCandidate,
+  loadMessageAudioForPlayback,
+  type PolishedVoiceTranscriptView,
+} from "../../modules/speech/index.js";
 import { ApplicationError } from "../../modules/shared/errors.js";
 import {
   cursorPage,
@@ -26,6 +32,40 @@ const messageParametersSchema = z.object({ messageId: z.string().uuid() });
 const messageImageQuerySchema = z.object({
   attachmentRef: z.string().min(1).max(255),
 });
+const messageAudioQuerySchema = z.object({
+  attachmentIndex: z.coerce.number().int().min(0).max(99),
+});
+
+function parseSingleByteRange(
+  header: string,
+  totalBytes: number,
+): { start: number; end: number } | "invalid" | null {
+  const trimmed = header.trim();
+  if (!trimmed.toLowerCase().startsWith("bytes=")) return null;
+  const spec = trimmed.slice(6).trim();
+  if (spec.includes(",") || spec.length === 0) return null;
+  const match = /^(\d*)-(\d*)$/u.exec(spec);
+  if (!match || (match[1] === "" && match[2] === "")) return "invalid";
+  if (totalBytes === 0) return "invalid";
+  if (match[1] === "") {
+    const suffix = Number(match[2]);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    const start = Math.max(totalBytes - suffix, 0);
+    return { start, end: totalBytes - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === "" ? totalBytes - 1 : Number(match[2]);
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    start >= totalBytes ||
+    end < start
+  ) {
+    return "invalid";
+  }
+  return { start, end: Math.min(end, totalBytes - 1) };
+}
 
 const chatMonitoringBodySchema = z.object({
   enabled: z.boolean(),
@@ -311,12 +351,20 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
         (message) => ({ timestamp: message.sentAt, id: message.id }),
       );
       const messages = messagePage.data;
-      const executionLinks =
+      const [executionLinks, transcriptsByMessage] = await Promise.all([
         options.workflow === undefined
-          ? []
-          : await options.workflow.repository.listExecutionsForMessages(
+          ? Promise.resolve([])
+          : options.workflow.repository.listExecutionsForMessages(
               messages.map((item) => item.providerMessageId),
-            );
+            ),
+        options.speech?.transcripts === undefined
+          ? Promise.resolve(
+              new Map<string, readonly PolishedVoiceTranscriptView[]>(),
+            )
+          : options.speech.transcripts.listForMessageIds(
+              messages.map((item) => item.id),
+            ),
+      ]);
       const executionsByMessage = new Map<
         string,
         Array<{
@@ -353,6 +401,7 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
         data: messages.map((item) => ({
           ...item,
           executions: executionsByMessage.get(item.providerMessageId) ?? [],
+          voiceTranscripts: transcriptsByMessage.get(item.id) ?? [],
         })),
         page: messagePage.page,
       };
@@ -373,7 +422,16 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
           "Message unavailable",
           404,
         );
-      return { data: message };
+      const transcriptsByMessage =
+        options.speech?.transcripts === undefined
+          ? new Map<string, readonly PolishedVoiceTranscriptView[]>()
+          : await options.speech.transcripts.listForMessageIds([message.id]);
+      return {
+        data: {
+          ...message,
+          voiceTranscripts: transcriptsByMessage.get(message.id) ?? [],
+        },
+      };
     },
   });
 
@@ -478,6 +536,120 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
 
   ctx.kit.route({
     method: "get",
+    url: "/api/v1/messages/:messageId/audio",
+    access: "sensitive",
+    audit: { action: "message.content.view", targetType: "message" },
+    schema: {
+      params: messageParametersSchema,
+      querystring: messageAudioQuerySchema,
+    },
+    handler: async (request, reply) => {
+      reply
+        .header("Cache-Control", "private, no-store")
+        .header("X-Content-Type-Options", "nosniff");
+      const archived = await repository.findMessage(request.params.messageId);
+      if (
+        archived === null ||
+        archived.contentRedactedAt !== null ||
+        (archived.revisionState ?? "active") !== "active"
+      ) {
+        throw new ApplicationError(
+          "MESSAGE_AUDIO_NOT_FOUND",
+          "语音消息不存在、已撤回或已按保留策略清理。",
+          404,
+        );
+      }
+      const attachment = archived.attachments[request.query.attachmentIndex];
+      if (
+        attachment === undefined ||
+        !isAudioCandidate(attachment) ||
+        options.speech?.audioDownloader === undefined
+      ) {
+        throw new ApplicationError(
+          "MESSAGE_AUDIO_NOT_FOUND",
+          "语音附件不存在或当前实例未启用附件下载。",
+          404,
+        );
+      }
+      const abort = new AbortController();
+      const cancel = () => abort.abort();
+      request.raw.once("close", cancel);
+      let loaded;
+      try {
+        loaded = await loadMessageAudioForPlayback(
+          options.speech.audioDownloader,
+          attachment,
+          abort.signal,
+        );
+      } catch (error) {
+        if (error instanceof AsrError) {
+          if (error.code === "ASR_SOURCE_UNAVAILABLE") {
+            throw new ApplicationError(
+              "MESSAGE_AUDIO_UNAVAILABLE",
+              "语音附件在网关已不可用。",
+              404,
+            );
+          }
+          if (error.code === "ASR_AUDIO_TOO_LARGE") {
+            throw new ApplicationError(
+              "MESSAGE_AUDIO_TOO_LARGE",
+              "语音文件超出在线播放大小上限。",
+              413,
+            );
+          }
+          if (error.code === "ASR_AUDIO_FORMAT_UNSUPPORTED") {
+            throw new ApplicationError(
+              "MESSAGE_AUDIO_UNSUPPORTED",
+              "语音附件不是受支持的音频格式。",
+              415,
+            );
+          }
+        }
+        throw new ApplicationError(
+          "MESSAGE_AUDIO_DOWNLOAD_FAILED",
+          "无法从 BlueBubbles 网关读取语音附件。",
+          502,
+        );
+      } finally {
+        request.raw.off("close", cancel);
+      }
+      await ctx.recheckSensitive(request, "message.content.view", "message");
+      const total = loaded.bytes.byteLength;
+      reply.header("Accept-Ranges", "bytes");
+      const rangeHeader =
+        typeof request.headers.range === "string"
+          ? request.headers.range
+          : undefined;
+      if (rangeHeader !== undefined) {
+        const range = parseSingleByteRange(rangeHeader, total);
+        if (range === "invalid") {
+          return reply
+            .code(416)
+            .header("Content-Range", `bytes */${total}`)
+            .send();
+        }
+        if (range !== null) {
+          const slice = loaded.bytes.subarray(range.start, range.end + 1);
+          return reply
+            .code(206)
+            .type(loaded.mimeType)
+            .header(
+              "Content-Range",
+              `bytes ${range.start}-${range.end}/${total}`,
+            )
+            .header("Content-Length", String(slice.byteLength))
+            .send(slice);
+        }
+      }
+      return reply
+        .type(loaded.mimeType)
+        .header("Content-Length", String(total))
+        .send(loaded.bytes);
+    },
+  });
+
+  ctx.kit.route({
+    method: "get",
     url: "/api/v1/chats/:chatId/messages",
     access: "sensitive",
     audit: { action: "message.content.view", targetType: "chat" },
@@ -487,10 +659,23 @@ export function registerArchiveRoutes(ctx: AppRouteContext): void {
         limit: request.query.limit + 1,
         cursor: decodeCursor(request.query.cursor),
       });
-      return cursorPage(messages, request.query.limit, (message) => ({
+      const page = cursorPage(messages, request.query.limit, (message) => ({
         timestamp: message.sentAt,
         id: message.id,
       }));
+      const transcriptsByMessage =
+        options.speech?.transcripts === undefined
+          ? new Map<string, readonly PolishedVoiceTranscriptView[]>()
+          : await options.speech.transcripts.listForMessageIds(
+              page.data.map((item) => item.id),
+            );
+      return {
+        data: page.data.map((item) => ({
+          ...item,
+          voiceTranscripts: transcriptsByMessage.get(item.id) ?? [],
+        })),
+        page: page.page,
+      };
     },
   });
 }
