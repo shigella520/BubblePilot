@@ -21,13 +21,27 @@ export type {
   AsrProviderView,
 } from "./asr-providers.js";
 export { registerAsrProviderRoutes } from "./asr-routes.js";
-export { isAudioCandidate, sniffAudioFormat } from "./audio-format.js";
+export {
+  audioFormatMimeType,
+  isAudioCandidate,
+  sniffAudioFormat,
+} from "./audio-format.js";
+export {
+  loadMessageAudioForPlayback,
+  type PlaybackAudio,
+} from "./audio-playback.js";
 export {
   DashScopeAsrProvider,
   dashScopeDefaultModel,
 } from "./dashscope-asr-provider.js";
-export { TranscriptRepository } from "./transcript-repository.js";
-export type { MessageVoiceTranscript } from "./transcript-repository.js";
+export {
+  TranscriptRepository,
+  toPolishedVoiceTranscriptView,
+} from "./transcript-repository.js";
+export type {
+  MessageVoiceTranscript,
+  PolishedVoiceTranscriptView,
+} from "./transcript-repository.js";
 export { TranscriptionService } from "./transcription-service.js";
 export type {
   TranscriptionInput,

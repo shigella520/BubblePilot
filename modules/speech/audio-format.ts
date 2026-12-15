@@ -60,3 +60,20 @@ export function sniffAudioFormat(bytes: Uint8Array): AudioFormat | null {
   }
   return null;
 }
+
+const audioMimeTypes: Record<AudioFormat, string> = {
+  wav: "audio/wav",
+  caf: "audio/x-caf",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  amr: "audio/amr",
+  webm: "audio/webm",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  aac: "audio/aac",
+};
+
+/** Maps a magic-byte-verified audio container format to its HTTP Content-Type. */
+export function audioFormatMimeType(format: AudioFormat): string {
+  return audioMimeTypes[format];
+}

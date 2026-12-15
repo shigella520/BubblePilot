@@ -298,10 +298,13 @@ const asrProviders = new AsrProviderService(
   new SettingsCipher(config.settingsEncryptionKey),
 );
 const transcriptRepository = new TranscriptRepository(speechPool);
+const speechAudioDownloader = new BlueBubblesAttachmentDownloader(
+  blueBubblesSettings,
+);
 const transcription = new TranscriptionService(
   asrProviders,
   transcriptRepository,
-  new BlueBubblesAttachmentDownloader(blueBubblesSettings),
+  speechAudioDownloader,
 );
 const conversationContext = new ConversationContextService(
   config.databaseUrl,
@@ -467,7 +470,11 @@ const application = buildApplication(config, repository, {
     repository: dataExportRepository,
     service: new DataExportService(dataExportRepository),
   },
-  speech: { providers: asrProviders },
+  speech: {
+    providers: asrProviders,
+    transcripts: transcriptRepository,
+    audioDownloader: speechAudioDownloader,
+  },
   blueBubbles: {
     settings: blueBubblesSettings,
     linkPreviewEnricher,

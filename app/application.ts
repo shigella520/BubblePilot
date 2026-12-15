@@ -56,7 +56,9 @@ import {
 import {
   registerAsrProviderRoutes,
   type AsrProviderService,
+  type TranscriptRepository,
 } from "../modules/speech/index.js";
+import type { AttachmentDownloader } from "../modules/attachments/index.js";
 import { registerBlueBubblesSettingsRoutes } from "../modules/integrations/bluebubbles/settings-routes.js";
 import type { BlueBubblesSettingsService } from "../modules/integrations/bluebubbles/settings-service.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
@@ -178,7 +180,11 @@ export interface ApplicationOptions {
     revisions?: MessageRevisionService;
   };
   messageRetention?: MessageRetentionWorker;
-  speech?: { providers: AsrProviderService };
+  speech?: {
+    providers: AsrProviderService;
+    transcripts?: Pick<TranscriptRepository, "listForMessageIds">;
+    audioDownloader?: AttachmentDownloader;
+  };
   imageSummary?: {
     scheduler: ImageSummaryScheduler;
     worker: ImageSummaryWorker;

@@ -10,8 +10,13 @@ import {
 import { onBeforeUnmount, ref, watch } from "vue";
 import SensitiveUnlock from "./SensitiveUnlock.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
+import VoiceMessagePanel from "./VoiceMessagePanel.vue";
 import { apiRequest, errorMessage } from "../services/api";
 import { useSessionStore } from "../stores/session";
+import {
+  hasVoiceContent,
+  type VoiceTranscriptView,
+} from "../utils/voice-message";
 
 const props = defineProps<{
   executionId: string;
@@ -28,10 +33,13 @@ interface SourceMessage {
   revisionState: string;
   editedAt: string | null;
   attachments: {
+    attachmentIndex?: number;
     fileName: string | null;
     mimeType: string | null;
     sizeBytes: number | null;
+    isAudio?: boolean;
   }[];
+  voiceTranscripts?: VoiceTranscriptView[];
 }
 const session = useSessionStore();
 const message = ref<SourceMessage | null>(null);
@@ -156,23 +164,49 @@ onBeforeUnmount(conceal);
             >修订状态待确认</span
           >
         </div>
-        <pre class="source-body">{{ message.body || "（无文字正文）" }}</pre>
+        <pre
+          v-if="
+            message.body ||
+            !hasVoiceContent(message.attachments, message.voiceTranscripts)
+          "
+          class="source-body"
+          >{{ message.body || "（无文字正文）" }}</pre>
+        <VoiceMessagePanel
+          v-if="
+            message.revisionState === 'active' &&
+            hasVoiceContent(message.attachments, message.voiceTranscripts)
+          "
+          :message-id="message.messageId"
+          :attachments="message.attachments"
+          :transcripts="message.voiceTranscripts"
+          :sensitive-active="session.sensitiveActive"
+          compact
+        />
         <details v-if="message.retractedBody">
           <summary>已撤回的留存正文</summary>
           <pre class="source-body">{{ message.retractedBody }}</pre>
         </details>
         <ul
-          v-if="message.attachments.length"
+          v-if="
+            message.attachments.some(
+              (item) => !item.isAudio && !hasVoiceContent([item], undefined),
+            )
+          "
           class="source-attachments"
           aria-label="消息附件"
         >
-          <li v-for="(attachment, index) in message.attachments" :key="index">
+          <li
+            v-for="(attachment, index) in message.attachments.filter(
+              (item) => !item.isAudio && !hasVoiceContent([item], undefined),
+            )"
+            :key="index"
+          >
             {{ attachment.fileName ?? "未命名附件" }} ·
             {{ attachment.mimeType ?? "未知类型" }}
           </li>
         </ul>
         <p class="source-note">
-          当前归档版本；编辑、撤回或清理后，可能与执行触发时不同。附件仅展示信息，不自动下载。
+          当前归档版本；编辑、撤回或清理后，可能与执行触发时不同。语音附件点击「播放语音」后按需加载，不自动下载。
         </p>
       </div>
       <div v-else class="source-placeholder" :aria-busy="busy">

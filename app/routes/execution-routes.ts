@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  isAudioCandidate,
+  type PolishedVoiceTranscriptView,
+} from "../../modules/speech/index.js";
 import { sha256 } from "../../modules/shared/canonical-json.js";
 import { ApplicationError } from "../../modules/shared/errors.js";
 import { cursorPage, decodeCursor } from "../../modules/shared/pagination.js";
@@ -394,6 +398,11 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
           404,
         );
       }
+      const transcriptsByMessage =
+        options.speech?.transcripts === undefined ||
+        (archived.revisionState ?? "active") !== "active"
+          ? new Map<string, readonly PolishedVoiceTranscriptView[]>()
+          : await options.speech.transcripts.listForMessageIds([archived.id]);
       // A slow archive read must not outlive the sensitive authorization.
       await ctx.recheckSensitive(
         request,
@@ -410,12 +419,15 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
           revisionState: archived.revisionState ?? "active",
           editedAt: archived.editedAt ?? null,
           attachments: archived.attachments.map(
-            ({ fileName, mimeType, sizeBytes }) => ({
-              fileName,
-              mimeType,
-              sizeBytes,
+            (attachment, attachmentIndex) => ({
+              attachmentIndex,
+              fileName: attachment.fileName,
+              mimeType: attachment.mimeType,
+              sizeBytes: attachment.sizeBytes,
+              isAudio: isAudioCandidate(attachment),
             }),
           ),
+          voiceTranscripts: transcriptsByMessage.get(archived.id) ?? [],
         },
       };
     },
