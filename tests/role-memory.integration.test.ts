@@ -57,6 +57,7 @@ describe.skipIf(!databaseUrl)(
 
     afterAll(async () => {
       await pool.query(`DELETE FROM workflows WHERE id = $1`, [workflowId]);
+      await pool.query(`DELETE FROM messages WHERE id = $1`, [messageId]);
       await pool.query(`DELETE FROM chats WHERE id = $1`, [chatId]);
       await pool.query(`DELETE FROM inbound_events WHERE id = $1`, [eventId]);
       await pool.end();
