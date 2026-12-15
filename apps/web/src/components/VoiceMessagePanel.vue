@@ -3,10 +3,18 @@ import {
   AudioLines,
   Download,
   LoaderCircle,
+  Pause,
   Play,
   RotateCw,
 } from "@lucide/vue";
-import { computed, onBeforeUnmount, reactive, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  reactive,
+  watch,
+  type ComponentPublicInstance,
+} from "vue";
 
 import { apiBlob, errorMessage } from "../services/api";
 import { formatBytes, formatDateTime } from "../utils/format";
@@ -28,6 +36,9 @@ const props = defineProps<{
 interface AudioSlotState {
   loading: boolean;
   url: string | null;
+  playing: boolean;
+  currentTime: number;
+  duration: number;
   mimeType: string;
   error: string;
   playbackUnsupported: boolean;
@@ -35,6 +46,7 @@ interface AudioSlotState {
 
 const slots = reactive<Record<number, AudioSlotState>>({});
 const controllers = new Map<number, AbortController>();
+const audioElements = new Map<number, HTMLAudioElement>();
 
 const entries = computed(() =>
   buildVoiceEntries(props.attachments, props.transcripts),
@@ -45,6 +57,9 @@ function slotFor(index: number): AudioSlotState {
     slots[index] = {
       loading: false,
       url: null,
+      playing: false,
+      currentTime: 0,
+      duration: 0,
       mimeType: "",
       error: "",
       playbackUnsupported: false,
@@ -53,7 +68,38 @@ function slotFor(index: number): AudioSlotState {
   return slots[index];
 }
 
+function setAudioRef(
+  index: number,
+  el: Element | ComponentPublicInstance | null,
+) {
+  if (el instanceof HTMLAudioElement) {
+    audioElements.set(index, el);
+  } else {
+    audioElements.delete(index);
+  }
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const rounded = Math.floor(seconds);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function pauseOthers(activeIndex: number) {
+  for (const [index, el] of audioElements.entries()) {
+    if (index !== activeIndex && !el.paused) {
+      el.pause();
+    }
+  }
+}
+
 function revokeAll() {
+  for (const el of audioElements.values()) {
+    el.pause();
+  }
+  audioElements.clear();
   for (const controller of controllers.values()) {
     controller.abort();
   }
@@ -66,10 +112,27 @@ function revokeAll() {
   }
 }
 
+async function startPlayback(index: number) {
+  await nextTick();
+  const el = audioElements.get(index);
+  if (!el) return;
+  pauseOthers(index);
+  try {
+    await el.play();
+  } catch (cause) {
+    // Mobile Safari may reject autoplay after an async fetch; leave loaded so one tap plays.
+    if (cause instanceof DOMException && cause.name === "NotAllowedError") {
+      slotFor(index).playing = false;
+    }
+  }
+}
+
 async function loadAudio(entry: VoiceMessageEntry) {
   if (!props.sensitiveActive || !entry.playable) return;
   const state = slotFor(entry.attachmentIndex);
   if (state.loading) return;
+  const existingEl = audioElements.get(entry.attachmentIndex);
+  if (existingEl && !existingEl.paused) existingEl.pause();
   controllers.get(entry.attachmentIndex)?.abort();
   if (state.url) {
     URL.revokeObjectURL(state.url);
@@ -78,6 +141,9 @@ async function loadAudio(entry: VoiceMessageEntry) {
   const controller = new AbortController();
   controllers.set(entry.attachmentIndex, controller);
   state.loading = true;
+  state.playing = false;
+  state.currentTime = 0;
+  state.duration = 0;
   state.error = "";
   state.playbackUnsupported = false;
   try {
@@ -92,6 +158,7 @@ async function loadAudio(entry: VoiceMessageEntry) {
     if (!props.sensitiveActive) return;
     state.mimeType = contentType || blob.type || entry.mimeType || "";
     state.url = URL.createObjectURL(blob);
+    await startPlayback(entry.attachmentIndex);
   } catch (cause) {
     if (controllers.get(entry.attachmentIndex) !== controller) return;
     if (controller.signal.aborted) return;
@@ -104,12 +171,86 @@ async function loadAudio(entry: VoiceMessageEntry) {
   }
 }
 
+function togglePlayback(entry: VoiceMessageEntry) {
+  const state = slotFor(entry.attachmentIndex);
+  if (state.loading) return;
+  if (!state.url) {
+    void loadAudio(entry);
+    return;
+  }
+  const el = audioElements.get(entry.attachmentIndex);
+  if (!el) return;
+  if (el.paused) {
+    if (el.ended || (state.duration > 0 && el.currentTime >= state.duration)) {
+      el.currentTime = 0;
+    }
+    pauseOthers(entry.attachmentIndex);
+    void el.play().catch(() => {
+      state.playing = false;
+    });
+  } else {
+    el.pause();
+  }
+}
+
+function onLoadedMetadata(entry: VoiceMessageEntry, event: Event) {
+  const el = event.target as HTMLAudioElement | null;
+  if (!el) return;
+  const state = slotFor(entry.attachmentIndex);
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    state.duration = el.duration;
+  }
+}
+
+function onTimeUpdate(entry: VoiceMessageEntry, event: Event) {
+  const el = event.target as HTMLAudioElement | null;
+  if (!el) return;
+  const state = slotFor(entry.attachmentIndex);
+  state.currentTime = el.currentTime;
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    state.duration = el.duration;
+  }
+}
+
+function onPlay(entry: VoiceMessageEntry) {
+  const state = slotFor(entry.attachmentIndex);
+  state.playing = true;
+  state.error = "";
+}
+
+function onPause(entry: VoiceMessageEntry) {
+  slotFor(entry.attachmentIndex).playing = false;
+}
+
+function onEnded(entry: VoiceMessageEntry) {
+  const state = slotFor(entry.attachmentIndex);
+  state.playing = false;
+  state.currentTime = 0;
+}
+
 function onPlaybackError(entry: VoiceMessageEntry) {
   const state = slotFor(entry.attachmentIndex);
+  state.playing = false;
   state.playbackUnsupported = true;
   state.error = state.mimeType.includes("caf")
     ? "当前浏览器不支持直接解码 CAF 语音（Safari 可直接播放），可点击右侧下载收听。"
     : "当前浏览器无法直接播放该音频格式，可尝试下载收听。";
+}
+
+function playbackButtonLabel(state: AudioSlotState): string {
+  if (state.loading) return "加载中…";
+  if (!state.url) return "播放语音";
+  if (state.playing) {
+    return state.duration > 0
+      ? `暂停 · ${formatClock(state.currentTime)} / ${formatClock(state.duration)}`
+      : `暂停 · ${formatClock(state.currentTime)}`;
+  }
+  if (state.currentTime > 0 && state.duration > 0) {
+    return `继续 · ${formatClock(state.currentTime)} / ${formatClock(state.duration)}`;
+  }
+  return state.duration > 0
+    ? `播放 · ${formatClock(state.duration)}`
+    : "播放语音";
 }
 
 function downloadFileName(entry: VoiceMessageEntry, state: AudioSlotState) {
@@ -127,9 +268,8 @@ function downloadFileName(entry: VoiceMessageEntry, state: AudioSlotState) {
 
 watch(
   () => [props.messageId, props.sensitiveActive] as const,
-  ([, active]) => {
-    if (!active) revokeAll();
-    else revokeAll();
+  () => {
+    revokeAll();
   },
 );
 
@@ -149,7 +289,11 @@ onBeforeUnmount(revokeAll);
     >
       <div class="voice-audio-row">
         <div class="voice-meta">
-          <span class="voice-icon" aria-hidden="true">
+          <span
+            class="voice-icon"
+            :class="{ playing: slotFor(entry.attachmentIndex).playing }"
+            aria-hidden="true"
+          >
             <AudioLines :size="15" />
           </span>
           <strong>{{
@@ -162,29 +306,36 @@ onBeforeUnmount(revokeAll);
             {{ entry.transcript.model }}
           </span>
         </div>
+
         <div v-if="entry.playable" class="voice-controls">
           <button
-            v-if="!slotFor(entry.attachmentIndex).url"
-            class="button tiny secondary voice-play-button"
+            class="button tiny voice-play-button"
+            :class="
+              slotFor(entry.attachmentIndex).playing ? 'primary' : 'secondary'
+            "
             type="button"
             :disabled="
               !sensitiveActive || slotFor(entry.attachmentIndex).loading
             "
-            @click="loadAudio(entry)"
+            :aria-pressed="slotFor(entry.attachmentIndex).playing"
+            @click="togglePlayback(entry)"
           >
             <LoaderCircle
               v-if="slotFor(entry.attachmentIndex).loading"
               :size="14"
               class="voice-spin"
             />
+            <Pause
+              v-else-if="slotFor(entry.attachmentIndex).playing"
+              :size="14"
+            />
             <Play v-else :size="14" />
-            {{
-              slotFor(entry.attachmentIndex).loading
-                ? "加载语音中…"
-                : "播放语音"
-            }}
+            <span>{{
+              playbackButtonLabel(slotFor(entry.attachmentIndex))
+            }}</span>
           </button>
-          <div v-else class="voice-action-group">
+
+          <template v-if="slotFor(entry.attachmentIndex).url">
             <a
               class="button tiny secondary voice-download-link"
               :href="slotFor(entry.attachmentIndex).url ?? undefined"
@@ -204,23 +355,24 @@ onBeforeUnmount(revokeAll);
             >
               <RotateCw :size="13" />
             </button>
-          </div>
+          </template>
         </div>
       </div>
 
-      <div
+      <audio
         v-if="entry.playable && slotFor(entry.attachmentIndex).url"
-        class="voice-player-row"
-      >
-        <audio
-          class="voice-audio-el"
-          :src="slotFor(entry.attachmentIndex).url ?? undefined"
-          controls
-          autoplay
-          preload="metadata"
-          @error="onPlaybackError(entry)"
-        />
-      </div>
+        :ref="(el) => setAudioRef(entry.attachmentIndex, el)"
+        class="voice-audio-hidden"
+        :src="slotFor(entry.attachmentIndex).url ?? undefined"
+        preload="metadata"
+        playsinline
+        @loadedmetadata="onLoadedMetadata(entry, $event)"
+        @timeupdate="onTimeUpdate(entry, $event)"
+        @play="onPlay(entry)"
+        @pause="onPause(entry)"
+        @ended="onEnded(entry)"
+        @error="onPlaybackError(entry)"
+      />
 
       <p
         v-if="slotFor(entry.attachmentIndex).error"
@@ -327,6 +479,11 @@ onBeforeUnmount(revokeAll);
   color: var(--bubblepilot-info);
   flex-shrink: 0;
 }
+.voice-icon.playing {
+  background: var(--bubblepilot-accent);
+  color: #fff;
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
 .voice-meta-chip {
   padding: 2px 7px;
   border-radius: 999px;
@@ -339,33 +496,24 @@ onBeforeUnmount(revokeAll);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--bubblepilot-space-2);
-  justify-content: flex-end;
-  flex-shrink: 0;
-  min-width: 0;
-}
-.voice-action-group {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
+  justify-content: flex-end;
+  min-width: 0;
 }
 .voice-play-button {
   white-space: nowrap;
-}
-.voice-player-row {
-  width: 100%;
-  min-width: 0;
-}
-.voice-audio-el {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 .voice-download-link {
   text-decoration: none;
   white-space: nowrap;
+}
+.voice-audio-hidden {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 .voice-error {
   margin: 0;
@@ -431,9 +579,24 @@ onBeforeUnmount(revokeAll);
     transform: rotate(360deg);
   }
 }
+@keyframes voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
 @media (max-width: 640px) {
   .voice-controls {
     justify-content: flex-start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-icon.playing,
+  .voice-spin {
+    animation: none;
   }
 }
 </style>
