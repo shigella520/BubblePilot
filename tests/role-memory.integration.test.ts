@@ -24,8 +24,8 @@ describe.skipIf(!databaseUrl)(
       pool = new Pool({ connectionString: databaseUrl });
       repo = new PostgresRoleMemoryRepository(pool);
       await pool.query(
-        `INSERT INTO workflows (id, name, enabled, status, definition, version)
-         VALUES ($1, $2, TRUE, 'active', '{"nodes":[],"edges":[]}'::jsonb, 1)`,
+        `INSERT INTO workflows (id, name, status, definition)
+         VALUES ($1, $2, 'active', '{"nodes":[],"edges":[]}'::jsonb)`,
         [workflowId, `Fictional Role Memory WF ${workflowId.slice(0, 8)}`],
       );
       await pool.query(
@@ -183,6 +183,22 @@ describe.skipIf(!databaseUrl)(
       });
       const hint = await repo.getLastRejectedBotReflectionHint(workflowId);
       expect(hint).toContain("cross_chat_leak");
+
+      // Execute remaining scheduler & delta queries against real PostgreSQL schema
+      const delta = await repo.loadChatDeltaMessages(chatId, 0, 20);
+      expect(delta.length).toBeGreaterThanOrEqual(1);
+      expect(delta[0]?.messageIndex).toBe(30);
+      const recentChanges = await repo.loadRecentChatMemoryChanges(
+        workflowId,
+        24,
+      );
+      expect(recentChanges.length).toBeGreaterThanOrEqual(1);
+      expect(Array.isArray(await repo.findDueChatReflections(new Date()))).toBe(
+        true,
+      );
+      expect(
+        Array.isArray(await repo.findDueBotReflections(new Date(), 4)),
+      ).toBe(true);
     });
   },
 );

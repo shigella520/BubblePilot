@@ -835,7 +835,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
            COALESCE(d.last_reflected_message_index, 0) AS cursor_idx,
            (d.staging_notes IS NOT NULL AND LENGTH(TRIM(d.staging_notes)) > 0) AS has_staging
          FROM role_memory_settings s
-         JOIN workflows w ON w.id = s.workflow_id AND w.deleted_at IS NULL AND w.enabled = TRUE
+         JOIN workflows w ON w.id = s.workflow_id AND w.deleted_at IS NULL AND w.status = 'active'
          JOIN chats c ON c.id = ANY(s.authorized_chat_ids) AND c.enabled = TRUE AND c.deleted_at IS NULL
          LEFT JOIN role_memory_documents d
            ON d.workflow_id = s.workflow_id
@@ -893,7 +893,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
     const result = await this.pool.query<{ workflow_id: string }>(
       `SELECT s.workflow_id
        FROM role_memory_settings s
-       JOIN workflows w ON w.id = s.workflow_id AND w.deleted_at IS NULL AND w.enabled = TRUE
+       JOIN workflows w ON w.id = s.workflow_id AND w.deleted_at IS NULL AND w.status = 'active'
        LEFT JOIN role_memory_documents d
          ON d.workflow_id = s.workflow_id
          AND d.scope_type = 'bot'
@@ -939,7 +939,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
          m.sender_id,
          m.is_from_me,
          ba.workflow_id AS bot_workflow_id,
-         ba.bot_nickname,
+         ba.nickname AS bot_nickname,
          m.body,
          (
            SELECT t.text
@@ -951,11 +951,11 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
            LIMIT 1
          ) AS voice_transcript,
          (
-           SELECT isum.summary_text
+           SELECT isum.summary
            FROM message_image_summaries isum
            WHERE isum.message_id = m.id
              AND isum.status = 'succeeded'
-           ORDER BY isum.completed_at DESC NULLS LAST
+           ORDER BY isum.generated_at DESC NULLS LAST
            LIMIT 1
          ) AS image_summary
        FROM messages m
