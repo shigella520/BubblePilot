@@ -9,6 +9,7 @@ import {
   promptLinkPreviewFingerprintInput,
   promptText,
   resolveGenerationPolicy,
+  roleMemoryPrompt,
   systemTemplateData,
   type AiChatMessage,
   type AiImageContentPart,
@@ -27,6 +28,7 @@ import {
   createAttachmentAgentCapability,
 } from "../attachments/index.js";
 import { botIdentityPrompt, type BotIdentity } from "../identity/index.js";
+import type { RoleMemoryPromptReader } from "../role-memory/index.js";
 import {
   scheduledInstruction,
   taskToolInstruction,
@@ -281,6 +283,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     agent?: AgentRunner,
     private readonly imageInput?: NativeImageInputService,
     private readonly tasks?: TaskService,
+    private readonly roleMemory?: RoleMemoryPromptReader,
   ) {
     super();
     this.agent =
@@ -524,6 +527,21 @@ export class AiChatNodeHandler extends BaseNodeHandler {
             ),
           }
         : null;
+    const roleMemoryProjection = this.roleMemory
+      ? await this.roleMemory.readPromptProjection(
+          context.workflowId,
+          context.envelope.chat.providerChatId,
+        )
+      : null;
+    const roleMemorySummary =
+      roleMemoryProjection === null
+        ? undefined
+        : {
+            botVersion: roleMemoryProjection.botMemory?.versionNumber ?? null,
+            botChars: roleMemoryProjection.botMemory?.charCount ?? 0,
+            chatVersion: roleMemoryProjection.chatMemory?.versionNumber ?? null,
+            chatChars: roleMemoryProjection.chatMemory?.charCount ?? 0,
+          };
     const { messages, configurationMessageCount } = assemblePromptZones({
       system: [
         ...(runtimeTools.length
@@ -582,6 +600,24 @@ export class AiChatNodeHandler extends BaseNodeHandler {
               content: taggedPrompt("static_task", configuredPrompt),
             }
           : null,
+      botMemory: roleMemoryProjection?.botMemory
+        ? {
+            role: "user",
+            content: roleMemoryPrompt(
+              "bot",
+              roleMemoryProjection.botMemory.contentMarkdown,
+            ),
+          }
+        : null,
+      chatMemory: roleMemoryProjection?.chatMemory
+        ? {
+            role: "user",
+            content: roleMemoryPrompt(
+              "chat",
+              roleMemoryProjection.chatMemory.contentMarkdown,
+            ),
+          }
+        : null,
       history: node.config.includeLoadedContext
         ? conversationHistoryMessages(
             history,
@@ -828,6 +864,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         selectedMeme: result.selectedMeme ?? null,
         generatedImage: result.generatedImage ?? null,
         ...(result.agentBudget ? { agentBudget: result.agentBudget } : {}),
+        ...(roleMemorySummary ? { roleMemory: roleMemorySummary } : {}),
         imageInputCount: preparedImages?.selectedCount ?? 0,
         imageInputBytes: preparedImages?.totalBytes ?? 0,
         imageInputFailedCount: preparedImages?.failedCount ?? 0,

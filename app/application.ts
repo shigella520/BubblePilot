@@ -70,6 +70,11 @@ import {
 } from "../modules/memes/meme-routes.js";
 import type { MemeService } from "../modules/memes/meme-service.js";
 import type { MemoryService } from "../modules/memory/memory-service.js";
+import {
+  registerRoleMemoryRoutes,
+  type RoleMemoryScheduler,
+  type RoleMemoryService,
+} from "../modules/role-memory/index.js";
 import { registerPluginRoutes } from "../modules/plugins/plugin-routes.js";
 import type { PluginService } from "../modules/plugins/plugin-service.js";
 import { FixedWindowRateLimiter } from "../modules/reliability/rate-limiter.js";
@@ -184,6 +189,10 @@ export interface ApplicationOptions {
     providers: AsrProviderService;
     transcripts?: Pick<TranscriptRepository, "listForMessageIds">;
     audioDownloader?: AttachmentDownloader;
+  };
+  roleMemory?: {
+    service: RoleMemoryService;
+    scheduler?: RoleMemoryScheduler;
   };
   imageSummary?: {
     scheduler: ImageSummaryScheduler;
@@ -765,6 +774,8 @@ export function buildApplication(
       registerBlueBubblesSettingsRoutes(kit, options.blueBubbles.settings);
     if (options.speech !== undefined)
       registerAsrProviderRoutes(kit, options.speech.providers);
+    if (options.roleMemory !== undefined)
+      registerRoleMemoryRoutes(kit, options.roleMemory.service);
 
     registerAuthRoutes(routeContext);
     registerArchiveRoutes(routeContext);
@@ -806,6 +817,7 @@ export function buildApplication(
     // next process; wait for outcomes being recorded before closing pools.
     await inboundAutomation?.idle();
     await options.blueBubbles?.revisions?.stop();
+    options.roleMemory?.scheduler?.stop();
     await options.memory?.stop();
     await options.imageSummary?.worker.stop();
     await deliveryRecovery?.stop();

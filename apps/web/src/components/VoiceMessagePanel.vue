@@ -5,7 +5,6 @@ import {
   LoaderCircle,
   Play,
   RotateCw,
-  Volume2,
 } from "@lucide/vue";
 import { computed, onBeforeUnmount, reactive, watch } from "vue";
 
@@ -185,42 +184,42 @@ onBeforeUnmount(revokeAll);
                 : "播放语音"
             }}
           </button>
-          <template v-else>
-            <div class="voice-player-bar">
-              <Volume2
-                :size="15"
-                class="voice-player-icon"
-                aria-hidden="true"
-              />
-              <audio
-                class="voice-audio-el"
-                :src="slotFor(entry.attachmentIndex).url ?? undefined"
-                controls
-                autoplay
-                preload="metadata"
-                @error="onPlaybackError(entry)"
-              />
-              <a
-                class="button tiny secondary voice-download-link"
-                :href="slotFor(entry.attachmentIndex).url ?? undefined"
-                :download="
-                  downloadFileName(entry, slotFor(entry.attachmentIndex))
-                "
-                title="下载音频文件"
-              >
-                <Download :size="13" />下载
-              </a>
-              <button
-                class="button tiny secondary"
-                type="button"
-                title="重新加载语音"
-                @click="loadAudio(entry)"
-              >
-                <RotateCw :size="13" />
-              </button>
-            </div>
-          </template>
+          <div v-else class="voice-action-group">
+            <a
+              class="button tiny secondary voice-download-link"
+              :href="slotFor(entry.attachmentIndex).url ?? undefined"
+              :download="
+                downloadFileName(entry, slotFor(entry.attachmentIndex))
+              "
+              title="下载音频文件"
+            >
+              <Download :size="13" />下载
+            </a>
+            <button
+              class="button tiny secondary"
+              type="button"
+              title="重新加载语音"
+              aria-label="重新加载语音"
+              @click="loadAudio(entry)"
+            >
+              <RotateCw :size="13" />
+            </button>
+          </div>
         </div>
+      </div>
+
+      <div
+        v-if="entry.playable && slotFor(entry.attachmentIndex).url"
+        class="voice-player-row"
+      >
+        <audio
+          class="voice-audio-el"
+          :src="slotFor(entry.attachmentIndex).url ?? undefined"
+          controls
+          autoplay
+          preload="metadata"
+          @error="onPlaybackError(entry)"
+        />
       </div>
 
       <p
@@ -341,30 +340,28 @@ onBeforeUnmount(revokeAll);
   flex-wrap: wrap;
   align-items: center;
   gap: var(--bubblepilot-space-2);
-  flex: 1 1 240px;
   justify-content: flex-end;
+  flex-shrink: 0;
   min-width: 0;
+}
+.voice-action-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .voice-play-button {
   white-space: nowrap;
 }
-.voice-player-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
+.voice-player-row {
   width: 100%;
   min-width: 0;
 }
-.voice-player-icon {
-  color: var(--bubblepilot-info);
-  flex-shrink: 0;
-}
 .voice-audio-el {
-  flex: 1 1 200px;
-  min-width: 0;
+  display: block;
+  width: 100%;
   max-width: 100%;
-  height: 36px;
+  min-width: 0;
 }
 .voice-download-link {
   text-decoration: none;

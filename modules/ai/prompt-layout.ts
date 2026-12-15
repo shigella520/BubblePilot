@@ -4,7 +4,9 @@ interface AiPromptZones {
   system: readonly AiChatMessage[];
   executionSystem: readonly AiChatMessage[];
   staticTask: AiChatMessage | null;
+  botMemory?: AiChatMessage | null;
   participants: AiChatMessage | null;
+  chatMemory?: AiChatMessage | null;
   history: readonly AiChatMessage[];
   templateData?: AiChatMessage | null;
   currentMessage: AiChatMessage | null;
@@ -35,8 +37,10 @@ export function assemblePromptZones(zones: AiPromptZones): {
 } {
   const messages = joinedSystem(zones.system);
   if (zones.staticTask) messages.push(zones.staticTask);
+  if (zones.botMemory) messages.push(zones.botMemory);
   if (zones.participants)
     messages.push({ ...zones.participants, promptRegion: "participants" });
+  if (zones.chatMemory) messages.push(zones.chatMemory);
   const configurationMessageCount = messages.length;
   messages.push(...zones.history);
   messages.push(...joinedSystem(zones.executionSystem));

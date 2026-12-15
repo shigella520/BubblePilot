@@ -77,6 +77,11 @@ import {
   TranscriptRepository,
   TranscriptionService,
 } from "../modules/speech/index.js";
+import {
+  PostgresRoleMemoryRepository,
+  RoleMemoryScheduler,
+  RoleMemoryService,
+} from "../modules/role-memory/index.js";
 import { createDefaultNodeRegistry } from "../modules/workflow/node-registry.js";
 import { InProcessWorkflowExecutionDispatcher } from "../modules/workflow/execution-dispatcher.js";
 import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
@@ -375,6 +380,26 @@ const tasks = new TaskService(
   memoryService.repository.pool,
   workflowRepository,
 );
+const roleMemoryRepository = new PostgresRoleMemoryRepository(
+  memoryService.repository.pool,
+);
+const roleMemoryService = new RoleMemoryService(
+  roleMemoryRepository,
+  aiRouting,
+);
+const roleMemoryScheduler = new RoleMemoryScheduler(
+  roleMemoryRepository,
+  roleMemoryService,
+  {
+    timeZone: runtimeTimeZone(),
+    onError: (error) => {
+      application.log.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        "Role memory reflection tick failed",
+      );
+    },
+  },
+);
 const workflowEngine = new WorkflowEngine(
   workflowRepository,
   createDefaultNodeRegistry(workflowRepository, replyGateway, {
@@ -389,6 +414,7 @@ const workflowEngine = new WorkflowEngine(
     contextSettings,
     imageSummaries: imageSummaryRepository,
     transcription: { service: transcription, stored: transcriptRepository },
+    roleMemory: roleMemoryService,
   }),
   {
     maxConcurrency: config.workflowMaxConcurrency,
@@ -475,6 +501,10 @@ const application = buildApplication(config, repository, {
     transcripts: transcriptRepository,
     audioDownloader: speechAudioDownloader,
   },
+  roleMemory: {
+    service: roleMemoryService,
+    scheduler: roleMemoryScheduler,
+  },
   blueBubbles: {
     settings: blueBubblesSettings,
     linkPreviewEnricher,
@@ -512,6 +542,7 @@ const housekeeping = new DataHousekeeping(
 const shutdown = async (signal: string) => {
   application.log.info({ signal }, "Shutting down BubblePilot");
   await housekeeping.stop();
+  roleMemoryScheduler.stop();
   await taskScheduler.close();
   await idleScheduler.close();
   await application.close();
@@ -531,6 +562,7 @@ try {
   await application.listen({ host: config.host, port: config.port });
   idleScheduler.start();
   taskScheduler.start();
+  roleMemoryScheduler.start();
   housekeeping.start();
 } catch (error) {
   application.log.fatal({ err: error }, "BubblePilot failed to start");

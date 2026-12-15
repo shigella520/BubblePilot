@@ -62,6 +62,7 @@ export {
   promptLinkPreviewFingerprintInput,
   promptMessage,
   promptText,
+  roleMemoryPrompt,
   systemTemplateData,
 } from "./prompt-xml.js";
 export type { PromptAttachment } from "./prompt-xml.js";
