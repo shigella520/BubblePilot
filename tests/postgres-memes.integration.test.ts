@@ -135,6 +135,102 @@ describe.runIf(!!url)("meme persistence and independent delivery", () => {
         await repo.remove(a.id, (await repo.get(a.id))!.version);
     }
   }
+  it("tokenizes punctuation-separated queries and ranks exact name/tag matches ahead of substring matches", async () => {
+    const schema = `meme_rank_${randomUUID().replaceAll("-", "")}`;
+    await repo.pool.query(`CREATE SCHEMA ${schema}`);
+    const isolatedUrl = new URL(url!);
+    isolatedUrl.searchParams.set("options", `-c search_path=${schema}`);
+    const isolated = new PostgresMemeRepository(isolatedUrl.toString());
+    try {
+      for (const table of [
+        "meme_collections",
+        "meme_assets",
+        "meme_summary_jobs",
+      ]) {
+        await repo.pool.query(
+          `CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING ALL)`,
+        );
+      }
+      const collectionId = randomUUID();
+      await isolated.pool.query(
+        "INSERT INTO meme_collections (id, name, description) VALUES ($1, $2, $3)",
+        [collectionId, "虚构猫", "虚构测试合集"],
+      );
+      const fixtures = [
+        {
+          name: "虚构猫 - 收拾行李",
+          description: "虚构猫正在收拾行李",
+          tags: ["虚构猫", "出行", "旅行"],
+        },
+        {
+          name: "虚构猫 - 坐车",
+          description: "虚构猫在坐车出行",
+          tags: ["虚构猫", "出行", "通勤"],
+        },
+        {
+          name: "虚构猫 - 行吧行吧",
+          description: "虚构猫表示行吧行吧",
+          tags: ["虚构猫", "行吧", "妥协"],
+        },
+        {
+          name: "虚构猫 - 非常赞同",
+          description: "虚构猫表示非常同意",
+          tags: ["虚构猫", "非常同意"],
+        },
+        {
+          name: "虚构猫 - 行",
+          description: "虚构猫比手势表示可以",
+          tags: ["虚构猫", "同意"],
+        },
+        {
+          name: "虚构猫\\点头",
+          description: "虚构猫点头回应",
+          tags: ["虚构猫", "赞同"],
+        },
+      ];
+      const byName = new Map<string, MemeAsset>();
+      for (const item of fixtures) {
+        const created = await isolated.create({
+          name: item.name,
+          description: item.description,
+          tags: item.tags,
+          collectionId,
+          mimeType: "image/png",
+          size: 1,
+          width: 1,
+          height: 1,
+          hash: randomUUID(),
+          storageKey: randomUUID(),
+        });
+        byName.set(item.name, created.asset);
+      }
+      const exactRow = byName.get("虚构猫 - 行")!;
+      const backslashRow = byName.get("虚构猫\\点头")!;
+
+      for (const query of ["行.虚构猫", "虚构猫-行", "行、虚构猫", "行"]) {
+        const results = await isolated.search(query, 5);
+        expect(results[0]?.id).toBe(exactRow.id);
+      }
+      const singleWordResults = await isolated.search("行", 5);
+      const xingBaIndex = singleWordResults.findIndex(
+        (item) => item.name === "虚构猫 - 行吧行吧",
+      );
+      const sitCarIndex = singleWordResults.findIndex(
+        (item) => item.name === "虚构猫 - 坐车",
+      );
+      expect(xingBaIndex).toBeGreaterThan(0);
+      expect(sitCarIndex).toBeGreaterThan(xingBaIndex);
+
+      const exactTagResults = await isolated.search("同意", 5);
+      expect(exactTagResults[0]?.id).toBe(exactRow.id);
+
+      const backslashResults = await isolated.search("点头\\虚构猫", 5);
+      expect(backslashResults[0]?.id).toBe(backslashRow.id);
+    } finally {
+      await isolated.close();
+      await repo.pool.query(`DROP SCHEMA ${schema} CASCADE`);
+    }
+  });
   it("persists both parts before sending, retries only failed image and closes unknown without resending", async () => {
     const suffix = randomUUID();
     const image = await repo.create({

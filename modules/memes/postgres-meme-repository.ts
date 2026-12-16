@@ -12,6 +12,10 @@ import type {
   MemeRepository,
   MemeSummaryJob,
 } from "./meme-types.js";
+import {
+  memeNameSegmentSeparatorSql,
+  tokenizeMemeQuery,
+} from "./meme-search.js";
 
 const memeColumnsSql = sql.raw(
   `usage_count::float8 AS "usageCount",last_used_at::text AS "lastUsedAt",collection_id AS "collectionId",(SELECT name FROM meme_collections WHERE id=meme_assets.collection_id) AS "collectionName",summary_input_version AS "summaryInputVersion",id,name,description,tags,summary,summary_manual AS "summaryManual",candidate_summary AS "candidateSummary",summary_status AS "summaryStatus",summary_error AS "summaryError",enabled,mime_type AS "mimeType",size,width,height,hash,storage_key AS "storageKey",version,created_at::text AS "createdAt",updated_at::text AS "updatedAt",deleted_at::text AS "deletedAt"`,
@@ -297,9 +301,7 @@ export class PostgresMemeRepository
   }
 
   async search(query: string, limit: number): Promise<MemeAsset[]> {
-    const words = [
-      ...new Set(query.toLowerCase().trim().split(/\s+/u).filter(Boolean)),
-    ].slice(0, 20);
+    const words = tokenizeMemeQuery(query);
     if (!words.length) {
       return this.db
         .selectFrom("meme_assets")
@@ -311,8 +313,9 @@ export class PostgresMemeRepository
         .limit(limit)
         .execute();
     }
+    const separator = memeNameSegmentSeparatorSql;
     const result =
-      await sql<MemeAsset>`SELECT ${memeColumnsSql} FROM meme_assets WHERE deleted_at IS NULL AND enabled AND EXISTS(SELECT 1 FROM unnest(${words}::text[]) w WHERE position(w in lower(name || ' ' || tags::text || ' ' || description || ' ' || coalesce(summary,'') || ' ' || coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0) ORDER BY (SELECT sum((CASE WHEN position(w in lower(name))>0 THEN 8 ELSE 0 END)+(CASE WHEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(tags) t WHERE position(w in lower(t))>0) THEN 8 ELSE 0 END)+(CASE WHEN position(w in lower(description))>0 THEN 2 ELSE 0 END)+(CASE WHEN position(w in lower(coalesce(summary,'')))>0 THEN 1 ELSE 0 END)+(CASE WHEN position(w in lower(coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0 THEN 2 ELSE 0 END)) FROM unnest(${words}::text[]) w) DESC,(SELECT count(*) FROM unnest(${words}::text[]) w WHERE position(w in lower(name || ' ' || tags::text || ' ' || description || ' ' || coalesce(summary,'') || ' ' || coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0) DESC,id LIMIT ${limit}`.execute(
+      await sql<MemeAsset>`SELECT ${memeColumnsSql} FROM meme_assets WHERE deleted_at IS NULL AND enabled AND EXISTS(SELECT 1 FROM unnest(${words}::text[]) w WHERE position(w in lower(name || ' ' || tags::text || ' ' || description || ' ' || coalesce(summary,'') || ' ' || coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0) ORDER BY (SELECT sum((CASE WHEN lower(btrim(name))=w OR w=ANY(regexp_split_to_array(lower(name), ${separator})) THEN 24 WHEN position(w in lower(name))>0 THEN 8 ELSE 0 END)+(CASE WHEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(tags) t WHERE lower(btrim(t))=w) THEN 12 WHEN EXISTS(SELECT 1 FROM jsonb_array_elements_text(tags) t WHERE position(w in lower(t))>0) THEN 3 ELSE 0 END)+(CASE WHEN position(w in lower(description))>0 THEN 2 ELSE 0 END)+(CASE WHEN position(w in lower(coalesce(summary,'')))>0 THEN 1 ELSE 0 END)+(CASE WHEN lower(btrim(coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))=w THEN 6 WHEN position(w in lower(coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0 THEN 2 ELSE 0 END)) FROM unnest(${words}::text[]) w) DESC,(SELECT count(*) FROM unnest(${words}::text[]) w WHERE position(w in lower(name || ' ' || tags::text || ' ' || description || ' ' || coalesce(summary,'') || ' ' || coalesce((SELECT name FROM meme_collections WHERE id=meme_assets.collection_id),'')))>0) DESC,char_length(name) ASC,id LIMIT ${limit}`.execute(
         this.db,
       );
     return result.rows;

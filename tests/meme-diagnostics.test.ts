@@ -1,5 +1,6 @@
 import { it, expect } from "vitest";
 import { memeDiagnostics } from "../modules/memes/meme-diagnostics.js";
+import { tokenizeMemeQuery } from "../modules/memes/meme-search.js";
 import { memeToolLabel } from "../apps/web/src/utils/meme-tool-diagnostics.js";
 const id = "11111111-1111-4111-8111-111111111111";
 it("records only accepted whitelist metadata, preserving search and selection semantics", () => {
@@ -146,3 +147,47 @@ it.each([
     expect(JSON.stringify(result)).not.toContain("private arbitrary text");
   },
 );
+
+it("tokenizes punctuation-separated meme queries consistently across search and diagnostics", () => {
+  expect(tokenizeMemeQuery("行.虚构猫")).toEqual(["行", "虚构猫"]);
+  expect(tokenizeMemeQuery("虚构猫-行")).toEqual(["虚构猫", "行"]);
+  expect(tokenizeMemeQuery("行、虚构猫 / 同意|OK")).toEqual([
+    "行",
+    "虚构猫",
+    "同意",
+    "ok",
+  ]);
+  expect(tokenizeMemeQuery("虚构猫\\点头：行；行")).toEqual([
+    "虚构猫",
+    "点头",
+    "行",
+  ]);
+  expect(tokenizeMemeQuery("  ... - 、 /  ")).toEqual([]);
+  const many = Array.from({ length: 25 }, (_, index) => `词${index}`).join(".");
+  expect(tokenizeMemeQuery(many)).toHaveLength(20);
+
+  const punctuated = memeDiagnostics(
+    "search_memes",
+    '{"query":"行.虚构猫","limit":5}',
+    '{"status":"ok","results":[],"truncated":false}',
+    null,
+    false,
+  );
+  expect(punctuated.requestDetails).toMatchObject({
+    mode: "keywords",
+    keywordCount: 2,
+    requestedLimit: 5,
+  });
+
+  const punctuationOnly = memeDiagnostics(
+    "search_memes",
+    '{"query":"... - 、"}',
+    '{"status":"ok","results":[],"truncated":false}',
+    null,
+    false,
+  );
+  expect(punctuationOnly.requestDetails).toMatchObject({
+    mode: "browse",
+    keywordCount: 0,
+  });
+});
