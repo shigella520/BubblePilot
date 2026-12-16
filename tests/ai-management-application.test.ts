@@ -481,7 +481,9 @@ describe("AI management API", () => {
         : imageContent?.find((part) => part.type === "text");
     expect(imagePart?.dataUrl).toMatch(/^data:image\/png;base64,/u);
     expect(textPart?.text).toContain("Image capability test v4");
-    expect(client.requests[4]).toMatchObject({ maxOutputTokens: 128 });
+    expect(client.requests[0]).toMatchObject({ maxOutputTokens: 1024 });
+    expect(client.requests[3]).toMatchObject({ maxOutputTokens: 1024 });
+    expect(client.requests[4]).toMatchObject({ maxOutputTokens: 1024 });
     await expect(repository.getProvider(providerId)).resolves.toMatchObject({
       capabilityProbe: {
         functionCalling: "verified",
@@ -1030,7 +1032,7 @@ describe("AI management API", () => {
     );
     expect(client.calls).toHaveLength(1);
     expect(client.requests[0]).toMatchObject({
-      maxOutputTokens: 128,
+      maxOutputTokens: 1024,
       temperature: 0,
     });
 
