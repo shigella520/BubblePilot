@@ -520,7 +520,7 @@ export class AiRoutingService {
           ...(request.executionId === null
             ? {}
             : { executionId: request.executionId }),
-          clientRequestId: `${request.executionId ?? request.backgroundOperationId ?? "background"}:${request.nodeId}:${request.agentTurn ?? 1}:${round}:${sequence}`,
+          clientRequestId: `${request.executionId ?? request.backgroundOperationId ?? "background"}:${request.nodeId}:${request.agentTurn ?? 1}:${phase}:${round}:${sequence}`,
           ...(candidate.provider.sessionAffinity === "session-id-header" &&
           request.sessionAffinityKey !== undefined
             ? {

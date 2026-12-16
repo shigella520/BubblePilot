@@ -463,6 +463,75 @@ describe("AiRoutingService", () => {
     });
   });
 
+  it("assigns distinct clientRequestId values across image-original and image-degraded phases", async () => {
+    const repository = new InMemoryAiRepository();
+    const vision = await provider(repository, "Primary");
+    Object.assign(repository.providers.get(vision.id)!, {
+      capabilities: {
+        functionCalling: false,
+        hostedWebSearch: false,
+        imageInput: true,
+      },
+      capabilityProbe: {
+        functionCalling: "unknown",
+        hostedWebSearch: "unknown",
+        imageInput: "verified",
+        checkedAt: new Date().toISOString(),
+      },
+    });
+    const configuredRoute = await route(repository, [vision.id], { rounds: 1 });
+    let callCount = 0;
+    const client = new FakeAiClient(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return {
+          status: "failed",
+          category: "model",
+          code: "AI_PROVIDER_HTTP_400",
+          summary: "Fictional image-phase rejection.",
+          retryable: false,
+          fallbackAllowed: true,
+          countsForDegrade: false,
+          durationMs: 5,
+        };
+      }
+      return {
+        status: "succeeded",
+        text: "Degraded text answer",
+        durationMs: 5,
+      };
+    });
+    const service = new AiRoutingService(repository, client, secretResolver());
+    await expect(
+      service.execute({
+        ...routeRequest(configuredRoute.id),
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Describe this image" },
+              {
+                type: "image",
+                dataUrl: "data:image/png;base64,AAAA",
+                detail: "auto",
+                label: "Fictional image",
+              },
+            ],
+          },
+        ],
+      }),
+    ).resolves.toMatchObject({
+      status: "succeeded",
+      text: "Degraded text answer",
+    });
+    expect(client.requests).toHaveLength(2);
+    expect(client.requests[0]?.clientRequestId).toContain(":image-original:");
+    expect(client.requests[1]?.clientRequestId).toContain(":image-degraded:");
+    expect(client.requests[0]?.clientRequestId).not.toBe(
+      client.requests[1]?.clientRequestId,
+    );
+  });
+
   it("does not strip images when a background image summary forbids degradation", async () => {
     const repository = new InMemoryAiRepository();
     const vision = await provider(repository, "Primary");

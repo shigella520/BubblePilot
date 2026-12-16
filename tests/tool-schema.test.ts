@@ -129,6 +129,56 @@ describe("strict tool schema", () => {
       compatibleToolParameters({ ...definition, parameters: compatible }),
     ).toEqual(compatible);
   });
+  it("flattens optional and nested anyOf unions so every branch carries a type", () => {
+    const definition = tool({
+      type: "object",
+      properties: {
+        choice: {
+          anyOf: [
+            {
+              anyOf: [
+                { type: "string", enum: ["a"] },
+                { type: "integer", minimum: 1 },
+              ],
+            },
+            {
+              type: "object",
+              properties: { flag: { type: "boolean" } },
+              required: ["flag"],
+            },
+          ],
+        },
+      },
+    });
+    const strict = strictToolParameters(definition);
+    const compatible = compatibleToolParameters(definition);
+    const strictBranches = (
+      strict.properties as Record<string, { anyOf: Record<string, unknown>[] }>
+    ).choice!.anyOf;
+    const compatibleBranches = (
+      compatible.properties as Record<
+        string,
+        { anyOf: Record<string, unknown>[] }
+      >
+    ).choice!.anyOf;
+    expect(strictBranches).toHaveLength(4);
+    expect(strictBranches.map((b) => b.type)).toEqual([
+      "string",
+      "integer",
+      "object",
+      "null",
+    ]);
+    expect(compatibleBranches).toHaveLength(3);
+    expect(compatibleBranches.map((b) => b.type)).toEqual([
+      "string",
+      "integer",
+      "object",
+    ]);
+    assertStrictSchema(strict);
+    expect(strictToolParameters({ ...definition, parameters: strict })).toEqual(
+      strict,
+    );
+  });
   it("keeps constraints inside nullable branches and leaves required values nonnullable", () => {
     const schema = strictToolParameters(
       tool({
