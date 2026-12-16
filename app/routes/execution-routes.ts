@@ -230,6 +230,15 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
         (messageRetention.lastSuccessAt === null ||
           messageRetention.lastErrorAt > messageRetention.lastSuccessAt);
       const alerts = [
+        ...(workflow.executions.failed > 0
+          ? [
+              {
+                code: "FAILED_EXECUTIONS",
+                severity: "warning" as const,
+                count: workflow.executions.failed,
+              },
+            ]
+          : []),
         ...(workflow.executions.deadLettered > 0
           ? [
               {
