@@ -27,6 +27,8 @@ import {
   isValidImageCapabilityProbeDataUrl,
 } from "./image-capability-probe.js";
 
+const capabilityProbeMaxOutputTokens = 1024;
+
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -295,10 +297,11 @@ export class AiManagementService {
           content: `Connectivity test. Reply with the single word OK. Probe ID: ${probeId}:connectivity.`,
         },
       ],
-      // Reasoning-capable OpenAI-compatible models may consume the first
-      // tokens internally before producing assistant content. Keep the
-      // connectivity probe small, but large enough to receive its final OK.
-      maxOutputTokens: 128,
+      // Reasoning-capable OpenAI-compatible models may consume hundreds of
+      // tokens internally before producing assistant content. Give every
+      // capability probe enough output budget so thinking never truncates the
+      // final verification answer.
+      maxOutputTokens: capabilityProbeMaxOutputTokens,
       temperature: 0,
     });
     let functionCalling: "verified" | "failed" | "unknown" = "unknown";
@@ -320,7 +323,7 @@ export class AiManagementService {
             content: `This is a harmless function-calling capability test. Use the native structured tool-call channel to call capability_probe exactly once with acknowledgement="bubblepilot-probe". Leave the optional note unused according to its schema. Do not print a tool call as text. After receiving the simulated tool result, reply with exactly its receipt value and nothing else; do not call another tool. No external action is performed. Probe ID: ${probeId}:function.`,
           },
         ],
-        maxOutputTokens: 1024,
+        maxOutputTokens: capabilityProbeMaxOutputTokens,
         temperature: 0,
         tools: [capabilityProbeTool],
         toolChoice: "auto",
@@ -359,7 +362,7 @@ export class AiManagementService {
               content: JSON.stringify({ status: "succeeded", receipt }),
             },
           ],
-          maxOutputTokens: 1024,
+          maxOutputTokens: capabilityProbeMaxOutputTokens,
           temperature: 0,
           // No tools on the closing turn. Never dispatch a business tool or
           // enter an unbounded loop if the provider requests another call.
@@ -401,7 +404,7 @@ export class AiManagementService {
             content: `Capability test. Search the web for the official OpenAI website and reply with OK. Probe ID: ${probeId}:search.`,
           },
         ],
-        maxOutputTokens: 128,
+        maxOutputTokens: capabilityProbeMaxOutputTokens,
         temperature: 0,
         webSearch: "auto",
       });
@@ -464,7 +467,7 @@ export class AiManagementService {
                 ],
               },
             ],
-            maxOutputTokens: 128,
+            maxOutputTokens: capabilityProbeMaxOutputTokens,
             temperature: 0,
           },
           2,
