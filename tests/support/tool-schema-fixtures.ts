@@ -106,5 +106,12 @@ export function assertStrictSchema(value: unknown): void {
       assertStrictSchema(child);
   }
   if (s.items) assertStrictSchema(s.items);
-  if (Array.isArray(s.anyOf)) s.anyOf.forEach(assertStrictSchema);
+  if (Array.isArray(s.anyOf)) {
+    for (const branch of s.anyOf) {
+      expect(branch).toBeTypeOf("object");
+      expect(branch).not.toHaveProperty("anyOf");
+      expect(branch).toHaveProperty("type");
+      assertStrictSchema(branch);
+    }
+  }
 }

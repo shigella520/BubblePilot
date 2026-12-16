@@ -106,9 +106,12 @@ function toolParameters(
         )
       )
         return fail("/anyOf");
-      result.anyOf = value.anyOf.map((branch, i) =>
-        visit(branch, `${path}/anyOf/${i}`, depth + 1),
-      );
+      result.anyOf = value.anyOf.flatMap((branch, i) => {
+        const visited = visit(branch, `${path}/anyOf/${i}`, depth + 1);
+        return Array.isArray(visited.anyOf)
+          ? (visited.anyOf as Schema[])
+          : [visited];
+      });
       return result;
     }
     const declared = Array.isArray(value.type) ? value.type : [value.type];
@@ -164,7 +167,9 @@ function toolParameters(
                       ? `${converted.description} `
                       : "") +
                     "Optional field: use null when no value is supplied. Preserve meaningful empty strings, zero and false only when the tool permits them.",
-                  anyOf: [converted, { type: "null" }],
+                  anyOf: Array.isArray(converted.anyOf)
+                    ? [...(converted.anyOf as Schema[]), { type: "null" }]
+                    : [converted, { type: "null" }],
                 },
           ];
         }),
