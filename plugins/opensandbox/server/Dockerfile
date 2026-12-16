@@ -6,6 +6,7 @@ COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server ./plugins/opensandbox/server
 COPY plugins/image-gen/server/package.json ./plugins/image-gen/server/package.json
+COPY plugins/home-assistant/server/package.json ./plugins/home-assistant/server/package.json
 RUN pnpm install --frozen-lockfile --filter bubblepilot --filter @bubblepilot/opensandbox-mcp...
 RUN pnpm --dir plugins/opensandbox/server build
 
@@ -18,6 +19,7 @@ COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server/package.json ./plugins/opensandbox/server/package.json
 COPY plugins/image-gen/server/package.json ./plugins/image-gen/server/package.json
+COPY plugins/home-assistant/server/package.json ./plugins/home-assistant/server/package.json
 RUN pnpm install --prod --frozen-lockfile --filter @bubblepilot/opensandbox-mcp...
 COPY --from=build /app/plugins/opensandbox/server/dist ./plugins/opensandbox/server/dist
 USER node

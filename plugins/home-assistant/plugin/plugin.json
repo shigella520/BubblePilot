@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bubblepilot-home-assistant",
+  "version": "0.1.0",
+  "description": "Home Assistant 严格只读查询插件：按区域和关键词查询已开放的家居设备实时状态、近期历史与长期统计，不提供任何控制或写入能力。"
+}

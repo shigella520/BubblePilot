@@ -2,6 +2,7 @@ packages:
   - apps/*
   - plugins/opensandbox/server
   - plugins/image-gen/server
+  - plugins/home-assistant/server
 
 allowBuilds:
   esbuild: true
