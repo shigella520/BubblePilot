@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "home-assistant": {
+      "type": "streamable-http",
+      "url": "http://home-assistant-mcp:8080/mcp",
+      "headers": {
+        "Authorization": "${HA_MCP_TOKEN}"
+      }
+    }
+  }
+}

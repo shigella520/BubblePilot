@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server/package.json ./plugins/opensandbox/server/package.json
+COPY plugins/home-assistant/server/package.json ./plugins/home-assistant/server/package.json
 COPY plugins/image-gen/server ./plugins/image-gen/server
 RUN pnpm install --frozen-lockfile --filter @bubblepilot/image-gen-mcp...
 RUN pnpm --dir plugins/image-gen/server build
@@ -17,6 +18,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server/package.json ./plugins/opensandbox/server/package.json
+COPY plugins/home-assistant/server/package.json ./plugins/home-assistant/server/package.json
 COPY plugins/image-gen/server/package.json ./plugins/image-gen/server/package.json
 RUN pnpm install --prod --frozen-lockfile --filter @bubblepilot/image-gen-mcp...
 COPY --from=build /app/plugins/image-gen/server/dist ./plugins/image-gen/server/dist
