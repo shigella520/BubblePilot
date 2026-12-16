@@ -1717,4 +1717,73 @@ describe("workflow application", () => {
       nextRetryAt: null,
     });
   });
+
+  it("reports FAILED_EXECUTIONS warning in operations status until failed executions are closed", async () => {
+    gateway.results.push({
+      status: "failed",
+      code: "BLUEBUBBLES_HTTP_400",
+      summary: "Fictional non-retryable failure.",
+      retryable: false,
+    });
+    await configureWorkflow(workflowDefinition);
+
+    const webhook = await application.inject({
+      method: "POST",
+      url: "/api/v1/webhooks/bluebubbles",
+      headers: { "x-bubblepilot-webhook-secret": webhookSecret },
+      payload: newMessageWebhook({
+        messageGuid: "fictional-failed-ops-alert",
+        text: "/ping fail-once",
+      }),
+    });
+    expect(webhook.statusCode).toBe(202);
+
+    const beforeClose = await application.inject({
+      method: "GET",
+      url: "/api/v1/operations/status",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(beforeClose.statusCode).toBe(200);
+    expect(beforeClose.json()).toMatchObject({
+      data: {
+        status: "attention",
+        workflow: {
+          executions: { failed: 1, deadLettered: 0, retrying: 0 },
+        },
+        alerts: [
+          {
+            code: "FAILED_EXECUTIONS",
+            severity: "warning",
+            count: 1,
+          },
+        ],
+      },
+    });
+
+    const closeRes = await application.inject({
+      method: "POST",
+      url: "/api/v1/executions/recovery/close",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(closeRes.statusCode).toBe(200);
+
+    const afterClose = await application.inject({
+      method: "GET",
+      url: "/api/v1/operations/status",
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+    });
+    expect(afterClose.json()).toMatchObject({
+      data: {
+        status: "healthy",
+        workflow: {
+          executions: { failed: 0, deadLettered: 0, retrying: 0 },
+        },
+      },
+    });
+    expect(
+      afterClose
+        .json<{ data: { alerts: Array<{ code: string }> } }>()
+        .data.alerts.map((alert) => alert.code),
+    ).not.toContain("FAILED_EXECUTIONS");
+  });
 });

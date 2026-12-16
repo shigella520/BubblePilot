@@ -55,6 +55,7 @@ const operations = ref<{
   workflow: {
     executions: {
       retrying: number;
+      failed: number;
       deadLettered: number;
       staleRetrying: number;
       last24h: number;
@@ -397,12 +398,21 @@ onMounted(load);
           to="/executions?attention=recovery#executions"
           class="runtime-summary-item"
         >
-          <span>死信 / 等待重试</span>
+          <span>失败 / 死信 / 等待重试</span>
           <strong
-            >{{ operations.workflow.executions.deadLettered }} /
+            >{{ operations.workflow.executions.failed }} /
+            {{ operations.workflow.executions.deadLettered }} /
             {{ operations.workflow.executions.retrying }}</strong
           >
-          <em>卡住 {{ operations.workflow.executions.staleRetrying }}</em>
+          <em
+            >待恢复共
+            {{
+              operations.workflow.executions.failed +
+              operations.workflow.executions.deadLettered +
+              operations.workflow.executions.retrying
+            }}
+            · 卡住 {{ operations.workflow.executions.staleRetrying }}</em
+          >
         </RouterLink>
         <RouterLink
           to="/executions?attention=unknown-outbound#executions"
