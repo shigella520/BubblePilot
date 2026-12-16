@@ -672,7 +672,7 @@ function httpFailure(
       summary: "The AI provider rejected its server-side credential.",
       retryable: false,
       fallbackAllowed: true,
-      countsForDegrade: false,
+      countsForDegrade: true,
       durationMs,
       diagnostics,
     });

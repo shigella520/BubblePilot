@@ -27,6 +27,13 @@ const keywords = new Set([
   "minItems",
   "maxItems",
 ]);
+const wireSupportedFormats = new Set([
+  "email",
+  "hostname",
+  "ipv4",
+  "ipv6",
+  "uuid",
+]);
 const types = new Set([
   "object",
   "array",
@@ -68,10 +75,26 @@ function toolParameters(
     };
     if (!object(value) || depth > 64) return fail();
     const result: Schema = {};
+    let strippedFormat: string | undefined;
     for (const [key, entry] of Object.entries(value)) {
       if (annotations.has(key)) continue;
       if (!keywords.has(key)) return fail(`/${key}`);
+      if (key === "format") {
+        if (typeof entry !== "string") return fail("/format");
+        if (!wireSupportedFormats.has(entry)) {
+          strippedFormat = entry;
+          continue;
+        }
+      }
       result[key] = structuredClone(entry);
+    }
+    if (strippedFormat !== undefined) {
+      const hint = `Expected format: ${strippedFormat}.`;
+      const existing =
+        typeof result.description === "string" ? result.description.trim() : "";
+      if (!existing.includes(hint)) {
+        result.description = existing.length > 0 ? `${existing} ${hint}` : hint;
+      }
     }
     if (value.anyOf !== undefined) {
       if (!Array.isArray(value.anyOf) || value.anyOf.length === 0)
