@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AiToolDefinition } from "../modules/ai/ai-types.js";
 import {
+  compatibleToolParameters,
   strictToolParameters,
   restoreToolArguments,
 } from "../modules/ai/tool-schema.js";
@@ -55,12 +56,78 @@ describe("strict tool schema", () => {
     for (const definition of definitions) {
       const original = structuredClone(definition);
       const strict = strictToolParameters(definition);
+      const compatible = compatibleToolParameters(definition);
       assertStrictSchema(strict);
+      expect(JSON.stringify(strict)).not.toContain('"format":"date-time"');
+      expect(JSON.stringify(compatible)).not.toContain('"format":"date-time"');
       expect(
         strictToolParameters({ ...definition, parameters: strict }),
       ).toEqual(strict);
+      expect(
+        compatibleToolParameters({ ...definition, parameters: compatible }),
+      ).toEqual(compatible);
       expect(definition).toEqual(original);
     }
+  });
+  it("strips non-portable wire format values while preserving supported formats and description hints", () => {
+    const definition = tool({
+      type: "object",
+      properties: {
+        at: {
+          type: "string",
+          format: "date-time",
+          pattern: "^\\d{4}-\\d{2}-\\d{2}T.*$",
+          description: "ISO timestamp.",
+        },
+        id: { type: "string", format: "uuid" },
+        homepage: { type: "string", format: "uri" },
+      },
+      required: ["id"],
+    });
+    const strict = strictToolParameters(definition);
+    const compatible = compatibleToolParameters(definition);
+    expect(strict).toMatchObject({
+      properties: {
+        at: {
+          anyOf: [
+            {
+              type: "string",
+              pattern: "^\\d{4}-\\d{2}-\\d{2}T.*$",
+              description: "ISO timestamp. Expected format: date-time.",
+            },
+            { type: "null" },
+          ],
+        },
+        id: { type: "string", format: "uuid" },
+        homepage: {
+          anyOf: [
+            { type: "string", description: "Expected format: uri." },
+            { type: "null" },
+          ],
+        },
+      },
+    });
+    expect(compatible).toMatchObject({
+      properties: {
+        at: {
+          type: "string",
+          pattern: "^\\d{4}-\\d{2}-\\d{2}T.*$",
+          description: "ISO timestamp. Expected format: date-time.",
+        },
+        id: { type: "string", format: "uuid" },
+        homepage: { type: "string", description: "Expected format: uri." },
+      },
+    });
+    expect(JSON.stringify(strict)).not.toContain('"date-time"');
+    expect(JSON.stringify(strict)).not.toContain('"uri"');
+    expect(JSON.stringify(compatible)).not.toContain('"date-time"');
+    expect(JSON.stringify(compatible)).not.toContain('"uri"');
+    expect(strictToolParameters({ ...definition, parameters: strict })).toEqual(
+      strict,
+    );
+    expect(
+      compatibleToolParameters({ ...definition, parameters: compatible }),
+    ).toEqual(compatible);
   });
   it("keeps constraints inside nullable branches and leaves required values nonnullable", () => {
     const schema = strictToolParameters(
@@ -122,6 +189,7 @@ describe("strict tool schema", () => {
     },
     { type: "object", properties: {}, required: ["unknown"] },
     { type: "object", properties: { x: { type: "array", items: true } } },
+    { type: "object", properties: { x: { type: "string", format: 123 } } },
   ])(
     "rejects unsupported definitions with the tool and schema path",
     (parameters) => {

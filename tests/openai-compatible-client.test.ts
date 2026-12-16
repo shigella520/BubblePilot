@@ -1587,6 +1587,34 @@ describe("OpenAiCompatibleClient", () => {
     expect(JSON.stringify(result)).not.toContain("server-secret");
   });
 
+  it.each([401, 403] as const)(
+    "counts HTTP %i authentication rejections toward provider degradation",
+    async (status) => {
+      const fetchImplementation = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: { type: "auth_error", message: "contains server-secret" },
+          }),
+          { status, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const client = new OpenAiCompatibleClient(
+        new EnvironmentSecretResolver({ FICTIONAL_AI_KEY: "server-secret" }),
+        fetchImplementation,
+      );
+      const result = await client.call(provider, request);
+      expect(result).toMatchObject({
+        status: "failed",
+        category: "authentication",
+        code: "AI_PROVIDER_AUTHENTICATION_FAILED",
+        retryable: false,
+        fallbackAllowed: true,
+        countsForDegrade: true,
+      });
+      expect(JSON.stringify(result)).not.toContain("server-secret");
+    },
+  );
+
   it("replays Chat Completions reasoning_content, reasoning_details, and tool_call extensions only to the same enabled provider", async () => {
     const fetchImplementation = vi
       .fn<typeof fetch>()
