@@ -10,6 +10,10 @@ on:
         type: choice
         default: all
         options: [all, app, adapter, app-adapter, image-gen, home-assistant]
+      skip_verify:
+        description: Skip redundant verify job for rapid dev-branch iteration (ignored when scope=all)
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -23,6 +27,7 @@ concurrency:
 
 jobs:
   verify:
+    if: ${{ inputs.scope == 'all' || !inputs.skip_verify }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -112,7 +117,7 @@ jobs:
         include: ${{ fromJSON(inputs.scope == 'home-assistant' && '[{"image":"bubblepilot-home-assistant-mcp","dockerfile":"plugins/home-assistant/server/Dockerfile"}]' || inputs.scope == 'image-gen' && '[{"image":"bubblepilot-image-gen-mcp","dockerfile":"plugins/image-gen/server/Dockerfile"}]' || inputs.scope == 'adapter' && '[{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]' || inputs.scope == 'app' && '[{"image":"bubblepilot","dockerfile":"Dockerfile"}]' || inputs.scope == 'app-adapter' && '[{"image":"bubblepilot","dockerfile":"Dockerfile"},{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]' || '[{"image":"bubblepilot","dockerfile":"Dockerfile"},{"image":"bubblepilot-sandbox-python","dockerfile":"plugins/opensandbox/runtime/Dockerfile"},{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]') }}
     runs-on: ubuntu-latest
     needs: [verify, sandbox-runtime]
-    if: ${{ always() && needs.verify.result == 'success' && ((inputs.scope != 'all' && needs.sandbox-runtime.result == 'skipped') || needs.sandbox-runtime.result == 'success') }}
+    if: ${{ always() && (needs.verify.result == 'success' || (inputs.scope != 'all' && inputs.skip_verify && needs.verify.result == 'skipped')) && ((inputs.scope != 'all' && needs.sandbox-runtime.result == 'skipped') || needs.sandbox-runtime.result == 'success') }}
     permissions:
       contents: read
       packages: write
