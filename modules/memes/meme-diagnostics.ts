@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tokenizeMemeQuery } from "./meme-search.js";
 const requestSchema = z
   .object({
     query: z.string().trim().max(200),
@@ -45,12 +46,9 @@ export function memeDiagnostics(
     ? requestSchema.safeParse(parseJson(args))
     : selectionSchema.safeParse(parseJson(args));
   if (search && input.success && "query" in input.data) {
-    request.mode = input.data.query ? "keywords" : "browse";
-    request.keywordCount = Math.min(
-      20,
-      new Set(input.data.query.toLowerCase().split(/\s+/u).filter(Boolean))
-        .size,
-    );
+    const tokens = tokenizeMemeQuery(input.data.query);
+    request.mode = tokens.length > 0 ? "keywords" : "browse";
+    request.keywordCount = tokens.length;
     request.requestedLimit = input.data.limit;
   }
   const parsed = resultSchema.safeParse(parseJson(content));
