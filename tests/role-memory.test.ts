@@ -31,6 +31,7 @@ import {
   type DueChatReflectionCandidate,
   type RecentChatMemoryChange,
   type ReflectionInputMessage,
+  type ReflectionParticipantIdentity,
   type RoleMemoryDocumentRecord,
   type RoleMemoryPromptProjection,
   type RoleMemoryReflectionJobRecord,
@@ -89,6 +90,7 @@ class InMemoryRoleMemoryRepository implements RoleMemoryRepository {
   versions = new Map<string, RoleMemoryVersionRecord[]>();
   jobs: RoleMemoryReflectionJobRecord[] = [];
   deltaMessages = new Map<string, ReflectionInputMessage[]>();
+  participantIdentities = new Map<string, ReflectionParticipantIdentity[]>();
   recentChatChanges = new Map<string, RecentChatMemoryChange[]>();
   redactionCatalog: CrossChatRedactionCatalog = {
     chatNames: [],
@@ -409,6 +411,12 @@ class InMemoryRoleMemoryRepository implements RoleMemoryRepository {
       .filter((m) => m.messageIndex > afterMessageIndex)
       .slice(0, limit);
     return Promise.resolve(list);
+  }
+
+  loadChatParticipantIdentities(
+    cid: string,
+  ): Promise<ReflectionParticipantIdentity[]> {
+    return Promise.resolve([...(this.participantIdentities.get(cid) ?? [])]);
   }
 
   loadRecentChatMemoryChanges(wfId: string): Promise<RecentChatMemoryChange[]> {
@@ -1346,5 +1354,101 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
     expect(sentText).toContain("结论先行");
     expect(sentText).toContain('<chat_memory source="reference-only">');
     expect(sentText).toContain("不喝冰饮");
+  });
+
+  it("includes resolved participant names and roster in chat reflection prompts without leaking raw identifiers", async () => {
+    const repo = new InMemoryRoleMemoryRepository();
+    await repo.saveSettings({
+      workflowId,
+      enabled: true,
+      reflectionRouteId: routeId,
+      botMemoryEnabled: true,
+      chatMemoryEnabled: true,
+      idleThresholdMinutes: 60,
+      minDeltaMessages: 1,
+      maxBatchMessages: 200,
+      chatMaxChars: 1200,
+      botMaxChars: 800,
+      dailyBotReflectionHour: 4,
+      authorizedChatIds: [chatId],
+      expectedVersion: 0,
+    });
+    repo.participantIdentities.set(chatId, [
+      { senderId: "+15550001001", realName: "林晓", nickname: "阿晓" },
+      { senderId: "+15550001002", realName: "陈默", nickname: "小陈" },
+    ]);
+    repo.deltaMessages.set(chatId, [
+      {
+        messageIndex: 101,
+        sentAt: "2026-12-16T10:00:00.000Z",
+        senderId: "+15550001002",
+        senderRealName: "陈默",
+        senderNickname: "小陈",
+        isFromMe: false,
+        botWorkflowId: null,
+        botNickname: null,
+        body: "我这边有个测试订阅额度想接进来",
+        voiceTranscript: null,
+        imageSummary: null,
+      },
+      {
+        messageIndex: 102,
+        sentAt: "2026-12-16T10:01:00.000Z",
+        senderId: "+15550009999",
+        senderRealName: null,
+        senderNickname: null,
+        isFromMe: false,
+        botWorkflowId: null,
+        botNickname: null,
+        body: "路过看看",
+        voiceTranscript: null,
+        imageSummary: null,
+      },
+    ]);
+
+    const capturedPrompts: AiChatMessage[][] = [];
+    const routing = {
+      execute: vi.fn((req: { messages: AiChatMessage[] }) => {
+        capturedPrompts.push(req.messages);
+        return Promise.resolve({
+          status: "succeeded",
+          text: JSON.stringify({
+            decision: "no_change",
+            reason: "测试无需更新",
+            evidenceMessageIndexes: [],
+            updatedMarkdown: null,
+          }),
+          toolCalls: [],
+          providerId: "00000000-0000-4000-8000-000000000999",
+          providerName: "Fictional",
+          providerVersion: 1,
+          model: "fictional-model",
+          routeVersion: 1,
+          round: 1,
+          attemptCount: 1,
+          durationMs: 12,
+          diagnostics: null,
+        } satisfies AiRouteResult);
+      }),
+    } as unknown as AiRoutingService;
+
+    const service = new RoleMemoryService(repo, routing);
+    const outcome = await service.reflectChat(workflowId, chatId, "manual");
+    expect(outcome.status).toBe("no_change");
+    expect(capturedPrompts).toHaveLength(1);
+    const promptText = capturedPrompts[0]!
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n---\n");
+    expect(promptText).toContain("【本群已知成员名册（发言人归属权威依据）】");
+    expect(promptText).toContain("- 林晓（称呼：阿晓）");
+    expect(promptText).toContain("- 陈默（称呼：小陈）");
+    expect(promptText).toContain(
+      "#101 [2026-12-16T10:00:00.000Z] 陈默（称呼：小陈）: 我这边有个测试订阅额度想接进来",
+    );
+    expect(promptText).not.toContain("+15550001001");
+    expect(promptText).not.toContain("+15550001002");
+    expect(promptText).toContain(
+      "#102 [2026-12-16T10:01:00.000Z] +15550009999: 路过看看",
+    );
   });
 });

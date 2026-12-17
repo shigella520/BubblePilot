@@ -13,6 +13,7 @@ export type {
   DueChatReflectionCandidate,
   RecentChatMemoryChange,
   ReflectionInputMessage,
+  ReflectionParticipantIdentity,
   RoleMemoryDocumentRecord,
   RoleMemoryDocumentSummary,
   RoleMemoryJobStatus,

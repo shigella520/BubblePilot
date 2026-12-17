@@ -14,6 +14,7 @@ import {
   type DueChatReflectionCandidate,
   type RecentChatMemoryChange,
   type ReflectionInputMessage,
+  type ReflectionParticipantIdentity,
   type RoleMemoryDocumentRecord,
   type RoleMemoryDocumentSummary,
   type RoleMemoryJobStatus,
@@ -319,6 +320,9 @@ export interface RoleMemoryRepository extends RoleMemoryPromptReader {
     afterMessageIndex: number,
     limit: number,
   ): Promise<ReflectionInputMessage[]>;
+  loadChatParticipantIdentities(
+    chatId: string,
+  ): Promise<ReflectionParticipantIdentity[]>;
   loadRecentChatMemoryChanges(
     workflowId: string,
     sinceHours: number,
@@ -926,6 +930,8 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
       message_index: string | number;
       sent_at: Date;
       sender_id: string | null;
+      sender_real_name: string | null;
+      sender_nickname: string | null;
       is_from_me: boolean;
       bot_workflow_id: string | null;
       bot_nickname: string | null;
@@ -937,6 +943,8 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
          m.message_index,
          m.sent_at,
          m.sender_id,
+         p.real_name AS sender_real_name,
+         p.nickname AS sender_nickname,
          m.is_from_me,
          ba.workflow_id AS bot_workflow_id,
          ba.nickname AS bot_nickname,
@@ -961,6 +969,8 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
        FROM messages m
        JOIN chats c ON c.id = m.chat_id AND c.enabled = TRUE AND c.deleted_at IS NULL
        LEFT JOIN message_bot_attributions ba ON ba.message_id = m.id
+       LEFT JOIN chat_participant_identities p
+         ON p.chat_id = m.chat_id AND p.sender_id = m.sender_id
        WHERE m.chat_id = $1
          AND m.message_index > $2::bigint
          AND m.content_redacted_at IS NULL
@@ -974,6 +984,8 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
         messageIndex: toNum(row.message_index),
         sentAt: row.sent_at.toISOString(),
         senderId: row.sender_id,
+        senderRealName: row.sender_real_name,
+        senderNickname: row.sender_nickname,
         isFromMe: row.is_from_me,
         botWorkflowId: row.bot_workflow_id,
         botNickname: row.bot_nickname,
@@ -987,6 +999,27 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
           (msg.voiceTranscript && msg.voiceTranscript.trim().length > 0) ||
           (msg.imageSummary && msg.imageSummary.trim().length > 0),
       );
+  }
+
+  async loadChatParticipantIdentities(
+    chatId: string,
+  ): Promise<ReflectionParticipantIdentity[]> {
+    const result = await this.pool.query<{
+      sender_id: string;
+      real_name: string | null;
+      nickname: string | null;
+    }>(
+      `SELECT sender_id, real_name, nickname
+       FROM chat_participant_identities
+       WHERE chat_id = $1
+       ORDER BY sender_id ASC`,
+      [chatId],
+    );
+    return result.rows.map((row) => ({
+      senderId: row.sender_id,
+      realName: row.real_name,
+      nickname: row.nickname,
+    }));
   }
 
   async loadRecentChatMemoryChanges(
