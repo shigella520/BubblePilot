@@ -84,6 +84,16 @@ const visible = computed(() => {
     );
   });
 });
+function selectAll() {
+  const next = new Set(props.modelValue);
+  for (const tool of visible.value) next.add(keyOf(tool));
+  emit("update:modelValue", [...next]);
+}
+const allVisibleSelected = computed(
+  () =>
+    visible.value.length > 0 &&
+    visible.value.every((tool) => selected.value.has(keyOf(tool))),
+);
 function toggle(tool: Tool, event: Event) {
   const next = new Set(props.modelValue);
   if ((event.target as HTMLInputElement).checked) next.add(keyOf(tool));
@@ -120,6 +130,13 @@ function toggle(tool: Tool, event: Event) {
         <option value="selected">已选择</option>
         <option value="unselected">未选择</option>
       </select>
+      <button
+        type="button"
+        :disabled="disabled || allVisibleSelected || !visible.length"
+        @click="selectAll"
+      >
+        全选
+      </button>
       <button
         type="button"
         :disabled="disabled || !modelValue.length"

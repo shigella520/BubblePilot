@@ -471,31 +471,115 @@ const matrixChats = computed(() => {
   );
 });
 
+interface TricolorState {
+  read: boolean;
+  write: boolean;
+  destructive: boolean;
+  readAllowed: number;
+  writeAllowed: number;
+  destructiveAllowed: number;
+  totalAllowed: number;
+  totalTools: number;
+}
+
+function effectiveTricolor(
+  rule: AuthorizationRule | null,
+  pluginId: string,
+): TricolorState {
+  const tools = pluginActiveTools(pluginId);
+  const state: TricolorState = {
+    read: false,
+    write: false,
+    destructive: false,
+    readAllowed: 0,
+    writeAllowed: 0,
+    destructiveAllowed: 0,
+    totalAllowed: 0,
+    totalTools: tools.length,
+  };
+  if (!rule || !rule.enabled) return state;
+  if (tools.length === 0) {
+    state.read = rule.allowRead;
+    return state;
+  }
+  const extra = new Set(rule.extraAllowedTools);
+  const excluded = new Set(rule.excludedTools);
+  for (const tool of tools) {
+    if (excluded.has(tool.key)) continue;
+    const tierAllowed =
+      (tool.risk === "read" && rule.allowRead) ||
+      (tool.risk === "write" && rule.allowWrite) ||
+      (tool.risk === "destructive" && rule.allowDestructive);
+    if (!tierAllowed && !extra.has(tool.key)) continue;
+    state.totalAllowed += 1;
+    if (tool.risk === "read") {
+      state.read = true;
+      state.readAllowed += 1;
+    } else if (tool.risk === "write") {
+      state.write = true;
+      state.writeAllowed += 1;
+    } else {
+      state.destructive = true;
+      state.destructiveAllowed += 1;
+    }
+  }
+  return state;
+}
+
+function tricolorTooltip(
+  tri: TricolorState,
+  summary: { label: string },
+  modeLabel: string,
+): string {
+  if (tri.totalTools === 0) return `${summary.label}（${modeLabel}）`;
+  const parts: string[] = [];
+  if (tri.readAllowed > 0) parts.push(`只读 ${tri.readAllowed}`);
+  if (tri.writeAllowed > 0) parts.push(`写入 ${tri.writeAllowed}`);
+  if (tri.destructiveAllowed > 0) parts.push(`高危 ${tri.destructiveAllowed}`);
+  if (!parts.length) return `${summary.label}（${modeLabel}）`;
+  return `${modeLabel} · 已放行 ${parts.join(" / ")}（共 ${tri.totalAllowed}/${tri.totalTools} 个工具）`;
+}
+
 function matrixCellState(pluginId: string, chatId: string | null) {
   if (chatId === null) {
     const allRule = findRule(pluginId, "all");
+    const summary = effectiveSummary(allRule, pluginId);
+    const tricolor = effectiveTricolor(allRule, pluginId);
     return {
       rule: allRule,
       isOverride: false,
       isInherited: false,
-      summary: effectiveSummary(allRule, pluginId),
+      summary,
+      tricolor,
+      hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
+      tooltip: tricolorTooltip(tricolor, summary, "默认策略"),
     };
   }
   const chatRule = findRule(pluginId, "chat", chatId);
   if (chatRule) {
+    const summary = effectiveSummary(chatRule, pluginId);
+    const tricolor = effectiveTricolor(chatRule, pluginId);
     return {
       rule: chatRule,
       isOverride: true,
       isInherited: false,
-      summary: effectiveSummary(chatRule, pluginId),
+      summary,
+      tricolor,
+      hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
+      tooltip: tricolorTooltip(tricolor, summary, "指定聊天覆盖"),
     };
   }
   const allRule = findRule(pluginId, "all");
+  const summary = effectiveSummary(allRule, pluginId);
+  const tricolor = effectiveTricolor(allRule, pluginId);
   return {
     rule: allRule,
     isOverride: false,
     isInherited: Boolean(allRule?.enabled),
-    summary: effectiveSummary(allRule, pluginId),
+    summary,
+    tricolor,
+    hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
+    tooltip: tricolorTooltip(tricolor, summary, "继承默认"),
   };
 }
 
@@ -559,11 +643,20 @@ async function loadAll() {
   }
 }
 
-watch(selectedPluginId, (pluginId) => {
+watch(
+  [selectedPluginId, pluginDetails],
+  ([pluginId]) => {
+    if (!pluginId) return;
+    const validKeys = presetOptionsFor(pluginId, "chat").map((o) => o.key);
+    if (!validKeys.includes(newOverridePreset.value)) {
+      newOverridePreset.value = defaultNewOverridePreset(pluginId);
+    }
+  },
+  { immediate: true },
+);
+
+watch(selectedPluginId, () => {
   newOverrideChatId.value = "";
-  if (pluginId) {
-    newOverridePreset.value = defaultNewOverridePreset(pluginId);
-  }
 });
 
 async function refreshRulesOnly() {
@@ -1188,9 +1281,15 @@ onMounted(() => void loadAll());
     <div v-else class="matrix-view">
       <div class="matrix-toolbar">
         <span class="matrix-legend">
+          <span class="tricolor-bar legend-bar" aria-hidden="true">
+            <span class="flavor flavor-read">读</span>
+            <span class="flavor flavor-write">写</span>
+            <span class="flavor flavor-destructive">危</span>
+          </span>
+          <span class="matrix-tip">三色标识 = 已放行分层</span>
           <span class="legend-chip is-override">实框 = 指定聊天覆盖</span>
-          <span class="legend-chip is-inherited">虚框 = 继承默认策略</span>
-          <span class="matrix-tip">点击任意单元格即可直接修改该格权限</span>
+          <span class="legend-chip is-inherited">虚框 = 继承默认</span>
+          <span class="matrix-tip">点击单元格直接修改</span>
         </span>
         <label class="matrix-toggle">
           <input v-model="showAllChatsInMatrix" type="checkbox" />
@@ -1224,14 +1323,40 @@ onMounted(() => void loadAll());
                 <button
                   type="button"
                   class="matrix-cell is-default"
-                  :class="`tone-${matrixCellState(plugin.id, null).summary.tone}`"
+                  :class="{
+                    'is-empty': !matrixCellState(plugin.id, null).hasFlavors,
+                  }"
+                  :title="matrixCellState(plugin.id, null).tooltip"
                   @click="openFineTune(plugin.id, 'all', null)"
                 >
-                  <span>{{
+                  <span
+                    v-if="matrixCellState(plugin.id, null).hasFlavors"
+                    class="tricolor-bar"
+                  >
+                    <span
+                      v-if="matrixCellState(plugin.id, null).tricolor.read"
+                      class="flavor flavor-read"
+                      >读</span
+                    >
+                    <span
+                      v-if="matrixCellState(plugin.id, null).tricolor.write"
+                      class="flavor flavor-write"
+                      >写</span
+                    >
+                    <span
+                      v-if="
+                        matrixCellState(plugin.id, null).tricolor.destructive
+                      "
+                      class="flavor flavor-destructive"
+                      >危</span
+                    >
+                  </span>
+                  <span v-else class="matrix-empty-label">{{
                     matrixCellState(plugin.id, null).summary.label
                   }}</span>
                   <small
                     v-if="matrixCellState(plugin.id, null).summary.hasCustom"
+                    class="matrix-sub"
                     >微调</small
                   >
                 </button>
@@ -1248,21 +1373,57 @@ onMounted(() => void loadAll());
                 <button
                   type="button"
                   class="matrix-cell"
-                  :class="[
-                    `tone-${matrixCellState(plugin.id, chat.id).summary.tone}`,
-                    {
-                      'is-override': matrixCellState(plugin.id, chat.id)
-                        .isOverride,
-                      'is-inherited': matrixCellState(plugin.id, chat.id)
-                        .isInherited,
-                    },
-                  ]"
+                  :class="{
+                    'is-override': matrixCellState(plugin.id, chat.id)
+                      .isOverride,
+                    'is-inherited': matrixCellState(plugin.id, chat.id)
+                      .isInherited,
+                    'is-deny':
+                      matrixCellState(plugin.id, chat.id).summary.tone ===
+                      'deny',
+                    'is-empty': !matrixCellState(plugin.id, chat.id).hasFlavors,
+                  }"
+                  :title="matrixCellState(plugin.id, chat.id).tooltip"
                   @click="openFineTune(plugin.id, 'chat', chat.id)"
                 >
-                  <span>{{
-                    matrixCellState(plugin.id, chat.id).summary.label
-                  }}</span>
-                  <small v-if="matrixCellState(plugin.id, chat.id).isOverride">
+                  <span
+                    v-if="matrixCellState(plugin.id, chat.id).hasFlavors"
+                    class="tricolor-bar"
+                  >
+                    <span
+                      v-if="matrixCellState(plugin.id, chat.id).tricolor.read"
+                      class="flavor flavor-read"
+                      >读</span
+                    >
+                    <span
+                      v-if="matrixCellState(plugin.id, chat.id).tricolor.write"
+                      class="flavor flavor-write"
+                      >写</span
+                    >
+                    <span
+                      v-if="
+                        matrixCellState(plugin.id, chat.id).tricolor.destructive
+                      "
+                      class="flavor flavor-destructive"
+                      >危</span
+                    >
+                  </span>
+                  <span
+                    v-else
+                    class="matrix-empty-label"
+                    :class="{
+                      'is-deny':
+                        matrixCellState(plugin.id, chat.id).summary.tone ===
+                        'deny',
+                    }"
+                    >{{
+                      matrixCellState(plugin.id, chat.id).summary.label
+                    }}</span
+                  >
+                  <small
+                    v-if="matrixCellState(plugin.id, chat.id).isOverride"
+                    class="matrix-sub is-override"
+                  >
                     覆盖{{
                       matrixCellState(plugin.id, chat.id).summary.hasCustom
                         ? "·微调"
@@ -1271,6 +1432,7 @@ onMounted(() => void loadAll());
                   </small>
                   <small
                     v-else-if="matrixCellState(plugin.id, chat.id).isInherited"
+                    class="matrix-sub"
                   >
                     继承
                   </small>
@@ -1874,50 +2036,103 @@ onMounted(() => void loadAll());
 }
 .matrix-cell {
   width: 100%;
-  min-width: 96px;
-  padding: 6px 8px;
-  border-radius: 10px;
+  min-width: 104px;
+  padding: 5px 6px;
+  border-radius: 11px;
   border: 1px dashed var(--bubblepilot-line-strong);
   background: var(--bubblepilot-surface);
   color: var(--bubblepilot-muted);
   display: grid;
-  gap: 2px;
+  justify-items: center;
+  gap: 3px;
   text-align: center;
   font: inherit;
   font-size: var(--bubblepilot-text-xs);
   font-weight: 600;
   cursor: pointer;
 }
-.matrix-cell small {
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 400;
-  opacity: 0.85;
+.matrix-cell:hover {
+  border-color: var(--bubblepilot-accent);
 }
 .matrix-cell.is-default,
 .matrix-cell.is-override {
   border-style: solid;
 }
 .matrix-cell.is-override {
+  border-color: var(--bubblepilot-accent);
   box-shadow: var(--bubblepilot-shadow-soft);
 }
 .matrix-cell.is-inherited {
-  opacity: 0.78;
+  opacity: 0.82;
 }
-.matrix-cell.tone-read {
-  border-color: var(--bubblepilot-success-line);
+.matrix-cell.is-deny {
+  border-color: var(--bubblepilot-danger-line);
+  background: var(--bubblepilot-danger-bg);
+}
+
+/* Neapolitan tricolor permission bar ("三色雪糕") */
+.tricolor-bar {
+  display: inline-flex;
+  align-items: stretch;
+  width: 100%;
+  min-height: 22px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--bubblepilot-line-strong);
+}
+.tricolor-bar.legend-bar {
+  width: auto;
+  min-height: 20px;
+}
+.tricolor-bar.legend-bar .flavor {
+  padding: 1px 8px;
+}
+.flavor {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  font-size: var(--bubblepilot-text-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+}
+.flavor + .flavor {
+  border-left: 1px solid var(--bubblepilot-surface);
+}
+.flavor-read {
   background: var(--bubblepilot-success-bg);
   color: var(--bubblepilot-success);
 }
-.matrix-cell.tone-write {
-  border-color: var(--bubblepilot-warning-line);
+.flavor-write {
   background: var(--bubblepilot-warning-bg);
   color: var(--bubblepilot-warning);
 }
-.matrix-cell.tone-destructive,
-.matrix-cell.tone-deny {
-  border-color: var(--bubblepilot-danger-line);
+.flavor-destructive {
   background: var(--bubblepilot-danger-bg);
   color: var(--bubblepilot-danger);
+}
+.matrix-empty-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  font-size: var(--bubblepilot-text-xs);
+  color: var(--bubblepilot-muted);
+}
+.matrix-empty-label.is-deny {
+  color: var(--bubblepilot-danger);
+}
+.matrix-sub {
+  font-size: var(--bubblepilot-text-xs);
+  font-weight: 500;
+  color: var(--bubblepilot-muted);
+  line-height: 1.1;
+}
+.matrix-sub.is-override {
+  color: var(--bubblepilot-accent);
+  font-weight: 600;
 }
 
 /* Fine-tune Dialog */
