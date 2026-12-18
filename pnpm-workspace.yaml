@@ -3,6 +3,7 @@ packages:
   - plugins/opensandbox/server
   - plugins/image-gen/server
   - plugins/home-assistant/server
+  - plugins/moviepilot/server
 
 allowBuilds:
   esbuild: true

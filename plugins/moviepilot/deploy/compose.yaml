@@ -1,0 +1,42 @@
+# bubblepilot-moviepilot thin MCP adapter.
+# BubblePilot reaches it over the internal bubblepilot_mcp network via alias
+# `moviepilot-mcp:8080`; add an additional LAN/macvlan network if MoviePilot is
+# deployed on a local macvlan container unreachable from the default bridge.
+services:
+  moviepilot:
+    image: ${MP_MCP_IMAGE:-ghcr.io/shigella520/bubblepilot-moviepilot-mcp:dev}
+    pull_policy: missing
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "1000:1000"
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    environment:
+      PORT: "8080"
+      MAX_MCP_SESSIONS: ${MAX_MCP_SESSIONS:-16}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-900}
+      MP_BASE_URL: ${MP_BASE_URL:?Set the MoviePilot base URL, e.g. http://moviepilot.example.local:3001}
+      MP_TIMEOUT_SECONDS: ${MP_TIMEOUT_SECONDS:-30}
+      MP_DELETE_TIMEOUT_SECONDS: ${MP_DELETE_TIMEOUT_SECONDS:-90}
+      MP_CLEANUP_MAX_CONCURRENCY: ${MP_CLEANUP_MAX_CONCURRENCY:-2}
+      MP_CLEANUP_JOB_TTL_SECONDS: ${MP_CLEANUP_JOB_TTL_SECONDS:-21600}
+      MP_TIMEZONE: ${MP_TIMEZONE:-Asia/Shanghai}
+      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:?Set a random bearer token of at least 24 characters}
+      MP_API_TOKEN: ${MP_API_TOKEN:?Set the MoviePilot API_TOKEN}
+    networks:
+      mcp_clients:
+        aliases: [moviepilot-mcp]
+      default: {}
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+networks:
+  mcp_clients:
+    external: true
+    name: bubblepilot_mcp

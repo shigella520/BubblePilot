@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bubblepilot-moviepilot",
+  "version": "0.1.0",
+  "description": "MoviePilot v3 媒体库管理插件：支持按只读/写入/高危分层查询影视与入库状态、管理订阅，以及通过薄适配层执行单条或异步批量整理记录清理。"
+}
