@@ -16,8 +16,9 @@ description: 通过 MoviePilot 查询家庭影音库、管理追剧/电影订阅
 3. **检查是否已在订阅中**：调用 `mp_list_subscriptions(keyword=...)` 避免重复创建。
 4. **提交订阅与立即搜索**：调用 `mp_add_subscription` 创建订阅后，如用户希望尽快下载，可再调用 `mp_search_subscription(subscribeId)` 触发一次后台搜索，并告知订阅已建立、MoviePilot 会在后台寻找资源。
 
-## 二、查看进度与整理异常
+## 二、查看统计、进度与整理异常
 
+- 查媒体库总片数、本月新增与存储空间占用：`mp_get_library_stats`。
 - 查当前下载进度：`mp_list_active_downloads`。
 - 查最近入库新片：`mp_list_latest_library`。
 - 查整理历史或失败记录：`mp_list_transfer_history`（可传 `status=false` 排查失败项）。

@@ -38,8 +38,39 @@ function createFakeMpClient() {
       Promise.resolve({ success: true, data: {} }),
     ),
     listMediaServerClients: vi.fn(() => Promise.resolve([{ name: "Emby" }])),
+    listMediaServerLibraries: vi.fn(() =>
+      Promise.resolve({
+        success: true,
+        data: [{ name: "电影", type: "电影", item_count: 120 }],
+      }),
+    ),
     listLatestMedia: vi.fn(() =>
       Promise.resolve([{ title: "新入库电影", year: "2026" }]),
+    ),
+    getDashboardStatistic: vi.fn(() =>
+      Promise.resolve({
+        success: true,
+        data: {
+          movie_count: 120,
+          tv_count: 46,
+          episode_count: 940,
+          music_count: 0,
+          user_count: 2,
+          movie_count_month: 3,
+          tv_count_month: 1,
+          episode_count_month: 24,
+          music_count_month: 0,
+        },
+      }),
+    ),
+    getDashboardStorage: vi.fn(() =>
+      Promise.resolve({
+        success: true,
+        data: {
+          total_storage: 10 * 1024 ** 4,
+          used_storage: 7.5 * 1024 ** 4,
+        },
+      }),
     ),
     listSubscriptions: vi.fn(() =>
       Promise.resolve([
@@ -179,7 +210,7 @@ describe("MoviePilot MCP HTTP server", () => {
     closeClient = () => mcpClient.close();
 
     const listed = await mcpClient.listTools();
-    expect(listed.tools).toHaveLength(15);
+    expect(listed.tools).toHaveLength(16);
 
     const riskCounts = { read: 0, write: 0, destructive: 0 };
     for (const tool of listed.tools) {
@@ -187,7 +218,28 @@ describe("MoviePilot MCP HTTP server", () => {
       expect(["read", "write", "destructive"]).toContain(risk);
       riskCounts[risk as keyof typeof riskCounts] += 1;
     }
-    expect(riskCounts).toEqual({ read: 8, write: 4, destructive: 3 });
+    expect(riskCounts).toEqual({ read: 9, write: 4, destructive: 3 });
+
+    const statsRes = await mcpClient.callTool({
+      name: "mp_get_library_stats",
+      arguments: {},
+    });
+    const statsText = (statsRes.content as Array<{ text: string }>)[0]?.text;
+    const statsJson = JSON.parse(statsText ?? "{}") as {
+      counts: { movies: number; tvShows: number; episodes: number };
+      storage: { usedPercent: number; totalTiB: number };
+      libraries: Array<{ name: string; itemCount: number }>;
+    };
+    expect(statsJson.counts).toMatchObject({
+      movies: 120,
+      tvShows: 46,
+      episodes: 940,
+    });
+    expect(statsJson.storage.usedPercent).toBe(75);
+    expect(statsJson.storage.totalTiB).toBe(10);
+    expect(statsJson.libraries).toEqual([
+      { name: "电影", type: "电影", itemCount: 120 },
+    ]);
 
     const batchRes = await mcpClient.callTool({
       name: "mp_batch_delete_transfer_history",

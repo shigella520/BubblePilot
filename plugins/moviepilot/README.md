@@ -5,12 +5,12 @@ BubblePilot 专用的 MoviePilot v3 薄封装 MCP 适配服务与便携插件包
 ## 为什么采用薄封装适配层
 
 - MoviePilot v3 原生 MCP 将 200+ REST 操作折叠进单个 `moviepilot_api` 工具，Schema 超过 256 KiB 且包含自定义 JSON Schema 关键字，同时无法按读写/高危做精细授权。
-- 本适配层仅暴露 15 个强类型、字段裁剪后的业务工具，并显式标注 `_meta["bubblepilot/risk"]`（`read` / `write` / `destructive`），配合 BubblePilot「插件 → 授权策略」按工作流 × 聊天 × 行为分层灵活放行。
+- 本适配层仅暴露 16 个强类型、字段裁剪后的业务工具，并显式标注 `_meta["bubblepilot/risk"]`（`read` / `write` / `destructive`），配合 BubblePilot「插件 → 授权策略」按工作流 × 聊天 × 行为分层灵活放行。
 - MoviePilot 后端 `DELETE /api/v1/history/transfer` 为单条同步接口；本适配层额外封装了受控并发的后台批量清理作业（`mp_batch_delete_transfer_history` + `mp_get_cleanup_job`），批量删整季剧集时 `< 1s` 返回 `jobId`，避免阻塞 AI 节点的工具调用预算。
 
 ## 工具分层清单
 
-- **只读（`read`，8 个）**：`mp_search_media`、`mp_get_media_detail`、`mp_check_library`、`mp_list_latest_library`、`mp_list_subscriptions`、`mp_list_active_downloads`、`mp_list_transfer_history`、`mp_get_cleanup_job`
+- **只读（`read`，9 个）**：`mp_search_media`、`mp_get_media_detail`、`mp_check_library`、`mp_get_library_stats`、`mp_list_latest_library`、`mp_list_subscriptions`、`mp_list_active_downloads`、`mp_list_transfer_history`、`mp_get_cleanup_job`
 - **写入（`write`，4 个）**：`mp_add_subscription`、`mp_search_subscription`、`mp_update_subscription`、`mp_redo_transfer`
 - **高危（`destructive`，3 个）**：`mp_delete_subscription`、`mp_delete_transfer_history`、`mp_batch_delete_transfer_history`
 

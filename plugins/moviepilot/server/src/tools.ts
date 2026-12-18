@@ -436,6 +436,104 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
   );
 
   server.registerTool(
+    "mp_get_library_stats",
+    {
+      description:
+        "获取媒体库总览统计：电影部数、剧集部数、总集数、本月新增、各媒体库分类数量以及 NAS 媒体存储占用（总容量/已用/剩余/百分比）。",
+      inputSchema: {
+        server: z
+          .string()
+          .trim()
+          .max(80)
+          .optional()
+          .describe("可选指定媒体服务器名称；省略时汇总全部或选用默认服务器"),
+      },
+      annotations: READ_ANNOTATIONS,
+      _meta: RISK_READ,
+    },
+    async (args) =>
+      runTool("mp_get_library_stats", async () => {
+        const [statRaw, storageRaw, clientsRaw] = await Promise.all([
+          client.getDashboardStatistic(args.server),
+          client.getDashboardStorage().catch(() => null),
+          client.listMediaServerClients().catch(() => null),
+        ]);
+
+        const stat = asRecord(unwrapData(statRaw));
+        const storage = asRecord(unwrapData(storageRaw));
+        const clients = asArray(unwrapData(clientsRaw))
+          .map((c) => pickStr(c, "name"))
+          .filter((v): v is string => Boolean(v));
+        const targetServer = args.server?.trim() || clients[0];
+
+        let libraries: Array<{
+          name?: string;
+          type?: string;
+          itemCount?: number;
+        }> = [];
+        if (targetServer) {
+          const libRaw = await client
+            .listMediaServerLibraries(targetServer)
+            .catch(() => null);
+          libraries = asArray(unwrapData(libRaw)).map((lib) => {
+            const name = pickStr(lib, "name");
+            const type = pickStr(lib, "type");
+            const itemCount = pickNum(lib, "item_count");
+            return {
+              ...(name ? { name } : {}),
+              ...(type ? { type } : {}),
+              ...(itemCount !== undefined ? { itemCount } : {}),
+            };
+          });
+        }
+
+        const totalBytes = pickNum(storage, "total_storage");
+        const usedBytes = pickNum(storage, "used_storage");
+        const freeBytes =
+          totalBytes !== undefined && usedBytes !== undefined
+            ? Math.max(0, totalBytes - usedBytes)
+            : undefined;
+        const tib = 1024 ** 4;
+        const round2 = (n: number) => Math.round(n * 100) / 100;
+
+        return {
+          ...(targetServer ? { server: targetServer } : {}),
+          availableServers: clients,
+          counts: {
+            movies: pickNum(stat, "movie_count") ?? 0,
+            tvShows: pickNum(stat, "tv_count") ?? 0,
+            episodes: pickNum(stat, "episode_count") ?? 0,
+            music: pickNum(stat, "music_count") ?? 0,
+            users: pickNum(stat, "user_count") ?? 0,
+          },
+          thisMonth: {
+            movies: pickNum(stat, "movie_count_month") ?? 0,
+            tvShows: pickNum(stat, "tv_count_month") ?? 0,
+            episodes: pickNum(stat, "episode_count_month") ?? 0,
+            music: pickNum(stat, "music_count_month") ?? 0,
+          },
+          ...(totalBytes !== undefined && usedBytes !== undefined
+            ? {
+                storage: {
+                  totalBytes,
+                  usedBytes,
+                  freeBytes,
+                  usedPercent:
+                    totalBytes > 0
+                      ? Math.round((usedBytes / totalBytes) * 1000) / 10
+                      : 0,
+                  totalTiB: round2(totalBytes / tib),
+                  usedTiB: round2(usedBytes / tib),
+                  freeTiB: round2((freeBytes ?? 0) / tib),
+                },
+              }
+            : {}),
+          libraries,
+        };
+      }),
+  );
+
+  server.registerTool(
     "mp_list_latest_library",
     {
       description: "查询媒体服务器最近新入库的影片和剧集列表。",

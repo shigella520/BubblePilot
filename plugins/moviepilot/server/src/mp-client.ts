@@ -31,7 +31,10 @@ export interface MpClient {
     season?: number;
   }): Promise<unknown>;
   listMediaServerClients(): Promise<unknown>;
+  listMediaServerLibraries(server: string): Promise<unknown>;
   listLatestMedia(params: { server: string; count?: number }): Promise<unknown>;
+  getDashboardStatistic(server?: string): Promise<unknown>;
+  getDashboardStorage(): Promise<unknown>;
   listSubscriptions(): Promise<unknown>;
   getSubscription(subscribeId: number): Promise<unknown>;
   addSubscription(payload: Record<string, unknown>): Promise<unknown>;
@@ -216,12 +219,27 @@ export function createMpClient(options: MpClientOptions): MpClient {
     listMediaServerClients() {
       return request("GET", "/api/v1/mediaserver/clients");
     },
+    listMediaServerLibraries(server) {
+      return request(
+        "GET",
+        `/api/v1/mediaserver/library${buildQuery({ server })}`,
+      );
+    },
     listLatestMedia(params) {
       const qs = buildQuery({
         server: params.server,
         count: params.count ?? 15,
       });
       return request("GET", `/api/v1/mediaserver/latest${qs}`);
+    },
+    getDashboardStatistic(server) {
+      return request(
+        "GET",
+        `/api/v1/dashboard/statistic${buildQuery({ name: server })}`,
+      );
+    },
+    getDashboardStorage() {
+      return request("GET", "/api/v1/dashboard/storage");
     },
     listSubscriptions() {
       return request("GET", "/api/v1/subscribe/");
