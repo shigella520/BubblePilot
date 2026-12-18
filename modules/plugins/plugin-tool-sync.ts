@@ -329,6 +329,15 @@ export function compareTools(
     if (result.kind === "format") result.paths = ["/format"];
     return result;
   }
+  if (old.riskTier === undefined && next.riskTier !== undefined) {
+    const { riskTier: _omittedRiskTier, ...withoutRiskTier } = next;
+    void _omittedRiskTier;
+    if (toolContractHash(withoutRiskTier) === result.before) {
+      result.kind = "format";
+      result.paths = ["/riskTier"];
+      return result;
+    }
+  }
   if (
     old.server !== next.server ||
     old.definition.name !== next.definition.name ||

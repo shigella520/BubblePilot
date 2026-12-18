@@ -3828,7 +3828,7 @@ paths:
                   type: boolean
       responses:
         "201":
-          description: 新恢复执行已创建并完成当前进程内调度；返回与执行详情接口一致的节点、Provider Attempt 和出站轨迹。
+          description: 新恢复执行已创建并提交至后台进程内执行队列（不阻塞 HTTP 请求）；立即返回与执行详情接口一致的当前状态（通常为 created 或 running）。
         "404":
           $ref: "#/components/responses/Error"
         "409":

@@ -232,8 +232,8 @@ async function recover(action: "retry" | "close") {
       showInfo(
         action === "retry"
           ? isRerun
-            ? "已使用最新工作流定义重新执行。"
-            : "已使用最新工作流定义创建并执行恢复尝试。"
+            ? "已提交后台重跑，当前详情将自动刷新进度。"
+            : "已创建恢复执行并在后台运行，当前详情将自动刷新进度。"
           : "执行已人工关闭。",
       );
     }
@@ -264,8 +264,42 @@ watch(
 );
 
 // Keep in-flight executions current: refresh the visible page while any row
-// is still active, the tab is visible and no detail dialog is open.
+// is still active, and poll an open active execution detail every 3s until it
+// reaches a terminal state.
 let activeRefreshTimer: number | null = null;
+let detailPollTimer: number | null = null;
+let detailPollBusy = false;
+
+async function pollActiveDetail() {
+  const current = detail.value;
+  if (
+    current === null ||
+    detailPollBusy ||
+    document.visibilityState !== "visible" ||
+    !["created", "running"].includes(current.status)
+  )
+    return;
+  const expectedId = current.id;
+  const requestId = inspectRequestId;
+  detailPollBusy = true;
+  try {
+    const updated = await apiRequest<ExecutionDetail>(
+      `/api/v1/executions/${expectedId}`,
+    );
+    if (requestId !== inspectRequestId || detail.value?.id !== expectedId)
+      return;
+    const wasActive = ["created", "running"].includes(detail.value.status);
+    detail.value = updated;
+    if (wasActive && !["created", "running"].includes(updated.status)) {
+      void executionPager.refresh();
+    }
+  } catch {
+    // Transient poll failures are silent; the next tick retries automatically.
+  } finally {
+    detailPollBusy = false;
+  }
+}
+
 onMounted(() => {
   if (session.authenticated) void loadSelected();
   activeRefreshTimer = window.setInterval(() => {
@@ -280,9 +314,13 @@ onMounted(() => {
       return;
     void executionPager.refresh();
   }, 15_000);
+  detailPollTimer = window.setInterval(() => {
+    void pollActiveDetail();
+  }, 3_000);
 });
 onBeforeUnmount(() => {
   if (activeRefreshTimer !== null) window.clearInterval(activeRefreshTimer);
+  if (detailPollTimer !== null) window.clearInterval(detailPollTimer);
 });
 watch(
   () => session.authenticated,

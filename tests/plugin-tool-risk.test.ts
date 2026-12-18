@@ -151,9 +151,14 @@ describe("plugin tool risk tiers", () => {
     expect(compareTools(makeTool("write"), makeTool("destructive")).kind).toBe(
       "review",
     );
-    expect(compareTools(makeTool(undefined), makeTool("read")).kind).toBe(
-      "compatible",
-    );
+    expect(compareTools(makeTool(undefined), makeTool("read"))).toMatchObject({
+      kind: "format",
+      paths: ["/riskTier"],
+    });
+    expect(compareTools(makeTool(undefined), makeTool("write"))).toMatchObject({
+      kind: "format",
+      paths: ["/riskTier"],
+    });
     expect(compareTools(makeTool("destructive"), makeTool("write")).kind).toBe(
       "compatible",
     );

@@ -7,7 +7,14 @@ import type { MessageEnvelope } from "../modules/ingestion/index.js";
 import type { TaskService } from "../modules/scheduled-tasks/index.js";
 import { AiChatNodeHandler } from "../modules/workflow/ai-chat-node-handler.js";
 import type { NodeExecutionContext } from "../modules/workflow/node-handler-base.js";
-import type { WorkflowNode } from "../modules/workflow/workflow-definition.js";
+import { NodeRegistry } from "../modules/workflow/node-registry.js";
+import { parseTriggerConditions } from "../modules/workflow/trigger-matcher.js";
+import {
+  parseWorkflowDefinition,
+  type WorkflowNode,
+} from "../modules/workflow/workflow-definition.js";
+import { WorkflowEngine } from "../modules/workflow/workflow-engine.js";
+import { InMemoryWorkflowRepository } from "./support/in-memory-workflow-repository.js";
 
 describe("AiChatNodeHandler manual retry capabilities", () => {
   it("preserves image reply, attachment handling, and quotedMessageId on replay while keeping scheduled task runtime tools disabled", async () => {
@@ -175,5 +182,134 @@ describe("AiChatNodeHandler manual retry capabilities", () => {
     });
     expect(input.runtimeTools ?? []).toHaveLength(0);
     expect(listTaskTools).not.toHaveBeenCalled();
+  });
+
+  it("dispatches manual retry asynchronously without blocking until long-running nodes complete", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const def = parseWorkflowDefinition({
+      schemaVersion: "1",
+      name: "fictional-async-retry",
+      startNodeId: "slow",
+      nodes: [
+        {
+          id: "slow",
+          type: "log",
+          version: 1,
+          config: { message: "fictional" },
+          onSuccess: "done",
+        },
+        {
+          id: "done",
+          type: "end",
+          version: 1,
+          config: { result: "succeeded" },
+        },
+      ],
+    });
+    const created = await repo.createWorkflow("Fictional async retry", def);
+    await repo.publishWorkflowVersion(created.workflowId, created.version);
+    await repo.createTrigger({
+      name: "Fictional async trigger",
+      workflowId: created.workflowId,
+      workflowVersion: created.version,
+      conditions: parseTriggerConditions({
+        chatIds: ["iMessage;-;fictional-async@example.test"],
+      }),
+      includeFromMe: false,
+      enabled: true,
+    });
+
+    let callCount = 0;
+    let releaseSecondRun!: () => void;
+    const secondRunGate = new Promise<void>((resolve) => {
+      releaseSecondRun = resolve;
+    });
+    const registry = new NodeRegistry();
+    registry.register({
+      type: "log",
+      version: 1,
+      retryPolicy: () => ({ maxAttempts: 1, initialDelayMs: 0 }),
+      failureTarget: () => null,
+      execute: async () => {
+        callCount += 1;
+        if (callCount === 2) {
+          await secondRunGate;
+        }
+        return {
+          status: "succeeded",
+          nextNodeId: "done",
+          outputSummary: { step: callCount },
+        };
+      },
+    });
+    registry.register({
+      type: "end",
+      version: 1,
+      retryPolicy: () => ({ maxAttempts: 1, initialDelayMs: 0 }),
+      failureTarget: () => null,
+      execute: () =>
+        Promise.resolve({
+          status: "succeeded",
+          nextNodeId: null,
+          completionStatus: "succeeded",
+          outputSummary: { result: "succeeded" },
+        }),
+    });
+
+    const engine = new WorkflowEngine(repo, registry);
+    const envelope: MessageEnvelope = {
+      schemaVersion: "3",
+      eventId: "new-message:fictional-async-1",
+      correlationId: "00000000-0000-4000-8000-000000000a02",
+      provider: "bluebubbles",
+      chat: {
+        providerChatId: "iMessage;-;fictional-async@example.test",
+        type: "direct",
+        displayName: "虚构异步测试",
+      },
+      message: {
+        providerMessageId: "fictional-async-msg-1",
+        senderId: "fictional-async@example.test",
+        sentAt: "2026-12-18T10:00:00.000Z",
+        text: "测试异步重试",
+        contentType: "text",
+        isFromMe: false,
+        attachments: [],
+        linkPreview: { status: "not-requested", errorCode: null, items: [] },
+        contentHash: `sha256:${"c".repeat(64)}`,
+      },
+      metadata: {
+        isReplay: false,
+        payloadHash: `sha256:${"d".repeat(64)}`,
+        eventType: "new-message",
+        adapterVersion: "1",
+      },
+    };
+
+    const first = await engine.handleMessage(envelope);
+    const firstId = first.executionIds[0]!;
+    expect(callCount).toBe(1);
+
+    // retryExecution must resolve immediately even while the second run is blocked.
+    const claim = await engine.retryExecution(
+      firstId,
+      "00000000-0000-4000-8000-000000000a03",
+      new Date(Date.now() - 300_000),
+      { allowDuplicateDelivery: true, useLatestDefinition: true },
+    );
+    expect(claim.status).toBe("created");
+    if (claim.status !== "created") return;
+
+    const inFlight = await repo.getExecution(claim.execution.id);
+    expect(["created", "running"]).toContain(inFlight?.status);
+
+    releaseSecondRun();
+    await engine.close();
+
+    await expect(repo.getExecution(claim.execution.id)).resolves.toMatchObject({
+      status: "succeeded",
+      retryOfExecutionId: firstId,
+      recoveryAttempt: 1,
+    });
   });
 });

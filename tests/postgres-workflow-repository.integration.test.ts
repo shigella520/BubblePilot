@@ -736,6 +736,16 @@ describe.runIf(testDatabaseUrl !== undefined)(
         },
       });
       if (recovery.status !== "created") return;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const current = await repository.getExecution(recovery.execution.id);
+        if (
+          current !== null &&
+          !["created", "running"].includes(current.status)
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       await expect(
         repository.getExecution(recovery.execution.id),
       ).resolves.toMatchObject({

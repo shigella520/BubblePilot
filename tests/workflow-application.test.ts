@@ -1496,6 +1496,20 @@ describe("workflow application", () => {
       "BLUEBUBBLES_HTTP_503",
     );
 
+    const waitForSettled = async (id: string) => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const current = await workflows.getExecution(id);
+        if (
+          current !== null &&
+          !["created", "running"].includes(current.status)
+        ) {
+          return current;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return workflows.getExecution(id);
+    };
+
     const retry = await application.inject({
       method: "POST",
       url: `/api/v1/executions/${executionId}/retry`,
@@ -1514,14 +1528,21 @@ describe("workflow application", () => {
       };
     }>().data;
     expect(recovery).toMatchObject({
-      status: "succeeded",
       retryOfExecutionId: executionId,
       recoveryAttempt: 1,
       aiProviderAttempts: [],
     });
+    expect(["created", "running", "succeeded"]).toContain(recovery.status);
     expect(recovery.nodes).toBeInstanceOf(Array);
     expect(recovery.deliveries).toBeInstanceOf(Array);
     expect(recovery.id).not.toBe(executionId);
+
+    const settledRecovery = await waitForSettled(recovery.id);
+    expect(settledRecovery).toMatchObject({
+      status: "succeeded",
+      retryOfExecutionId: executionId,
+      recoveryAttempt: 1,
+    });
     expect(gateway.commands).toHaveLength(3);
     await expect(
       workflows.getExecution(executionId ?? ""),
@@ -1550,9 +1571,19 @@ describe("workflow application", () => {
       payload: { allowDuplicateDelivery: true, useLatestDefinition: true },
     });
     expect(secondRetry.statusCode).toBe(201);
-    expect(
-      secondRetry.json<{ data: Record<string, unknown> }>().data,
-    ).toMatchObject({
+    const secondRecovery = secondRetry.json<{
+      data: {
+        id: string;
+        status: string;
+        retryOfExecutionId: string;
+        recoveryAttempt: number;
+      };
+    }>().data;
+    expect(secondRecovery).toMatchObject({
+      retryOfExecutionId: executionId,
+      recoveryAttempt: 2,
+    });
+    await expect(waitForSettled(secondRecovery.id)).resolves.toMatchObject({
       status: "succeeded",
       retryOfExecutionId: executionId,
       recoveryAttempt: 2,
@@ -1565,9 +1596,19 @@ describe("workflow application", () => {
       payload: { allowDuplicateDelivery: true, useLatestDefinition: true },
     });
     expect(rerunSucceeded.statusCode).toBe(201);
-    expect(
-      rerunSucceeded.json<{ data: Record<string, unknown> }>().data,
-    ).toMatchObject({
+    const thirdRecovery = rerunSucceeded.json<{
+      data: {
+        id: string;
+        status: string;
+        retryOfExecutionId: string;
+        recoveryAttempt: number;
+      };
+    }>().data;
+    expect(thirdRecovery).toMatchObject({
+      retryOfExecutionId: recovery.id,
+      recoveryAttempt: 2,
+    });
+    await expect(waitForSettled(thirdRecovery.id)).resolves.toMatchObject({
       status: "succeeded",
       retryOfExecutionId: recovery.id,
       recoveryAttempt: 2,

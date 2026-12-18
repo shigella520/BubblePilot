@@ -371,6 +371,11 @@ async function copyRawResponse(attemptId: string) {
             </p>
           </div>
           <div class="row-actions execution-detail-actions">
+            <span
+              v-if="['created', 'running'].includes(detail.status)"
+              class="badge"
+              >后台执行中…</span
+            >
             <button
               v-if="canRetry"
               class="button secondary"
