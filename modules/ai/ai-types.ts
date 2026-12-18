@@ -693,6 +693,10 @@ export interface AiRouteRequest {
   preparedImageInput?: PreparedImageInput | undefined;
   allowMemes?: boolean;
   pluginIds?: string[];
+  pluginScope?: {
+    workflowId: string;
+    providerChatId: string;
+  };
   executionId: string | null;
   nodeId: string;
   memoryEvent?: {

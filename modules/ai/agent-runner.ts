@@ -206,7 +206,16 @@ export class AgentRunner {
     let attachments: AgentAttachmentSession | undefined;
     let generated: AgentGeneratedImageSession | undefined;
     try {
-      if (request.pluginIds?.length) {
+      if (
+        request.pluginScope &&
+        this.capabilities.plugins?.createForScope &&
+        (request.outputFormat === "text" || request.idleDecision)
+      ) {
+        plugins =
+          (await this.capabilities.plugins.createForScope(
+            request.pluginScope,
+          )) ?? undefined;
+      } else if (request.pluginIds?.length) {
         if (
           !this.capabilities.plugins ||
           (request.outputFormat !== "text" && !request.idleDecision)
@@ -215,32 +224,71 @@ export class AgentRunner {
         plugins = await this.capabilities.plugins.create(request.pluginIds);
       }
       if (plugins) budget.snapshot.plugins = plugins.snapshot();
+      const authorizedPluginIds = new Set(
+        plugins?.snapshot().map((p) => p.id) ?? [],
+      );
       if (request.attachmentInput) {
-        if (
-          !plugins ||
-          !this.capabilities.attachments?.canCreateSession ||
-          request.outputFormat !== "text" ||
-          request.idleDecision
-        )
-          throw new Error("Attachments unavailable");
-        attachments = await this.capabilities.attachments.create(
-          request.attachmentInput,
-          plugins,
-        );
+        const {
+          config: attConfig,
+          generator: attGenerator,
+          ...attRest
+        } = request.attachmentInput;
+        const scopedAttachment = request.pluginScope
+          ? {
+              ...attRest,
+              ...(attConfig && authorizedPluginIds.has(attConfig.pluginId)
+                ? { config: attConfig }
+                : {}),
+              ...(attGenerator && authorizedPluginIds.has(attGenerator.pluginId)
+                ? { generator: attGenerator }
+                : {}),
+            }
+          : request.attachmentInput;
+        if (scopedAttachment.config || scopedAttachment.generator) {
+          if (
+            !plugins ||
+            !this.capabilities.attachments?.canCreateSession ||
+            request.outputFormat !== "text" ||
+            request.idleDecision
+          )
+            throw new Error("Attachments unavailable");
+          attachments = await this.capabilities.attachments.create(
+            scopedAttachment,
+            plugins,
+          );
+        }
       }
       if (request.imageReplyInput) {
-        if (
-          !plugins ||
-          !this.capabilities.generatedImages ||
-          request.outputFormat !== "text" ||
-          request.idleDecision ||
-          request.imageReplyInput.executionId !== request.executionId
-        )
-          throw new Error("Image reply unavailable");
-        generated = this.capabilities.generatedImages.create(
-          request.imageReplyInput,
-          plugins,
-        );
+        const {
+          config: imgConfig,
+          generator: imgGenerator,
+          ...imgRest
+        } = request.imageReplyInput;
+        const scopedImageReply = request.pluginScope
+          ? {
+              ...imgRest,
+              ...(imgConfig && authorizedPluginIds.has(imgConfig.pluginId)
+                ? { config: imgConfig }
+                : {}),
+              ...(imgGenerator && authorizedPluginIds.has(imgGenerator.pluginId)
+                ? { generator: imgGenerator }
+                : {}),
+            }
+          : request.imageReplyInput;
+        if (scopedImageReply.config || scopedImageReply.generator) {
+          if (
+            !plugins ||
+            !this.capabilities.generatedImages ||
+            request.outputFormat !== "text" ||
+            request.idleDecision ||
+            scopedImageReply.executionId !== request.executionId
+          )
+            throw new Error("Image reply unavailable");
+          generated = this.capabilities.generatedImages.create(
+            scopedImageReply,
+            plugins,
+          );
+        }
       }
       result = await this.runWithBudget(
         request,

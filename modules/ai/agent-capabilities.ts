@@ -19,6 +19,10 @@ export interface AgentPluginSession {
 
 export interface AgentPluginCapability {
   create(pluginIds: string[]): Promise<AgentPluginSession>;
+  createForScope?(scope: {
+    workflowId: string;
+    providerChatId: string;
+  }): Promise<AgentPluginSession | null>;
 }
 
 export interface AgentAttachmentSession {

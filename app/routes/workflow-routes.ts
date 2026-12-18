@@ -681,28 +681,49 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
             );
         }
       }
+      const workflowAuthorizedPluginIds =
+        options.plugins &&
+        typeof options.plugins.listAuthorizedPluginIdsForWorkflow === "function"
+          ? await options.plugins.listAuthorizedPluginIdsForWorkflow(
+              parameters.workflowId,
+            )
+          : [];
       for (const node of candidate?.definition.nodes ?? []) {
-        if (node.type === "ai-chat" && node.config.pluginIds?.length) {
+        if (node.type !== "ai-chat") continue;
+        const effectivePluginIds = [
+          ...new Set([
+            ...workflowAuthorizedPluginIds,
+            ...(node.config.pluginIds ?? []),
+          ]),
+        ];
+        const needsPluginCheck =
+          effectivePluginIds.length > 0 ||
+          node.config.imageReply?.enabled ||
+          node.config.attachmentHandling?.enabled ||
+          node.config.imageGeneration?.enabled;
+        if (needsPluginCheck) {
           if (!options.plugins)
             throw new ApplicationError(
               "PLUGINS_UNAVAILABLE",
               "插件服务不可用。",
               409,
             );
-          await options.plugins.assertAvailable(node.config.pluginIds);
+          if (effectivePluginIds.length > 0) {
+            await options.plugins.assertAvailable(effectivePluginIds);
+          }
           if (node.config.imageReply?.enabled)
             await options.plugins.assertImageExportAvailable(
-              node.config.pluginIds,
+              effectivePluginIds,
               node.config.imageReply,
             );
           if (node.config.attachmentHandling?.enabled)
             await options.plugins.assertAttachmentAvailable(
-              node.config.pluginIds,
+              effectivePluginIds,
               node.config.attachmentHandling,
             );
           if (node.config.imageGeneration?.enabled)
             await options.plugins.assertImageGenerationAvailable(
-              node.config.pluginIds,
+              effectivePluginIds,
               node.config.imageGeneration,
             );
         }
@@ -745,7 +766,8 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
               (node) =>
                 node.type === "ai-chat" &&
                 node.config.providerRouteId === routeId &&
-                (!!node.config.pluginIds?.length ||
+                (workflowAuthorizedPluginIds.length > 0 ||
+                  !!node.config.pluginIds?.length ||
                   !!candidate?.definition.nodes.some(
                     (n) =>
                       n.type === "message-trigger" &&

@@ -8,17 +8,29 @@ import ImageReplySettings from "./ImageReplySettings.vue";
 import ScheduledTriggerSettings from "./ScheduledTriggerSettings.vue";
 import IdleTriggerSettings from "./IdleTriggerSettings.vue";
 import TriggerPreview from "./TriggerPreview.vue";
-import { ref, onMounted } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { apiRequest } from "../../services/api";
-const plugins = ref<Array<{ id: string; name: string; enabled: boolean }>>([]);
-const pluginError = ref("");
-onMounted(async () => {
-  try {
-    plugins.value = await apiRequest("/api/v1/plugins");
-  } catch {
-    pluginError.value = "插件列表加载失败，请刷新后重试。";
+const authorizedPluginIds = ref<string[]>([]);
+async function loadAuthorizedPlugins(workflowId?: string) {
+  if (!workflowId) {
+    authorizedPluginIds.value = [];
+    return;
   }
-});
+  try {
+    const rules = await apiRequest<
+      Array<{ pluginId: string; enabled: boolean }>
+    >(
+      `/api/v1/plugin-authorizations?workflowId=${encodeURIComponent(workflowId)}`,
+    );
+    authorizedPluginIds.value = [
+      ...new Set(
+        rules.filter((rule) => rule.enabled).map((rule) => rule.pluginId),
+      ),
+    ];
+  } catch {
+    authorizedPluginIds.value = [];
+  }
+}
 import { executionPolicy } from "../../../../../modules/ai/execution-policy";
 import ContextTemplateEditor from "./ContextTemplateEditor.vue";
 
@@ -72,8 +84,20 @@ const contextTemplateReferences = [
 const props = defineProps<{
   node: any | null;
   config: Record<string, any>;
+  workflowId?: string;
   references?: Array<string | { value: string; label: string }>;
 }>();
+const effectivePluginIds = computed(() => [
+  ...new Set<string>([
+    ...authorizedPluginIds.value,
+    ...((props.config.pluginIds ?? []) as string[]),
+  ]),
+]);
+onMounted(() => void loadAuthorizedPlugins(props.workflowId));
+watch(
+  () => props.workflowId,
+  (id) => void loadAuthorizedPlugins(id),
+);
 const emit = defineEmits<{
   (event: "update:name", value: string): void;
   (event: "update:input", port: string, value: any): void;
@@ -260,42 +284,31 @@ function configVisible(item: any): boolean {
       class="plugin-node-config"
     >
       <h4>外部插件</h4>
-      <p v-if="pluginError">{{ pluginError }}</p>
-      <label v-for="plugin in plugins" :key="plugin.id"
-        ><input
-          :checked="(props.config.pluginIds ?? []).includes(plugin.id)"
-          type="checkbox"
-          :value="plugin.id"
-          :disabled="!plugin.enabled || props.config.outputFormat === 'json'"
-          @change="
-            props.config.pluginIds = ($event.target as HTMLInputElement).checked
-              ? [...(props.config.pluginIds ?? []), plugin.id]
-              : (props.config.pluginIds ?? []).filter(
-                  (id: string) => id !== plugin.id,
-                )
-          "
-        />{{ plugin.name }}{{ plugin.enabled ? "" : "（停用）" }}</label
+      <p>
+        插件授权已迁移至独立权限策略模块，按工作流、聊天范围与行为分层统一配置。
+      </p>
+      <RouterLink :to="{ path: '/plugins', query: { tab: 'authorizations' } }"
+        >前往插件授权策略管理 →</RouterLink
       >
-      <RouterLink to="/plugins">管理插件</RouterLink>
     </section>
     <ImageReplySettings
       v-if="node.data.block.type === 'ai-chat'"
       :model-value="props.config.imageReply"
-      :plugin-ids="props.config.pluginIds ?? []"
+      :plugin-ids="effectivePluginIds"
       :output-format="props.config.outputFormat ?? 'text'"
       @update:model-value="(value) => (props.config.imageReply = value)"
     />
     <AttachmentHandlingSettings
       v-if="node.data.block.type === 'ai-chat'"
       :model-value="props.config.attachmentHandling"
-      :plugin-ids="props.config.pluginIds ?? []"
+      :plugin-ids="effectivePluginIds"
       :output-format="props.config.outputFormat ?? 'text'"
       @update:model-value="(value) => (props.config.attachmentHandling = value)"
     />
     <ImageGenerationSettings
       v-if="node.data.block.type === 'ai-chat'"
       :model-value="props.config.imageGeneration"
-      :plugin-ids="props.config.pluginIds ?? []"
+      :plugin-ids="effectivePluginIds"
       :output-format="props.config.outputFormat ?? 'text'"
       :sandbox-targets="[
         props.config.imageReply?.enabled ? props.config.imageReply : undefined,

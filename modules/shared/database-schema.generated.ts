@@ -984,6 +984,21 @@ export interface Database {
     media_kind: Generated<string>;
     media_optional: Generated<boolean>;
   };
+  plugin_authorizations: {
+    id: string;
+    plugin_id: string;
+    workflow_id: string;
+    chat_scope: string;
+    chat_id: string | null;
+    allow_read: Generated<boolean>;
+    allow_write: Generated<boolean>;
+    allow_destructive: Generated<boolean>;
+    extra_allowed_tools: Generated<unknown>;
+    excluded_tools: Generated<unknown>;
+    enabled: Generated<boolean>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  };
   plugin_imports: {
     id: string;
     state: string;

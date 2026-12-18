@@ -200,7 +200,8 @@ const aiChatNodeSchema = z.object({
       (config) =>
         !config.attachmentHandling?.enabled ||
         (config.outputFormat === "text" &&
-          !!config.pluginIds?.includes(config.attachmentHandling.pluginId)),
+          (!config.pluginIds?.length ||
+            config.pluginIds.includes(config.attachmentHandling.pluginId))),
       {
         message:
           "Attachment handling requires text output and its explicitly bound plugin",
@@ -214,7 +215,8 @@ const aiChatNodeSchema = z.object({
       (config) =>
         !config.imageReply?.enabled ||
         (config.outputFormat === "text" &&
-          !!config.pluginIds?.includes(config.imageReply.pluginId) &&
+          (!config.pluginIds?.length ||
+            config.pluginIds.includes(config.imageReply.pluginId)) &&
           (!config.attachmentHandling?.enabled ||
             (config.attachmentHandling.pluginId ===
               config.imageReply.pluginId &&
@@ -235,7 +237,8 @@ const aiChatNodeSchema = z.object({
           target.server === generator.server;
         return (
           config.outputFormat === "text" &&
-          !!config.pluginIds?.includes(generator.pluginId) &&
+          (!config.pluginIds?.length ||
+            config.pluginIds.includes(generator.pluginId)) &&
           !(config.imageReply?.enabled && same(config.imageReply)) &&
           !(
             config.attachmentHandling?.enabled &&

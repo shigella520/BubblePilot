@@ -1718,6 +1718,33 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/plugin-authorizations": {
+    get: {
+      query?: { pluginId?: string; workflowId?: string; chatId?: string };
+      response: void;
+    };
+    put: {
+      body: {
+        pluginId: string;
+        workflowId: string;
+        chatScope: "all" | "chat";
+        chatId?: string | null;
+        allowRead?: boolean;
+        allowWrite?: boolean;
+        allowDestructive?: boolean;
+        extraAllowedTools?: Array<string>;
+        excludedTools?: Array<string>;
+        enabled?: boolean;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/plugin-authorizations/{id}": {
+    delete: {
+      params: { id: string };
+      response: void;
+    };
+  };
 }
 
 export type ApiSchema<K extends keyof components["schemas"]> =

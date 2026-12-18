@@ -38,6 +38,7 @@ interface Block {
 }
 const props = defineProps<{
   blocks: Block[];
+  workflowId?: string;
   workflowName?: string;
   definition?: any;
   /** "保存并发布" when saving publishes to an enabled workflow. */
@@ -920,6 +921,7 @@ function onKeydown(event: KeyboardEvent) {
       <NodeInspector
         :node="selected"
         :config="config"
+        :workflow-id="workflowId"
         :references="
           nodes
             .filter((item) => item.id !== selected?.id)
