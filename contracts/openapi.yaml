@@ -3809,12 +3809,23 @@ paths:
   /api/v1/executions/{executionId}/retry:
     post:
       operationId: retryExecution
-      description: 创建关联原执行的新恢复执行；retrying 只有超过 STALE_RETRY_SECONDS 后才允许恢复，未知、发送中或已确认的出站结果禁止重发。
+      description: 创建关联原执行的新恢复或重新执行；retrying 只有超过 STALE_RETRY_SECONDS 后才允许恢复，未知或发送中的出站结果始终禁止重发。默认阻断已确认出站与重复恢复；显式传入 allowDuplicateDelivery=true 时允许对已结束消息执行（含 succeeded/已重试记录）再次执行，useLatestDefinition=true 使用工作流当前已发布定义；并发进行中的恢复执行始终拦截。
       security:
         - bearerAuth: []
         - sessionAuth: []
       parameters:
         - $ref: "#/components/parameters/ExecutionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allowDuplicateDelivery:
+                  type: boolean
+                useLatestDefinition:
+                  type: boolean
       responses:
         "201":
           description: 新恢复执行已创建并完成当前进程内调度；返回与执行详情接口一致的节点、Provider Attempt 和出站轨迹。

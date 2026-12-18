@@ -1540,6 +1540,38 @@ describe("workflow application", () => {
     expect(duplicateRetry.json()).toMatchObject({
       error: { code: "EXECUTION_RECOVERY_ALREADY_CREATED" },
     });
+
+    // Explicit opt-in re-run succeeds even after a prior recovery succeeded,
+    // and can also re-run a succeeded execution directly.
+    const secondRetry = await application.inject({
+      method: "POST",
+      url: `/api/v1/executions/${executionId}/retry`,
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+      payload: { allowDuplicateDelivery: true, useLatestDefinition: true },
+    });
+    expect(secondRetry.statusCode).toBe(201);
+    expect(
+      secondRetry.json<{ data: Record<string, unknown> }>().data,
+    ).toMatchObject({
+      status: "succeeded",
+      retryOfExecutionId: executionId,
+      recoveryAttempt: 2,
+    });
+
+    const rerunSucceeded = await application.inject({
+      method: "POST",
+      url: `/api/v1/executions/${recovery.id}/retry`,
+      headers: { authorization: `Bearer ${apiAccessToken}` },
+      payload: { allowDuplicateDelivery: true, useLatestDefinition: true },
+    });
+    expect(rerunSucceeded.statusCode).toBe(201);
+    expect(
+      rerunSucceeded.json<{ data: Record<string, unknown> }>().data,
+    ).toMatchObject({
+      status: "succeeded",
+      retryOfExecutionId: recovery.id,
+      recoveryAttempt: 2,
+    });
   });
 
   it("dispatches a direct reply without the trigger text and exposes its reason", async () => {

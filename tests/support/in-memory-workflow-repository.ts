@@ -10,6 +10,7 @@ import type {
   ExecutionDetail,
   ExecutionCloseResult,
   ExecutionRecoveryClaim,
+  ManualRetryOptions,
   MessageExecutionLink,
   NodeExecutionRecord,
   OutboundDeliveryRecord,
@@ -489,7 +490,10 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim> {
+    const allowDuplicateDelivery = options?.allowDuplicateDelivery === true;
+    const useLatestDefinition = options?.useLatestDefinition === true;
     const source = this.executions.get(executionId);
     if (source === undefined) {
       return Promise.resolve({ status: "not-found" });
@@ -504,21 +508,29 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
         reason: "execution-retry-still-active",
       });
     }
-    if (
-      source.status !== "failed" &&
-      source.status !== "dead-lettered" &&
-      !staleRetry
-    ) {
+    const allowedStatuses = allowDuplicateDelivery
+      ? ["succeeded", "skipped", "failed", "dead-lettered", "closed"]
+      : ["failed", "dead-lettered"];
+    if (!allowedStatuses.includes(source.status) && !staleRetry) {
       return Promise.resolve({
         status: "conflict",
         reason: "execution-not-recoverable",
       });
     }
+    const priorRetries = [...this.executions.values()].filter(
+      (execution) => execution.retryOfExecutionId === source.id,
+    );
     if (
-      [...this.executions.values()].some(
-        (execution) => execution.retryOfExecutionId === source.id,
+      priorRetries.some((execution) =>
+        ["created", "running", "retrying"].includes(execution.status),
       )
     ) {
+      return Promise.resolve({
+        status: "conflict",
+        reason: "recovery-already-running",
+      });
+    }
+    if (priorRetries.length > 0 && !allowDuplicateDelivery) {
       return Promise.resolve({
         status: "conflict",
         reason: "recovery-already-created",
@@ -534,7 +546,10 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
         reason: "outbound-result-unknown",
       });
     }
-    if (source.deliveries.some((delivery) => delivery.status === "confirmed")) {
+    if (
+      !allowDuplicateDelivery &&
+      source.deliveries.some((delivery) => delivery.status === "confirmed")
+    ) {
       return Promise.resolve({
         status: "conflict",
         reason: "outbound-already-confirmed",
@@ -548,6 +563,16 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
         reason: "source-message-unavailable",
       });
     }
+    const targetVersion = useLatestDefinition
+      ? workflow.current.version
+      : source.workflowVersion;
+    const targetDefinition = useLatestDefinition
+      ? structuredClone(workflow.current.definition)
+      : structuredClone(source.definitionSnapshot);
+    const maxPriorAttempt = priorRetries.reduce(
+      (max, item) => Math.max(max, item.recoveryAttempt),
+      source.recoveryAttempt,
+    );
     if (staleRetry) {
       source.status = "failed";
       source.currentNodeId = null;
@@ -570,10 +595,10 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       workflowId: source.workflowId,
       workflowName: source.workflowName,
       workflowVersionId: source.workflowId,
-      workflowVersion: source.workflowVersion,
-      definitionSnapshot: structuredClone(source.definitionSnapshot),
+      workflowVersion: targetVersion,
+      definitionSnapshot: targetDefinition,
       retryOfExecutionId: source.id,
-      recoveryAttempt: source.recoveryAttempt + 1,
+      recoveryAttempt: maxPriorAttempt + 1,
       correlationId,
       status: "created",
       currentNodeId: null,
@@ -606,8 +631,8 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       trigger: {
         ...structuredClone(trigger),
         workflowVersionId: source.workflowId,
-        workflowVersion: source.workflowVersion,
-        definition: structuredClone(source.definitionSnapshot),
+        workflowVersion: targetVersion,
+        definition: structuredClone(targetDefinition),
       },
       envelope: structuredClone(recovery.sourceEnvelope),
     });

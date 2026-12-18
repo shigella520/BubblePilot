@@ -193,9 +193,18 @@ export type ExecutionRecoveryConflictReason =
   | "execution-not-recoverable"
   | "execution-retry-still-active"
   | "recovery-already-created"
+  | "recovery-already-running"
+  | "workflow-unavailable"
   | "source-message-unavailable"
   | "outbound-result-unknown"
   | "outbound-already-confirmed";
+
+export interface ManualRetryOptions {
+  /** Explicitly permit re-running finished executions or ones with prior deliveries/retries. */
+  allowDuplicateDelivery?: boolean;
+  /** Use the workflow's current published definition/revision instead of the original snapshot. */
+  useLatestDefinition?: boolean;
+}
 
 export type ExecutionRecoveryClaim =
   | {
@@ -287,6 +296,7 @@ export interface WorkflowRepository {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim>;
   closeExecution(executionId: string): Promise<ExecutionCloseResult>;
   closeRecoveryQueue(): Promise<{ closedCount: number }>;

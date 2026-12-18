@@ -43,6 +43,7 @@ import {
 } from "./workflow-event.js";
 import type {
   ExecutionCloseResult,
+  ManualRetryOptions,
   ExecutionDetail,
   ExecutionRecoveryClaim,
   MessageExecutionLink,
@@ -1092,7 +1093,10 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim> {
+    const allowDuplicateDelivery = options?.allowDuplicateDelivery === true;
+    const useLatestDefinition = options?.useLatestDefinition === true;
     return this.db.transaction().execute(async (trx) => {
       const sourceRow = (
         await sql<ExecutionRow>`${sql.raw(executionSelect)} WHERE e.id = ${executionId} FOR UPDATE OF e`.execute(
@@ -1108,20 +1112,27 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       if (sourceRow.status === "retrying" && !staleRetry) {
         return { status: "conflict", reason: "execution-retry-still-active" };
       }
-      if (
-        !(["failed", "dead-lettered"] as WorkflowExecutionStatus[]).includes(
-          sourceRow.status,
-        ) &&
-        !staleRetry
-      ) {
+      const allowedStatuses: WorkflowExecutionStatus[] = allowDuplicateDelivery
+        ? ["succeeded", "skipped", "failed", "dead-lettered", "closed"]
+        : ["failed", "dead-lettered"];
+      if (!allowedStatuses.includes(sourceRow.status) && !staleRetry) {
         return { status: "conflict", reason: "execution-not-recoverable" };
       }
-      const existingRecovery = await trx
+      const retryStats = await trx
         .selectFrom("workflow_executions")
-        .select("id")
+        .select([
+          sql<number>`COUNT(*) FILTER (WHERE status IN ('created', 'running', 'retrying'))::int`.as(
+            "active_count",
+          ),
+          sql<number>`COUNT(*)::int`.as("total_count"),
+          sql<number | null>`MAX(recovery_attempt)::int`.as("max_attempt"),
+        ])
         .where("retry_of_execution_id", "=", executionId)
         .executeTakeFirst();
-      if (existingRecovery !== undefined) {
+      if ((retryStats?.active_count ?? 0) > 0) {
+        return { status: "conflict", reason: "recovery-already-running" };
+      }
+      if ((retryStats?.total_count ?? 0) > 0 && !allowDuplicateDelivery) {
         return { status: "conflict", reason: "recovery-already-created" };
       }
       const deliveryStates = await trx
@@ -1137,7 +1148,10 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       ) {
         return { status: "conflict", reason: "outbound-result-unknown" };
       }
-      if (deliveryStates.some((row) => row.status === "confirmed")) {
+      if (
+        !allowDuplicateDelivery &&
+        deliveryStates.some((row) => row.status === "confirmed")
+      ) {
         return { status: "conflict", reason: "outbound-already-confirmed" };
       }
       const context = await trx
@@ -1146,6 +1160,11 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         .innerJoin("chats as c", "c.id", "m.chat_id")
         .innerJoin("inbound_events as i", "i.id", "m.source_event_id")
         .innerJoin("bot_triggers as t", "t.id", "e.trigger_id")
+        .leftJoin("workflows as w", (join) =>
+          join
+            .onRef("w.id", "=", "e.workflow_id")
+            .on("w.deleted_at", "is", null),
+        )
         .select([
           "m.provider_message_id",
           "m.sender_id",
@@ -1168,6 +1187,8 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           "t.name as trigger_name",
           "e.workflow_id",
           "e.workflow_revision as workflow_version",
+          "w.revision as latest_workflow_revision",
+          "w.definition as latest_workflow_definition",
           "t.conditions",
           "t.include_from_me",
           "t.enabled as trigger_enabled",
@@ -1183,6 +1204,22 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       if (context === undefined) {
         return { status: "conflict", reason: "source-message-unavailable" };
       }
+      if (
+        useLatestDefinition &&
+        (context.latest_workflow_revision === null ||
+          context.latest_workflow_definition === null)
+      ) {
+        return { status: "conflict", reason: "workflow-unavailable" };
+      }
+
+      const targetWorkflowVersion = useLatestDefinition
+        ? context.latest_workflow_revision!
+        : context.workflow_version;
+      const targetDefinition = useLatestDefinition
+        ? context.latest_workflow_definition!
+        : context.definition;
+      const nextRecoveryAttempt =
+        Math.max(sourceRow.recovery_attempt, retryStats?.max_attempt ?? 0) + 1;
 
       if (staleRetry) {
         await trx
@@ -1209,7 +1246,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           correlation_id, status, trigger_message_index, context_snapshot, message_match_source
         ) SELECT
           ${recoveryId}, provider, ${syntheticEventId}, source_message_id, trigger_id,
-          workflow_id, workflow_revision, definition_snapshot, id, recovery_attempt + 1, ${correlationId}, 'created',
+          workflow_id, ${targetWorkflowVersion}, ${JSON.stringify(targetDefinition)}::jsonb, id, ${nextRecoveryAttempt}, ${correlationId}, 'created',
           trigger_message_index, context_snapshot, message_match_source
         FROM workflow_executions WHERE id = ${executionId}
       `.execute(trx);
@@ -1267,7 +1304,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         name: context.trigger_name,
         workflowId: context.workflow_id,
         workflowVersionId: context.workflow_id,
-        workflowVersion: context.workflow_version,
+        workflowVersion: targetWorkflowVersion,
         conditions: parseTriggerConditions(context.conditions),
         includeFromMe: context.include_from_me,
         enabled: context.trigger_enabled,
@@ -1276,7 +1313,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         scheduledEnabled: context.trigger_scheduled_enabled,
         createdAt: context.trigger_created_at.toISOString(),
         updatedAt: context.trigger_updated_at.toISOString(),
-        definition: parseWorkflowDefinition(context.definition),
+        definition: parseWorkflowDefinition(targetDefinition),
       };
       return {
         status: "created",

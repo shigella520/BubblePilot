@@ -23,6 +23,7 @@ import { WorkflowExecutionError } from "./workflow-errors.js";
 import type {
   ExecutionCloseResult,
   ExecutionRecoveryClaim,
+  ManualRetryOptions,
   TriggerBinding,
   WorkflowExecutionRecord,
   WorkflowRepository,
@@ -61,6 +62,7 @@ export interface MessageAutomation {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim>;
   closeExecution(executionId: string): Promise<ExecutionCloseResult>;
   closeRecoveryQueue(): Promise<{ closedCount: number }>;
@@ -319,6 +321,7 @@ export class WorkflowEngine implements MessageAutomation {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim> {
     const source = await this.repository.getExecution(executionId);
     if (isScheduledTaskEvent(source?.triggerEvent))
@@ -346,6 +349,7 @@ export class WorkflowEngine implements MessageAutomation {
         executionId,
         correlationId,
         staleRetryBefore,
+        options,
       );
       if (claim.status !== "created") {
         return claim;

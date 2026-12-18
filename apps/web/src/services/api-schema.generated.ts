@@ -1609,6 +1609,10 @@ export interface paths {
   "/api/v1/executions/{executionId}/retry": {
     post: {
       params: { executionId: string };
+      body: {
+        allowDuplicateDelivery?: boolean;
+        useLatestDefinition?: boolean;
+      };
       response: void;
     };
   };

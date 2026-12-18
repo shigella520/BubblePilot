@@ -185,23 +185,47 @@ const injectedRoleMemory = computed(() => {
   return null;
 });
 
-const canOperate = computed(
+const canClose = computed(
   () =>
     props.detail !== null &&
     ["retrying", "failed", "dead-lettered"].includes(props.detail.status),
 );
+const canRetry = computed(
+  () =>
+    props.detail !== null &&
+    props.detail.sourceMessageId !== null &&
+    !props.detail.triggerEvent &&
+    [
+      "retrying",
+      "failed",
+      "dead-lettered",
+      "succeeded",
+      "skipped",
+      "closed",
+    ].includes(props.detail.status),
+);
+const isRerunMode = computed(
+  () =>
+    props.detail !== null &&
+    (["succeeded", "skipped", "closed"].includes(props.detail.status) ||
+      props.detail.deliveries.some(
+        (delivery) => delivery.status === "confirmed",
+      )),
+);
 const retryBlocked = computed(() => {
   if (props.detail === null) return true;
   return props.detail.deliveries.some((delivery) =>
-    ["sending", "unknown", "confirmed"].includes(delivery.status),
+    ["sending", "unknown"].includes(delivery.status),
   );
 });
 const retryTitle = computed(() => {
-  if (retryBlocked.value) return "发送结果未知或已确认，禁止盲目重发";
+  if (retryBlocked.value) return "发送结果未知或发送中，禁止盲目重发";
   if (props.detail?.status === "retrying") {
     return "计划重试仍可能运行；仅在服务端判定逾期后才能创建恢复执行";
   }
-  return "创建关联原执行的新恢复执行";
+  return isRerunMode.value
+    ? "使用工作流当前最新定义重新执行该消息（可能再次发送新回复）"
+    : "使用工作流当前最新定义创建关联原执行的新恢复执行";
 });
 
 function scrollToImage(id: string) {
@@ -348,17 +372,17 @@ async function copyRawResponse(attemptId: string) {
           </div>
           <div class="row-actions execution-detail-actions">
             <button
-              v-if="canOperate"
+              v-if="canRetry"
               class="button secondary"
               :disabled="!sensitiveActive || retryBlocked || recoveryBusy"
               :title="recoveryBusy ? '恢复请求处理中' : retryTitle"
               @click="emit('recover', 'retry')"
             >
               <RotateCcw :size="15" />{{
-                recoveryBusy ? "处理中…" : "人工重试"
+                recoveryBusy ? "处理中…" : isRerunMode ? "重新执行" : "人工重试"
               }}</button
             ><button
-              v-if="canOperate"
+              v-if="canClose"
               class="button danger-ghost"
               :disabled="!sensitiveActive || recoveryBusy"
               @click="emit('recover', 'close')"
