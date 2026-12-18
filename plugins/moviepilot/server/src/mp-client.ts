@@ -32,6 +32,13 @@ export interface MpClient {
   }): Promise<unknown>;
   listMediaServerClients(): Promise<unknown>;
   listMediaServerLibraries(server: string): Promise<unknown>;
+  browseMediaServerLibrary(params: {
+    server: string;
+    libraryId?: string;
+    playedFilter?: "played" | "unplayed";
+    startIndex?: number;
+    limit?: number;
+  }): Promise<unknown>;
   listLatestMedia(params: { server: string; count?: number }): Promise<unknown>;
   getDashboardStatistic(server?: string): Promise<unknown>;
   getDashboardStorage(): Promise<unknown>;
@@ -224,6 +231,16 @@ export function createMpClient(options: MpClientOptions): MpClient {
         "GET",
         `/api/v1/mediaserver/library${buildQuery({ server })}`,
       );
+    },
+    browseMediaServerLibrary(params) {
+      const qs = buildQuery({
+        server: params.server,
+        library_id: params.libraryId,
+        played_filter: params.playedFilter,
+        start_index: params.startIndex ?? 0,
+        limit: params.limit ?? 100,
+      });
+      return request("GET", `/api/v1/mediaserver/browse${qs}`);
     },
     listLatestMedia(params) {
       const qs = buildQuery({

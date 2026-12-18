@@ -41,7 +41,29 @@ function createFakeMpClient() {
     listMediaServerLibraries: vi.fn(() =>
       Promise.resolve({
         success: true,
-        data: [{ name: "电影", type: "电影", item_count: 120 }],
+        data: [
+          { id: "lib-movies", name: "电影", type: "电影", item_count: 120 },
+        ],
+      }),
+    ),
+    browseMediaServerLibrary: vi.fn(() =>
+      Promise.resolve({
+        success: true,
+        data: {
+          total_count: 1,
+          has_more: false,
+          items: [
+            {
+              title: "示例剧集",
+              year: 2025,
+              media_type: "电视剧",
+              item_type: "Series",
+              played: true,
+              unplayed_count: 0,
+              played_percentage: 100,
+            },
+          ],
+        },
       }),
     ),
     listLatestMedia: vi.fn(() =>
@@ -124,15 +146,37 @@ function createFakeMpClient() {
             {
               id: 501,
               title: "示例剧集",
+              year: "2025",
+              type: "电视剧",
+              media_source: "themoviedb",
+              media_id: "999001",
               seasons: "S01",
               episodes: "E01",
+              mode: "link",
+              date: "2025-06-01 10:00:00",
+              download_hash: "abc123",
+              src_fileitem: {
+                fileid: "44:1001",
+                size: 20 * 1024 ** 3,
+              },
               status: true,
             },
             {
               id: 502,
               title: "示例剧集",
+              year: "2025",
+              type: "电视剧",
+              media_source: "themoviedb",
+              media_id: "999001",
               seasons: "S01",
               episodes: "E02",
+              mode: "link",
+              date: "2025-06-02 10:00:00",
+              download_hash: "abc123",
+              src_fileitem: {
+                fileid: "44:1002",
+                size: 25 * 1024 ** 3,
+              },
               status: true,
             },
           ],
@@ -210,7 +254,7 @@ describe("MoviePilot MCP HTTP server", () => {
     closeClient = () => mcpClient.close();
 
     const listed = await mcpClient.listTools();
-    expect(listed.tools).toHaveLength(16);
+    expect(listed.tools).toHaveLength(17);
 
     const riskCounts = { read: 0, write: 0, destructive: 0 };
     for (const tool of listed.tools) {
@@ -218,7 +262,7 @@ describe("MoviePilot MCP HTTP server", () => {
       expect(["read", "write", "destructive"]).toContain(risk);
       riskCounts[risk as keyof typeof riskCounts] += 1;
     }
-    expect(riskCounts).toEqual({ read: 9, write: 4, destructive: 3 });
+    expect(riskCounts).toEqual({ read: 10, write: 4, destructive: 3 });
 
     const statsRes = await mcpClient.callTool({
       name: "mp_get_library_stats",
@@ -240,6 +284,30 @@ describe("MoviePilot MCP HTTP server", () => {
     expect(statsJson.libraries).toEqual([
       { name: "电影", type: "电影", itemCount: 120 },
     ]);
+
+    const candRes = await mcpClient.callTool({
+      name: "mp_get_cleanup_candidates",
+      arguments: { minSizeGb: 30, watched: "played" },
+    });
+    const candText = (candRes.content as Array<{ text: string }>)[0]?.text;
+    const candJson = JSON.parse(candText ?? "{}") as {
+      matchedCount: number;
+      candidates: Array<{
+        title: string;
+        sizeGb: number;
+        watched: boolean;
+        hasHardlink: boolean;
+        recordCount: number;
+      }>;
+    };
+    expect(candJson.matchedCount).toBe(1);
+    expect(candJson.candidates[0]).toMatchObject({
+      title: "示例剧集",
+      sizeGb: 45,
+      watched: true,
+      hasHardlink: true,
+      recordCount: 2,
+    });
 
     const batchRes = await mcpClient.callTool({
       name: "mp_batch_delete_transfer_history",

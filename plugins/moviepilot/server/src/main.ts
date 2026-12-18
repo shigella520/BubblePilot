@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
+import { CleanupCandidateCache } from "./cleanup-candidates.js";
 import { CleanupJobManager } from "./cleanup-jobs.js";
 import { readConfig } from "./config.js";
 import { createMcpHttp } from "./http.js";
@@ -24,10 +25,12 @@ function main() {
     ttlMs: config.MP_CLEANUP_JOB_TTL_SECONDS * 1000,
     maxConcurrency: config.MP_CLEANUP_MAX_CONCURRENCY,
   });
+  const candidateCache = new CleanupCandidateCache();
   const service = createMcpHttp(
     {
       client,
       cleanupJobs,
+      candidateCache,
       config,
       log: jsonLogger,
     },

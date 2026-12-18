@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  buildCleanupCandidatesSnapshot,
+  filterCleanupCandidates,
+} from "../src/cleanup-candidates.js";
 import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
 import type { MpAdapterError } from "../src/errors.js";
@@ -6,6 +10,7 @@ import {
   createMpClient,
   normalizeMediaSource,
   normalizeMediaType,
+  type MpClient,
 } from "../src/mp-client.js";
 
 describe("MoviePilot config & normalization", () => {
@@ -132,5 +137,87 @@ describe("CleanupJobManager", () => {
     expect(done!.failed).toBe(1);
     expect(done!.failedItems).toEqual([{ historyId: 103, error: "disk busy" }]);
     expect(peakActive).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("cleanup candidates aggregation", () => {
+  it("deduplicates hardlinked fileids and filters out titles no longer in library", async () => {
+    const fakeClient = {
+      listMediaServerClients: () => Promise.resolve([{ name: "Jellyfin" }]),
+      listMediaServerLibraries: () =>
+        Promise.resolve({ data: [{ id: "lib1", name: "电影", type: "电影" }] }),
+      browseMediaServerLibrary: () =>
+        Promise.resolve({
+          data: {
+            has_more: false,
+            items: [
+              {
+                title: "保留影片",
+                year: 2024,
+                media_type: "电影",
+                played: true,
+                unplayed_count: 0,
+                played_percentage: 100,
+              },
+            ],
+          },
+        }),
+      listTransferHistory: () =>
+        Promise.resolve({
+          data: {
+            total: 3,
+            list: [
+              {
+                id: 1,
+                title: "保留影片",
+                year: "2024",
+                type: "电影",
+                mode: "link",
+                date: "2025-01-01 12:00:00",
+                src_fileitem: { fileid: "44:999", size: 10 * 1024 ** 3 },
+              },
+              {
+                id: 2,
+                title: "保留影片",
+                year: "2024",
+                type: "电影",
+                mode: "link",
+                date: "2025-01-02 12:00:00",
+                // Same fileid as id=1 -> must not double count!
+                src_fileitem: { fileid: "44:999", size: 10 * 1024 ** 3 },
+              },
+              {
+                id: 3,
+                title: "已删除旧片",
+                year: "2020",
+                type: "电影",
+                mode: "link",
+                date: "2024-01-01 12:00:00",
+                src_fileitem: { fileid: "44:888", size: 50 * 1024 ** 3 },
+              },
+            ],
+          },
+        }),
+    } as unknown as MpClient;
+
+    const snap = await buildCleanupCandidatesSnapshot(
+      fakeClient,
+      Date.parse("2026-01-02T12:00:00Z"),
+    );
+    const inLib = filterCleanupCandidates(snap, { inLibraryOnly: true });
+    expect(inLib).toHaveLength(1);
+    expect(inLib[0]).toMatchObject({
+      title: "保留影片",
+      sizeGb: 10,
+      watched: true,
+      inLibrary: true,
+      hasHardlink: true,
+    });
+
+    const includeMissing = filterCleanupCandidates(snap, {
+      inLibraryOnly: false,
+    });
+    expect(includeMissing).toHaveLength(2);
+    expect(includeMissing[0]?.title).toBe("已删除旧片");
   });
 });

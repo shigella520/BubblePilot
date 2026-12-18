@@ -1,5 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  CleanupCandidateCache,
+  filterCleanupCandidates,
+} from "./cleanup-candidates.js";
 import type { CleanupJobManager } from "./cleanup-jobs.js";
 import type { MpServerConfig } from "./config.js";
 import { isMpAdapterError } from "./errors.js";
@@ -18,6 +22,7 @@ export const jsonLogger: Logger = (entry) => {
 export interface ToolDeps {
   client: MpClient;
   cleanupJobs: CleanupJobManager;
+  candidateCache?: CleanupCandidateCache;
   config: MpServerConfig;
   log: Logger;
 }
@@ -237,6 +242,7 @@ function projectLibraryItem(item: Record<string, unknown>) {
 
 export function registerTools(server: McpServer, deps: ToolDeps): void {
   const { client, cleanupJobs, config, log } = deps;
+  const candidateCache = deps.candidateCache ?? new CleanupCandidateCache();
 
   async function runTool(
     name: string,
@@ -529,6 +535,101 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
               }
             : {}),
           libraries,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "mp_get_cleanup_candidates",
+    {
+      description:
+        "生成按空间占用或入库时长排序的影视清理候选榜：自动整剧聚合并按硬链接 fileid 去重计算真实占用（GB），关联媒体服务器（Jellyfin/Emby）的已看/未看集数状态，并标记是否含硬链接与下载记录。纯只读分析，不删除任何文件。",
+      inputSchema: {
+        mediaType: z
+          .enum(["all", "movie", "tv"])
+          .optional()
+          .describe("类型筛选：all（全部，默认）/ movie（电影）/ tv（电视剧）"),
+        watched: z
+          .enum(["all", "played", "unplayed"])
+          .optional()
+          .describe(
+            "观看状态筛选：all（全部，默认）/ played（已看完）/ unplayed（未看完）",
+          ),
+        minSizeGb: z
+          .number()
+          .min(0)
+          .max(10000)
+          .optional()
+          .describe("最小占用空间（GB），例如 30"),
+        minAgeDays: z
+          .number()
+          .int()
+          .min(0)
+          .max(3650)
+          .optional()
+          .describe("最小入库天数（按最近一次整理时间计），例如 180"),
+        inLibraryOnly: z
+          .boolean()
+          .optional()
+          .describe("是否只列出目前仍在媒体库中的影片（默认 true）"),
+        sortBy: z
+          .enum(["size", "age"])
+          .optional()
+          .describe(
+            "排序方式：size（按占用降序，默认）/ age（按入库最久优先）",
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("返回条数，默认 15，最大 50"),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe("是否跳过 3 分钟缓存强制重新聚合（默认 false）"),
+      },
+      annotations: READ_ANNOTATIONS,
+      _meta: RISK_READ,
+    },
+    async (args) =>
+      runTool("mp_get_cleanup_candidates", async () => {
+        const { snapshot, fromCache } = await candidateCache.getSnapshot(
+          client,
+          args.refresh === true,
+        );
+        const candidates = filterCleanupCandidates(snapshot, {
+          ...(args.mediaType ? { mediaType: args.mediaType } : {}),
+          ...(args.watched ? { watched: args.watched } : {}),
+          ...(args.minSizeGb !== undefined
+            ? { minSizeGb: args.minSizeGb }
+            : {}),
+          ...(args.minAgeDays !== undefined
+            ? { minAgeDays: args.minAgeDays }
+            : {}),
+          ...(args.inLibraryOnly !== undefined
+            ? { inLibraryOnly: args.inLibraryOnly }
+            : {}),
+          ...(args.sortBy ? { sortBy: args.sortBy } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        const totalSizeGb =
+          Math.round(
+            candidates.reduce((sum, item) => sum + item.sizeGb, 0) * 100,
+          ) / 100;
+        return {
+          server: snapshot.server,
+          snapshotAt: snapshot.snapshotAt,
+          cached: fromCache,
+          scannedTransferRecords: snapshot.scannedTransferRecords,
+          totalTransferRecords: snapshot.totalTransferRecords,
+          transferTruncated: snapshot.transferTruncated,
+          libraryItemsCount: snapshot.libraryItemsCount,
+          matchedCount: candidates.length,
+          candidatesTotalSizeGb: totalSizeGb,
+          note: "体积基于整理记录中的源文件大小并按 fileid（硬链接 inode）去重统计；观看状态来自 MoviePilot 绑定的媒体服务器账号（多家庭账号时可能存在差异）；实际清理时使用 deleteSource=true & deleteDestination=true 可释放去重体积并联动清种。",
+          candidates,
         };
       }),
   );
