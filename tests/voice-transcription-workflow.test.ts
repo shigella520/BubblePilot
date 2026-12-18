@@ -331,13 +331,22 @@ describe("transcribe-audio node", () => {
     expect(auth).toMatchObject({ code: "ASR_AUTH_FAILED", retryable: false });
   });
 
-  it("replays only read stored transcripts and never add a billable request", async () => {
-    const transcribe = vi.fn();
-    const none = await handler(transcribe).execute(
-      node,
-      context(envelope(null, [voice], { isReplay: true })),
+  it("replays reuse stored non-failed transcripts and retry ASR when missing or failed", async () => {
+    const transcribe = vi.fn(() =>
+      Promise.resolve({
+        status: "succeeded" as const,
+        text: "重试识别成功",
+        textKind: "polished" as const,
+        origin: "provider" as const,
+        provider: "dashscope",
+        model: "qwen-audio-3.1-asr-flash",
+        requestId: "req-fictional-retry",
+        usage: null,
+        audioFormat: "caf",
+        audioBytes: 14_550,
+        attemptCount: 1,
+      }),
     );
-    expect(none.outputs).toMatchObject({ status: "not-applicable" });
     const stored = new Map([
       [
         "fictional-voice-message",
@@ -346,9 +355,9 @@ describe("transcribe-audio node", () => {
             providerMessageId: "fictional-voice-message",
             attachmentIndex: 0,
             providerAttachmentId: "fictional-audio-1",
-            status: "succeeded",
+            status: "succeeded" as const,
             text: "已保存的转写",
-            textKind: "polished",
+            textKind: "polished" as const,
             provider: "dashscope",
             model: "qwen-audio-3.1-asr-flash",
             errorCode: null,
@@ -363,6 +372,45 @@ describe("transcribe-audio node", () => {
     );
     expect(replayed.outputs).toMatchObject({ text: "已保存的转写" });
     expect(transcribe).not.toHaveBeenCalled();
+
+    const missing = await handler(transcribe).execute(
+      node,
+      context(envelope(null, [voice], { isReplay: true })),
+    );
+    expect(missing.outputs).toMatchObject({
+      status: "succeeded",
+      text: "重试识别成功",
+    });
+    expect(transcribe).toHaveBeenCalledTimes(1);
+
+    const failedStored = new Map([
+      [
+        "fictional-voice-message",
+        [
+          {
+            providerMessageId: "fictional-voice-message",
+            attachmentIndex: 0,
+            providerAttachmentId: "fictional-audio-1",
+            status: "failed" as const,
+            text: null,
+            textKind: null,
+            provider: "dashscope",
+            model: "qwen-audio-3.1-asr-flash",
+            errorCode: "ASR_TIMEOUT",
+            completedAt: null,
+          },
+        ],
+      ],
+    ]);
+    const retriedAfterFailure = await handler(transcribe, failedStored).execute(
+      node,
+      context(envelope(null, [voice], { isReplay: true })),
+    );
+    expect(retriedAfterFailure.outputs).toMatchObject({
+      status: "succeeded",
+      text: "重试识别成功",
+    });
+    expect(transcribe).toHaveBeenCalledTimes(2);
   });
 });
 

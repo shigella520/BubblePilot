@@ -762,5 +762,132 @@ describe.runIf(testDatabaseUrl !== undefined)(
         reason: "recovery-already-created",
       });
     });
+
+    it("restores replyReference and replyTo preview when creating a manual retry", async () => {
+      const suffix = randomUUID();
+      const chatGuid = `iMessage;-;reply-retry-${suffix}`;
+      const quotedGuid = `fake-quoted-photo-${suffix}`;
+      const triggerGuid = `fake-quote-trigger-${suffix}`;
+
+      const definition = parseWorkflowDefinition({
+        schemaVersion: "1",
+        name: `postgres-reply-retry-${suffix}`,
+        startNodeId: "done",
+        nodes: [
+          {
+            id: "done",
+            type: "end",
+            version: 1,
+            config: { result: "succeeded" },
+          },
+        ],
+      });
+      const version = await repository.createWorkflow(
+        `Postgres reply retry ${suffix}`,
+        definition,
+      );
+      await repository.publishWorkflowVersion(
+        version.workflowId,
+        version.version,
+      );
+      await repository.createTrigger({
+        name: `Postgres reply retry trigger ${suffix}`,
+        workflowId: version.workflowId,
+        workflowVersion: version.version,
+        conditions: parseTriggerConditions({
+          chatIds: [chatGuid],
+          text: { kind: "prefix", value: "/edit" },
+        }),
+        includeFromMe: false,
+        enabled: true,
+      });
+
+      const quotedNormalized = new BlueBubblesWebhookAdapter().normalize(
+        newMessageWebhook({
+          messageGuid: quotedGuid,
+          chatGuid,
+          text: "这是虚构原图",
+        }),
+        randomUUID(),
+      );
+      expect(quotedNormalized.kind).toBe("message");
+      if (quotedNormalized.kind !== "message") return;
+      quotedNormalized.envelope.message.attachments = [
+        {
+          providerAttachmentId: `att-photo-${suffix}`,
+          mimeType: "image/jpeg",
+          fileName: "fictional-photo.jpg",
+          sizeBytes: 12345,
+        },
+      ];
+      await archive.ingestMessage(quotedNormalized.envelope, true);
+
+      const triggerNormalized = new BlueBubblesWebhookAdapter().normalize(
+        newMessageWebhook({
+          messageGuid: triggerGuid,
+          chatGuid,
+          text: "/edit 把背景改成雪山",
+        }),
+        randomUUID(),
+      );
+      expect(triggerNormalized.kind).toBe("message");
+      if (triggerNormalized.kind !== "message") return;
+      triggerNormalized.envelope.message.replyReference = {
+        targetGuid: quotedGuid,
+        part: "0",
+      };
+      await archive.ingestMessage(triggerNormalized.envelope, true);
+
+      const engine = new WorkflowEngine(
+        repository,
+        createDefaultNodeRegistry(repository, new ConfirmingReplyGateway()),
+      );
+      const first = await engine.handleMessage(triggerNormalized.envelope, {
+        contextTrigger: {
+          triggerMessageIndex: "2",
+          contextSnapshot: {
+            contract: "raw-context-v1",
+            chatId: randomUUID(),
+            triggerMessageIndex: "2",
+            afterMessageIndex: "0",
+            settings: {
+              baseMessageWindow: 15,
+              redundancyMessageWindow: 10,
+              characterLimit: 12000,
+              includeFromMe: true,
+            },
+            settingsVersion: 1,
+            compatibilityInitialized: false,
+          },
+        },
+      });
+      const originalId = first.executionIds[0] ?? "";
+      expect(originalId).not.toBe("");
+
+      const retry = await repository.createManualRetry(
+        originalId,
+        randomUUID(),
+        new Date(Date.now() - 300_000),
+        { allowDuplicateDelivery: true },
+      );
+      expect(retry.status).toBe("created");
+      if (retry.status !== "created") return;
+      expect(retry.envelope.message.replyReference).toEqual({
+        targetGuid: quotedGuid,
+        part: "0",
+      });
+      expect(retry.envelope.message.replyTo).toMatchObject({
+        status: "available",
+        message_id: quotedGuid,
+        text_preview: "这是虚构原图",
+        attachments: [
+          {
+            index: 0,
+            file_name: "fictional-photo.jpg",
+            mime_type: "image/jpeg",
+          },
+        ],
+      });
+    });
   },
 );

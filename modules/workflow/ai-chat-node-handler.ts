@@ -734,8 +734,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         !scheduled &&
         !idleDecision &&
         context.envelope.message &&
-        !context.envelope.message.isFromMe &&
-        !context.envelope.metadata.isReplay
+        !context.envelope.message.isFromMe
           ? {
               imageReplyInput: {
                 ...(node.config.imageReply?.enabled
@@ -753,8 +752,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         ...((node.config.attachmentHandling?.enabled ||
           node.config.imageGeneration?.enabled) &&
         context.envelope.message &&
-        !context.envelope.message.isFromMe &&
-        !context.envelope.metadata.isReplay
+        !context.envelope.message.isFromMe
           ? {
               attachmentInput: {
                 ...(node.config.attachmentHandling?.enabled

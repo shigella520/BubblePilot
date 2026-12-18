@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { Pool } from "pg";
 
-import { chatDisplayNameSql } from "../archive/index.js";
+import { chatDisplayNameSql, type ReplyPreview } from "../archive/index.js";
 import type { BotIdentity } from "../identity/index.js";
 import {
   linkPreviewItemSchema,
@@ -1177,6 +1177,15 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           "m.link_preview_status",
           "m.link_previews",
           "m.link_preview_error_code",
+          "m.reply_target_guid",
+          "m.reply_part",
+          sql<ReplyPreview | null>`CASE
+            WHEN m.reply_target_guid IS NULL THEN NULL
+            WHEN NOT c.enabled OR c.deleted_at IS NOT NULL THEN '{"status":"unavailable"}'::jsonb
+            WHEN chat_history_authorized(m.chat_id) THEN message_reply_preview(m.id, 0, m.message_index)
+            WHEN (e.context_snapshot->>'afterMessageIndex') ~ '^[0-9]+$' THEN message_reply_preview(m.id, (e.context_snapshot->>'afterMessageIndex')::bigint, m.message_index)
+            ELSE '{"status":"unresolved"}'::jsonb
+          END`.as("reply_to"),
           "c.provider_chat_id",
           "c.type as chat_type",
           sql<string | null>`${sql.raw(chatDisplayNameSql("c"))}`.as(
@@ -1291,6 +1300,15 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
               : [],
           },
           contentHash: context.content_hash,
+          ...(context.reply_target_guid !== null
+            ? {
+                replyReference: {
+                  targetGuid: context.reply_target_guid,
+                  part: context.reply_part,
+                },
+                replyTo: context.reply_to ?? { status: "unavailable" },
+              }
+            : {}),
         },
         metadata: {
           isReplay: true,
