@@ -7,7 +7,8 @@ interface Tool {
   definition: { name: string; description: string };
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   ordering?: "chat";
-  risk?: ToolRiskTier;
+  riskTier?: ToolRiskTier;
+  riskSource?: "meta" | "annotations" | "default";
 }
 type OrderingChoice = "chat" | "none";
 const riskLabel: Record<ToolRiskTier, string> = {
@@ -31,7 +32,7 @@ const emit = defineEmits<{
 }>();
 const toolName = (tool: Tool) => `${tool.server}/${tool.definition.name}`;
 function declaredRisk(tool: Tool): ToolRiskTier {
-  if (tool.risk) return tool.risk;
+  if (tool.riskTier) return tool.riskTier;
   if (tool.annotations?.destructiveHint) return "destructive";
   if (tool.annotations?.readOnlyHint) return "read";
   return "write";

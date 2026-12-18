@@ -48,7 +48,8 @@ interface ApprovedTool {
   hash: string;
   definition: { name: string; description: string };
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
-  risk?: ToolRiskTier;
+  riskTier?: ToolRiskTier;
+  riskSource?: "meta" | "annotations" | "default";
 }
 
 interface PluginDetail {
@@ -145,7 +146,7 @@ function effectiveToolRisk(
   const key = `${tool.server}/${tool.definition.name}`;
   const override = detail.config.toolRiskOverrides?.[key];
   if (override) return override;
-  if (tool.risk) return tool.risk;
+  if (tool.riskTier) return tool.riskTier;
   if (tool.annotations?.destructiveHint) return "destructive";
   if (tool.annotations?.readOnlyHint) return "read";
   return "write";

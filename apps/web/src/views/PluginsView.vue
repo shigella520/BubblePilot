@@ -44,7 +44,8 @@ interface Tool {
   definition: { name: string; description: string };
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   ordering?: "chat";
-  risk?: ToolRiskTier;
+  riskTier?: ToolRiskTier;
+  riskSource?: "meta" | "annotations" | "default";
 }
 interface Package {
   name: string;
