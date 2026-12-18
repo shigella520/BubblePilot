@@ -200,10 +200,18 @@ export interface RoleMemoryPromptReader {
   ): Promise<RoleMemoryPromptProjection | null>;
 }
 
+export interface ReflectionParticipantIdentity {
+  senderId: string;
+  realName: string | null;
+  nickname: string | null;
+}
+
 export interface ReflectionInputMessage {
   messageIndex: number;
   sentAt: string;
   senderId: string | null;
+  senderRealName?: string | null;
+  senderNickname?: string | null;
   isFromMe: boolean;
   botWorkflowId: string | null;
   botNickname: string | null;

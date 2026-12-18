@@ -311,11 +311,14 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       scopeType: "chat",
       chatId,
     });
-    const delta = await this.repository.loadChatDeltaMessages(
-      chatId,
-      doc.lastReflectedMessageIndex,
-      settings.maxBatchMessages,
-    );
+    const [delta, participants] = await Promise.all([
+      this.repository.loadChatDeltaMessages(
+        chatId,
+        doc.lastReflectedMessageIndex,
+        settings.maxBatchMessages,
+      ),
+      this.repository.loadChatParticipantIdentities(chatId),
+    ]);
     const hasStaging = Boolean(
       doc.stagingNotes && doc.stagingNotes.trim().length > 0,
     );
@@ -370,6 +373,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
         const prompt = buildBurstStagingMessages({
           existingStagingNotes: doc.stagingNotes,
           messages: delta,
+          participants,
         });
         const ai = await this.callReflectionRoute(
           settings.reflectionRouteId,
@@ -426,6 +430,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
         currentMarkdown: doc.contentMarkdown,
         stagingNotes: doc.stagingNotes,
         messages: delta,
+        participants,
         maxChars: settings.chatMaxChars,
       });
 
