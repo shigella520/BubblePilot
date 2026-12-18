@@ -1609,6 +1609,10 @@ export interface paths {
   "/api/v1/executions/{executionId}/retry": {
     post: {
       params: { executionId: string };
+      body: {
+        allowDuplicateDelivery?: boolean;
+        useLatestDefinition?: boolean;
+      };
       response: void;
     };
   };
@@ -1704,6 +1708,9 @@ export interface paths {
         toolOrdering?: {
           [key: string]: "chat" | "none";
         };
+        toolRiskOverrides?: {
+          [key: string]: "read" | "write" | "destructive";
+        };
       };
       response: void;
     };
@@ -1712,6 +1719,33 @@ export interface paths {
     get: {
       params: { id: string };
       query?: { file: string };
+      response: void;
+    };
+  };
+  "/api/v1/plugin-authorizations": {
+    get: {
+      query?: { pluginId?: string; workflowId?: string; chatId?: string };
+      response: void;
+    };
+    put: {
+      body: {
+        pluginId: string;
+        workflowId: string;
+        chatScope: "all" | "chat";
+        chatId?: string | null;
+        allowRead?: boolean;
+        allowWrite?: boolean;
+        allowDestructive?: boolean;
+        extraAllowedTools?: Array<string>;
+        excludedTools?: Array<string>;
+        enabled?: boolean;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/plugin-authorizations/{id}": {
+    delete: {
+      params: { id: string };
       response: void;
     };
   };

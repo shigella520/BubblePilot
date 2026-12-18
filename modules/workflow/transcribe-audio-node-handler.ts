@@ -66,7 +66,9 @@ export class TranscribeAudioNodeHandler extends BaseNodeHandler {
       });
     const [{ attachment, index }] = audio as [(typeof audio)[number]];
 
-    // Replays read stored results only; they never add a billable request.
+    // Replays reuse stored non-failed transcripts without adding a billable
+    // request; missing or failed transcripts fall through so manual retries can
+    // recover failed ASR executions.
     if (context.envelope.metadata.isReplay) {
       const stored = (
         await this.stored.listForProviderMessageIds([message.providerMessageId])
@@ -75,18 +77,18 @@ export class TranscribeAudioNodeHandler extends BaseNodeHandler {
         ?.find(
           (t) => t.providerAttachmentId === attachment.providerAttachmentId,
         );
-      if (!stored || stored.status === "failed")
-        return passThrough(node, "replay-without-transcript");
-      return this.finish(node, context, index, {
-        status: stored.status,
-        text: stored.text,
-        textKind: stored.textKind,
-        summary: {
-          origin: "reused",
-          provider: stored.provider,
-          model: stored.model,
-        },
-      });
+      if (stored && stored.status !== "failed") {
+        return this.finish(node, context, index, {
+          status: stored.status,
+          text: stored.text,
+          textKind: stored.textKind,
+          summary: {
+            origin: "reused",
+            provider: stored.provider,
+            model: stored.model,
+          },
+        });
+      }
     }
 
     let outcome: TranscriptionOutcome;

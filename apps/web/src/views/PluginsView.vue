@@ -11,7 +11,9 @@ import type { PluginListItem } from "../utils/plugin-overview";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { Plus, RefreshCw, SlidersHorizontal, UploadCloud } from "@lucide/vue";
+import PluginAuthorizationPanel from "../components/PluginAuthorizationPanel.vue";
 import PluginToolPicker from "../components/PluginToolPicker.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
 import { pluginErrorMessage, canInspectPlugin } from "../utils/plugin-feedback";
@@ -35,11 +37,15 @@ interface Skill {
   file: string;
   references: string[];
 }
+type ToolRiskTier = "read" | "write" | "destructive";
 interface Tool {
   server: string;
   hash: string;
   definition: { name: string; description: string };
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   ordering?: "chat";
+  riskTier?: ToolRiskTier;
+  riskSource?: "meta" | "annotations" | "default";
 }
 interface Package {
   name: string;
@@ -83,6 +89,7 @@ interface Detail {
     disabledSkills: string[];
     disabledTools: string[];
     toolOrdering?: Record<string, "chat" | "none">;
+    toolRiskOverrides?: Record<string, ToolRiskTier>;
   };
   references: Array<{ workflow_id: string; version: number }>;
   versions: Array<{ hash: string; package_version: string }>;
@@ -118,6 +125,18 @@ const items = ref<PluginListItem[]>([]),
 const previous = ref<Detail | null>(null);
 const autoSyncTools = ref(false);
 const toolOrdering = ref<Record<string, "chat" | "none">>({});
+const toolRiskOverrides = ref<Record<string, ToolRiskTier>>({});
+const route = useRoute();
+const router = useRouter();
+const activeTab = computed<"plugins" | "authorizations">(() =>
+  route.query.tab === "authorizations" ? "authorizations" : "plugins",
+);
+function setTab(tab: "plugins" | "authorizations") {
+  void router.replace({
+    path: route.path,
+    query: tab === "authorizations" ? { tab } : {},
+  });
+}
 /** Workflow id → name, so references show names instead of UUIDs. */
 const workflowNames = ref<Record<string, string>>({});
 const workflowReferences = computed(() => {
@@ -216,6 +235,7 @@ function reset() {
   tested.value = false;
   autoSyncTools.value = false;
   toolOrdering.value = {};
+  toolRiskOverrides.value = {};
   previous.value = null;
 }
 async function stage(file?: File) {
@@ -332,6 +352,9 @@ async function open(id: string) {
     disabledSkills.value = [...selected.value!.config.disabledSkills];
     disabledTools.value = [...selected.value!.config.disabledTools];
     toolOrdering.value = { ...(selected.value!.config.toolOrdering ?? {}) };
+    toolRiskOverrides.value = {
+      ...(selected.value!.config.toolRiskOverrides ?? {}),
+    };
     tested.value = true;
     content.value = "";
   });
@@ -448,6 +471,7 @@ async function save() {
           disabledTools: disabledTools.value,
           autoSyncTools: autoSyncTools.value,
           toolOrdering: toolOrdering.value,
+          toolRiskOverrides: toolRiskOverrides.value,
         }),
       },
     );
@@ -492,7 +516,29 @@ async function remove() {
       note="执行类工具须由管理员明确授权；插件工具预算限制每次执行加载的工具目录大小。"
     />
     <div class="admin-workspace">
-      <section id="plugins" class="admin-panel">
+      <div class="plugin-tabs" role="tablist" aria-label="插件管理视图">
+        <button
+          type="button"
+          role="tab"
+          class="plugin-tab"
+          :class="{ active: activeTab === 'plugins' }"
+          :aria-selected="activeTab === 'plugins'"
+          @click="setTab('plugins')"
+        >
+          已安装插件
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="plugin-tab"
+          :class="{ active: activeTab === 'authorizations' }"
+          :aria-selected="activeTab === 'authorizations'"
+          @click="setTab('authorizations')"
+        >
+          授权策略
+        </button>
+      </div>
+      <section v-if="activeTab === 'plugins'" id="plugins" class="admin-panel">
         <div class="panel-head">
           <div>
             <p class="card-kicker">插件</p>
@@ -539,9 +585,10 @@ async function remove() {
           />
         </div>
         <p v-if="!items.length && !busy" class="empty-cell">
-          还没有安装插件。导入后检查能力、配置服务，再授权给 AI 节点。
+          还没有安装插件。导入后检查能力、配置服务，再前往「授权策略」为工作流与聊天放行。
         </p>
       </section>
+      <PluginAuthorizationPanel v-else />
     </div>
     <AdminFormDialog
       v-if="showImport || preview || selected"
@@ -556,6 +603,7 @@ async function remove() {
         disabledTools,
         autoSyncTools,
         toolOrdering,
+        toolRiskOverrides,
         url,
         gitRef,
         directory,
@@ -736,6 +784,7 @@ async function remove() {
             :key="preview?.hash ?? selected?.id"
             v-model="approved"
             v-model:ordering="toolOrdering"
+            v-model:risk-overrides="toolRiskOverrides"
             :tools="tools"
             :disabled="busy"
           />
@@ -869,6 +918,34 @@ async function remove() {
   </main>
 </template>
 <style scoped>
+.plugin-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-self: start;
+  width: fit-content;
+  gap: var(--bubblepilot-space-1);
+  padding: var(--bubblepilot-space-1);
+  border-radius: 14px;
+  border: 1px solid var(--bubblepilot-line-strong);
+  background: var(--bubblepilot-surface-subtle);
+  margin-bottom: var(--bubblepilot-space-4);
+}
+.plugin-tab {
+  border: 0;
+  background: transparent;
+  color: var(--bubblepilot-muted);
+  font: inherit;
+  font-size: var(--bubblepilot-text-md);
+  font-weight: 600;
+  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-4);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.plugin-tab.active {
+  background: var(--bubblepilot-surface);
+  color: var(--bubblepilot-text);
+  box-shadow: var(--bubblepilot-shadow-soft);
+}
 .plugin-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1010,6 +1087,32 @@ async function remove() {
   text-align: left;
 }
 @media (max-width: 640px) {
+  .plugin-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--bubblepilot-space-1);
+    padding: var(--bubblepilot-space-1);
+    border-radius: 14px;
+    border: 1px solid var(--bubblepilot-line-strong);
+    background: var(--bubblepilot-surface-subtle);
+    margin-bottom: var(--bubblepilot-space-4);
+  }
+  .plugin-tab {
+    border: 0;
+    background: transparent;
+    color: var(--bubblepilot-muted);
+    font: inherit;
+    font-size: var(--bubblepilot-text-md);
+    font-weight: 600;
+    padding: var(--bubblepilot-space-2) var(--bubblepilot-space-4);
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .plugin-tab.active {
+    background: var(--bubblepilot-surface);
+    color: var(--bubblepilot-text);
+    box-shadow: var(--bubblepilot-shadow-soft);
+  }
   .plugin-actions {
     flex-wrap: wrap;
   }

@@ -2,11 +2,16 @@ import { z } from "zod";
 import type { HttpRouteKit } from "../shared/http-route.js";
 import type { PluginService } from "./plugin-service.js";
 import {
+  pluginAuthorizationQuerySchema,
+  pluginAuthorizationUpsertSchema,
+} from "./plugin-authorization.js";
+import {
   connectionSchema,
   importSchema,
   pluginError,
   pluginLimits,
   pluginRuntimeSettingsSchema,
+  toolRiskTierSchema,
 } from "./plugin-types.js";
 
 const connections = z.record(z.string(), connectionSchema);
@@ -43,6 +48,8 @@ const pluginConfigureBodySchema = z
     autoSyncTools: z.boolean().optional(),
     // `server/tool` -> "chat" (wait for earlier requests) or "none".
     toolOrdering: z.record(z.string(), z.enum(["chat", "none"])).optional(),
+    // `server/tool` -> administrator override of tool risk tier.
+    toolRiskOverrides: z.record(z.string(), toolRiskTierSchema).optional(),
   })
   .strict();
 const pluginUninstallBodySchema = z.object({
@@ -236,6 +243,7 @@ export function registerPluginRoutes(
         r.body.disabledTools,
         r.body.autoSyncTools,
         r.body.toolOrdering,
+        r.body.toolRiskOverrides,
       ),
     }),
   });
@@ -247,6 +255,42 @@ export function registerPluginRoutes(
     schema: { params: pluginIdParamsSchema, body: pluginUninstallBodySchema },
     handler: async (r) => {
       await service.remove(r.params.id, r.body.expectedVersion);
+      return { data: { deleted: true } };
+    },
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugin-authorizations",
+    access: "admin",
+    schema: { querystring: pluginAuthorizationQuerySchema },
+    handler: async (r) => ({
+      data: await service.listAuthorizations(r.query),
+    }),
+  });
+  kit.route({
+    method: "put",
+    url: "/api/v1/plugin-authorizations",
+    access: "sensitive",
+    audit: {
+      action: "plugin.authorization.upsert",
+      targetType: "plugin-authorization",
+    },
+    schema: { body: pluginAuthorizationUpsertSchema },
+    handler: async (r) => ({
+      data: await service.upsertAuthorization(r.body),
+    }),
+  });
+  kit.route({
+    method: "delete",
+    url: "/api/v1/plugin-authorizations/:id",
+    access: "sensitive",
+    audit: {
+      action: "plugin.authorization.delete",
+      targetType: "plugin-authorization",
+    },
+    schema: { params: pluginIdParamsSchema },
+    handler: async (r) => {
+      await service.deleteAuthorization(r.params.id);
       return { data: { deleted: true } };
     },
   });

@@ -6,6 +6,7 @@ COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server/package.json ./plugins/opensandbox/server/package.json
 COPY plugins/image-gen/server/package.json ./plugins/image-gen/server/package.json
+COPY plugins/moviepilot/server/package.json ./plugins/moviepilot/server/package.json
 COPY plugins/home-assistant/server ./plugins/home-assistant/server
 RUN pnpm install --frozen-lockfile --filter @bubblepilot/home-assistant-mcp...
 RUN pnpm --dir plugins/home-assistant/server build
@@ -20,6 +21,7 @@ COPY apps/web/package.json ./apps/web/package.json
 COPY plugins/opensandbox/server/package.json ./plugins/opensandbox/server/package.json
 COPY plugins/image-gen/server/package.json ./plugins/image-gen/server/package.json
 COPY plugins/home-assistant/server/package.json ./plugins/home-assistant/server/package.json
+COPY plugins/moviepilot/server/package.json ./plugins/moviepilot/server/package.json
 RUN pnpm install --prod --frozen-lockfile --filter @bubblepilot/home-assistant-mcp...
 COPY --from=build /app/plugins/home-assistant/server/dist ./plugins/home-assistant/server/dist
 USER node

@@ -11,6 +11,7 @@ import type {
 } from "../archive/index.js";
 import {
   BoundedExecutionGate,
+  WorkflowCapacityError,
   type WorkflowGateStatus,
 } from "./execution-gate.js";
 import { matchTrigger } from "./trigger-matcher.js";
@@ -23,6 +24,7 @@ import { WorkflowExecutionError } from "./workflow-errors.js";
 import type {
   ExecutionCloseResult,
   ExecutionRecoveryClaim,
+  ManualRetryOptions,
   TriggerBinding,
   WorkflowExecutionRecord,
   WorkflowRepository,
@@ -61,6 +63,7 @@ export interface MessageAutomation {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim>;
   closeExecution(executionId: string): Promise<ExecutionCloseResult>;
   closeRecoveryQueue(): Promise<{ closedCount: number }>;
@@ -121,6 +124,7 @@ function replyTriggerEnabled(binding: TriggerBinding): boolean {
 export class WorkflowEngine implements MessageAutomation {
   private readonly gate: BoundedExecutionGate;
   private readonly timeZone: string;
+  private readonly backgroundRetries = new Set<Promise<void>>();
 
   constructor(
     private readonly repository: WorkflowRepository,
@@ -140,8 +144,11 @@ export class WorkflowEngine implements MessageAutomation {
     this.timeZone = options.timeZone ?? runtimeTimeZone();
   }
 
-  close(): Promise<void> {
-    return this.gate.close();
+  async close(): Promise<void> {
+    await this.gate.close();
+    if (this.backgroundRetries.size > 0) {
+      await Promise.allSettled([...this.backgroundRetries]);
+    }
   }
 
   async handleMessage(
@@ -319,6 +326,7 @@ export class WorkflowEngine implements MessageAutomation {
     executionId: string,
     correlationId: string,
     staleRetryBefore: Date,
+    options?: ManualRetryOptions,
   ): Promise<ExecutionRecoveryClaim> {
     const source = await this.repository.getExecution(executionId);
     if (isScheduledTaskEvent(source?.triggerEvent))
@@ -341,18 +349,38 @@ export class WorkflowEngine implements MessageAutomation {
             source.provider,
             source.providerChatId,
           );
-    return this.gate.run(async () => {
-      const claim = await this.repository.createManualRetry(
-        executionId,
-        correlationId,
-        staleRetryBefore,
-      );
-      if (claim.status !== "created") {
-        return claim;
-      }
-      await this.run(claim.execution, claim.trigger, claim.envelope);
+    const claim = await this.repository.createManualRetry(
+      executionId,
+      correlationId,
+      staleRetryBefore,
+      options,
+    );
+    if (claim.status !== "created") {
       return claim;
-    }, isolationKey);
+    }
+    const task = this.gate
+      .run(
+        () => this.run(claim.execution, claim.trigger, claim.envelope),
+        isolationKey,
+        claim.envelope.message.providerMessageId,
+      )
+      .catch(async (error: unknown) => {
+        const failure =
+          error instanceof WorkflowCapacityError
+            ? { code: error.code, summary: error.message }
+            : (() => {
+                const wrapped = safeError(error);
+                return { code: wrapped.code, summary: wrapped.message };
+              })();
+        await this.repository
+          .finishExecution(claim.execution.id, "failed", failure)
+          .catch(() => undefined);
+      })
+      .finally(() => {
+        this.backgroundRetries.delete(task);
+      });
+    this.backgroundRetries.add(task);
+    return claim;
   }
 
   closeRecoveryQueue(): Promise<{ closedCount: number }> {

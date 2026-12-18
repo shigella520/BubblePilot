@@ -25,6 +25,12 @@ import { importGit, unpackZip } from "./plugin-storage.js";
 import { packageDirectories, parsePluginPackage } from "./plugin-package.js";
 import { PluginMcp } from "./plugin-mcp.js";
 import {
+  resolveScopeAuthorizations,
+  type PluginAuthorizationChatScope,
+  type PluginAuthorizationRule,
+  type PluginAuthorizationUpsertInput,
+} from "./plugin-authorization.js";
+import {
   pluginError,
   pluginLimits,
   type PluginPackage,
@@ -32,6 +38,7 @@ import {
   type InstalledPlugin,
   type Connection,
   type ApprovedTool,
+  type ToolRiskTier,
 } from "./plugin-types.js";
 interface PluginListRow {
   id: string;
@@ -254,11 +261,17 @@ export class PluginService {
         "v.source",
         "v.encrypted_config",
         sql<string[] | null>`v.metadata->'pendingReview'`.as("pending_review"),
-        sql<number>`(SELECT count(*)::int FROM workflows w
-         WHERE w.status='active' AND w.deleted_at IS NULL AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(w.definition->'nodes') node
-           WHERE node->>'type'='ai-chat'
-             AND (node->'config'->'pluginIds') @> jsonb_build_array(p.id::text)
+        sql<number>`(SELECT count(DISTINCT w.id)::int FROM workflows w
+         WHERE w.status='active' AND w.deleted_at IS NULL AND (
+           EXISTS (
+             SELECT 1 FROM plugin_authorizations pa
+             WHERE pa.plugin_id = p.id AND pa.workflow_id = w.id AND pa.enabled = TRUE
+           )
+           OR EXISTS (
+             SELECT 1 FROM jsonb_array_elements(w.definition->'nodes') node
+             WHERE node->>'type'='ai-chat'
+               AND (node->'config'->'pluginIds') @> jsonb_build_array(p.id::text)
+           )
          ))`.as("active_workflow_count"),
       ])
       .orderBy("p.name")
@@ -468,6 +481,7 @@ export class PluginService {
         ? { autoSyncTools: previous.config.autoSyncTools }
         : {}),
       ...orderingFor(tools, previous?.config.toolOrdering),
+      ...riskOverridesFor(tools, previous?.config.toolRiskOverrides),
     };
     await this.storage.save(pkg);
     const installedId = await this.db.transaction().execute(async (trx) => {
@@ -606,6 +620,7 @@ export class PluginService {
     disabledTools: string[],
     autoSyncTools?: boolean,
     toolOrdering?: Record<string, "chat" | "none">,
+    toolRiskOverrides?: Record<string, ToolRiskTier>,
   ) {
     const p = await this.get(id);
     for (const [name, c] of Object.entries(connections))
@@ -640,15 +655,25 @@ export class PluginService {
         disabledTools,
         autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
         ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
+        ...riskOverridesFor(
+          tools,
+          toolRiskOverrides ?? p.config.toolRiskOverrides,
+        ),
       },
     });
   }
   /**
-   * True when a non-deleted workflow's published version binds the plugin on
-   * an AI node. Inactive workflows count: reactivating them must not fail.
+   * True when a non-deleted workflow binds the plugin via `plugin_authorizations`
+   * or legacy node `pluginIds`. Inactive workflows count: reactivating them must not fail.
    */
   private async inUse(id: string) {
     const result = await sql<{ used: boolean }>`SELECT EXISTS (
+         SELECT 1 FROM plugin_authorizations pa
+         JOIN workflows w ON w.id = pa.workflow_id
+         WHERE pa.plugin_id = ${id}::uuid
+           AND pa.enabled = TRUE
+           AND w.deleted_at IS NULL
+       ) OR EXISTS (
          SELECT 1 FROM workflows w
          WHERE w.deleted_at IS NULL AND EXISTS (
            SELECT 1 FROM jsonb_array_elements(w.definition->'nodes') node
@@ -657,6 +682,237 @@ export class PluginService {
          )
        ) AS used`.execute(this.db);
     return result.rows[0]?.used ?? false;
+  }
+
+  async listAuthorizations(filter?: {
+    pluginId?: string | undefined;
+    workflowId?: string | undefined;
+    chatId?: string | undefined;
+  }): Promise<PluginAuthorizationRule[]> {
+    const conditions: ReturnType<typeof sql>[] = [sql`w.deleted_at IS NULL`];
+    if (filter?.pluginId)
+      conditions.push(sql`pa.plugin_id = ${filter.pluginId}::uuid`);
+    if (filter?.workflowId)
+      conditions.push(sql`pa.workflow_id = ${filter.workflowId}::uuid`);
+    if (filter?.chatId)
+      conditions.push(
+        sql`(pa.chat_id = ${filter.chatId}::uuid OR pa.chat_scope = 'all')`,
+      );
+    const whereClause = sql.join(conditions, sql` AND `);
+    const result = await sql<{
+      id: string;
+      plugin_id: string;
+      workflow_id: string;
+      chat_scope: PluginAuthorizationChatScope;
+      chat_id: string | null;
+      allow_read: boolean;
+      allow_write: boolean;
+      allow_destructive: boolean;
+      extra_allowed_tools: unknown;
+      excluded_tools: unknown;
+      enabled: boolean;
+      created_at: Date;
+      updated_at: Date;
+      plugin_name: string;
+      workflow_name: string;
+      chat_display_name: string | null;
+    }>`SELECT
+        pa.id,
+        pa.plugin_id,
+        pa.workflow_id,
+        pa.chat_scope,
+        pa.chat_id,
+        pa.allow_read,
+        pa.allow_write,
+        pa.allow_destructive,
+        pa.extra_allowed_tools,
+        pa.excluded_tools,
+        pa.enabled,
+        pa.created_at,
+        pa.updated_at,
+        p.name AS plugin_name,
+        w.name AS workflow_name,
+        COALESCE(NULLIF(BTRIM(c.display_name), ''), c.provider_chat_id) AS chat_display_name
+      FROM plugin_authorizations pa
+      JOIN plugins p ON p.id = pa.plugin_id
+      JOIN workflows w ON w.id = pa.workflow_id
+      LEFT JOIN chats c ON c.id = pa.chat_id AND c.deleted_at IS NULL
+      WHERE ${whereClause}
+      ORDER BY p.name ASC, w.name ASC, pa.chat_scope ASC, pa.created_at ASC`.execute(
+      this.db,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      pluginId: row.plugin_id,
+      workflowId: row.workflow_id,
+      chatScope: row.chat_scope,
+      chatId: row.chat_id,
+      allowRead: row.allow_read,
+      allowWrite: row.allow_write,
+      allowDestructive: row.allow_destructive,
+      extraAllowedTools: Array.isArray(row.extra_allowed_tools)
+        ? row.extra_allowed_tools.filter(
+            (v): v is string => typeof v === "string",
+          )
+        : [],
+      excludedTools: Array.isArray(row.excluded_tools)
+        ? row.excluded_tools.filter((v): v is string => typeof v === "string")
+        : [],
+      enabled: row.enabled,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+      pluginName: row.plugin_name,
+      workflowName: row.workflow_name,
+      chatDisplayName: row.chat_display_name,
+    }));
+  }
+
+  async upsertAuthorization(
+    input: PluginAuthorizationUpsertInput,
+  ): Promise<PluginAuthorizationRule> {
+    await this.get(input.pluginId);
+    const workflow = await sql<{
+      id: string;
+    }>`SELECT id FROM workflows WHERE id = ${input.workflowId}::uuid AND deleted_at IS NULL`.execute(
+      this.db,
+    );
+    if (!workflow.rows[0]) {
+      throw new ApplicationError(
+        "WORKFLOW_NOT_FOUND",
+        "目标工作流不存在或已删除。",
+        404,
+      );
+    }
+    const chatId = input.chatScope === "chat" ? (input.chatId ?? null) : null;
+    if (chatId !== null) {
+      const chat = await sql<{
+        id: string;
+      }>`SELECT id FROM chats WHERE id = ${chatId}::uuid AND deleted_at IS NULL`.execute(
+        this.db,
+      );
+      if (!chat.rows[0]) {
+        throw new ApplicationError(
+          "CHAT_NOT_FOUND",
+          "目标聊天不存在或已删除。",
+          404,
+        );
+      }
+    }
+    const extraAllowed = [...new Set(input.extraAllowedTools)];
+    const excluded = [...new Set(input.excludedTools)];
+    const id = randomUUID();
+    const saved = await sql<{ id: string }>`INSERT INTO plugin_authorizations (
+        id,
+        plugin_id,
+        workflow_id,
+        chat_scope,
+        chat_id,
+        allow_read,
+        allow_write,
+        allow_destructive,
+        extra_allowed_tools,
+        excluded_tools,
+        enabled
+      ) VALUES (
+        ${id}::uuid,
+        ${input.pluginId}::uuid,
+        ${input.workflowId}::uuid,
+        ${input.chatScope},
+        ${chatId}::uuid,
+        ${input.allowRead},
+        ${input.allowWrite},
+        ${input.allowDestructive},
+        ${JSON.stringify(extraAllowed)}::jsonb,
+        ${JSON.stringify(excluded)}::jsonb,
+        ${input.enabled}
+      )
+      ON CONFLICT (
+        plugin_id,
+        workflow_id,
+        chat_scope,
+        COALESCE(chat_id, '00000000-0000-0000-0000-000000000000'::uuid)
+      )
+      DO UPDATE SET
+        allow_read = EXCLUDED.allow_read,
+        allow_write = EXCLUDED.allow_write,
+        allow_destructive = EXCLUDED.allow_destructive,
+        extra_allowed_tools = EXCLUDED.extra_allowed_tools,
+        excluded_tools = EXCLUDED.excluded_tools,
+        enabled = EXCLUDED.enabled,
+        updated_at = NOW()
+      RETURNING id`.execute(this.db);
+    const savedId = saved.rows[0]?.id ?? id;
+    const all = await this.listAuthorizations({
+      pluginId: input.pluginId,
+      workflowId: input.workflowId,
+    });
+    const found = all.find((r) => r.id === savedId);
+    if (!found) pluginError("AUTHORIZATION_NOT_FOUND", 404);
+    return found;
+  }
+
+  async deleteAuthorization(id: string): Promise<void> {
+    const deleted = await this.db
+      .deleteFrom("plugin_authorizations")
+      .where("id", "=", id)
+      .returning("id")
+      .executeTakeFirst();
+    if (!deleted) pluginError("AUTHORIZATION_NOT_FOUND", 404);
+  }
+
+  async listAuthorizedPluginIdsForWorkflow(
+    workflowId: string,
+  ): Promise<string[]> {
+    const result = await sql<{ plugin_id: string }>`SELECT DISTINCT pa.plugin_id
+      FROM plugin_authorizations pa
+      JOIN plugins p ON p.id = pa.plugin_id
+      WHERE pa.workflow_id = ${workflowId}::uuid
+        AND pa.enabled = TRUE
+        AND p.enabled = TRUE`.execute(this.db);
+    return result.rows.map((r) => r.plugin_id);
+  }
+
+  async resolveAuthorizedPluginsForScope(
+    workflowId: string,
+    providerChatId: string,
+  ): Promise<{
+    plugins: InstalledPlugin[];
+    allowedToolsByPlugin: Map<string, Set<string>>;
+  }> {
+    const chatRow = await sql<{ id: string }>`SELECT id FROM chats
+      WHERE provider = 'bluebubbles'
+        AND provider_chat_id = ${providerChatId}
+        AND deleted_at IS NULL
+      LIMIT 1`.execute(this.db);
+    const chatId = chatRow.rows[0]?.id ?? null;
+    const rules = await this.listAuthorizations({ workflowId });
+    if (rules.length === 0) {
+      return { plugins: [], allowedToolsByPlugin: new Map() };
+    }
+    const candidatePluginIds = [...new Set(rules.map((r) => r.pluginId))];
+    const loadedPlugins: InstalledPlugin[] = [];
+    for (const pluginId of candidatePluginIds) {
+      try {
+        const plugin = await this.get(pluginId);
+        if (plugin.enabled) loadedPlugins.push(plugin);
+      } catch {
+        // Ignore uninstalled or broken plugins when resolving scope.
+      }
+    }
+    const resolved = resolveScopeAuthorizations(
+      loadedPlugins,
+      rules,
+      workflowId,
+      chatId,
+    );
+    const allowedToolsByPlugin = new Map<string, Set<string>>();
+    for (const item of resolved) {
+      allowedToolsByPlugin.set(item.plugin.id, item.allowedToolKeys);
+    }
+    return {
+      plugins: resolved.map((r) => r.plugin),
+      allowedToolsByPlugin,
+    };
   }
   async runtimeSettings() {
     const row = await this.db
@@ -903,4 +1159,17 @@ function orderingFor(
     Object.entries(choices).filter(([key]) => known.has(key)),
   );
   return Object.keys(kept).length ? { toolOrdering: kept } : {};
+}
+
+/** Keeps administrator risk-tier overrides of tools that are still approved. */
+function riskOverridesFor(
+  tools: readonly ApprovedTool[],
+  choices: Record<string, ToolRiskTier> | undefined,
+): { toolRiskOverrides?: Record<string, ToolRiskTier> } {
+  if (!choices) return {};
+  const known = new Set(tools.map((t) => `${t.server}/${t.definition.name}`));
+  const kept = Object.fromEntries(
+    Object.entries(choices).filter(([key]) => known.has(key)),
+  );
+  return Object.keys(kept).length ? { toolRiskOverrides: kept } : {};
 }

@@ -1,5 +1,5 @@
 import { digest } from "./plugin-package.js";
-import type { ApprovedTool } from "./plugin-types.js";
+import { isRiskUpgrade, type ApprovedTool } from "./plugin-types.js";
 
 /** Object order is not JSON Schema semantics; array order and schema values are retained. */
 export function canonicalToolValue(value: unknown): unknown {
@@ -24,6 +24,7 @@ function contract(tool: ApprovedTool) {
     // Declared only when present, so tools without it keep their approval;
     // adding, changing or removing it is reviewed like any contract change.
     ...(tool.ordering ? { ordering: tool.ordering } : {}),
+    ...(tool.riskTier ? { riskTier: tool.riskTier } : {}),
     // Binary transport metadata (attachmentTransferVersion, fileExportVersion,
     // exportFileTypes, transportKind, required tool sets) is independently bound
     // on workflow nodes and re-checked against both saved approval and live MCP
@@ -328,10 +329,20 @@ export function compareTools(
     if (result.kind === "format") result.paths = ["/format"];
     return result;
   }
+  if (old.riskTier === undefined && next.riskTier !== undefined) {
+    const { riskTier: _omittedRiskTier, ...withoutRiskTier } = next;
+    void _omittedRiskTier;
+    if (toolContractHash(withoutRiskTier) === result.before) {
+      result.kind = "format";
+      result.paths = ["/riskTier"];
+      return result;
+    }
+  }
   if (
     old.server !== next.server ||
     old.definition.name !== next.definition.name ||
     (old.ordering ?? null) !== (next.ordering ?? null) ||
+    isRiskUpgrade(old.riskTier, next.riskTier) ||
     (old.transportWorkspacePrefix ?? null) !==
       (next.transportWorkspacePrefix ?? null) ||
     !equal(old.attachmentMimeTypes ?? null, next.attachmentMimeTypes ?? null)

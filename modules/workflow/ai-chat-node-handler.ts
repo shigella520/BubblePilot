@@ -725,13 +725,16 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         // report published as a share page); the scheduled instruction limits
         // them to tools the task content explicitly asks for.
         pluginIds: node.config.pluginIds ?? [],
+        pluginScope: {
+          workflowId: context.workflowId,
+          providerChatId: context.envelope.chat.providerChatId,
+        },
         ...((node.config.imageReply?.enabled ||
           node.config.imageGeneration?.enabled) &&
         !scheduled &&
         !idleDecision &&
         context.envelope.message &&
-        !context.envelope.message.isFromMe &&
-        !context.envelope.metadata.isReplay
+        !context.envelope.message.isFromMe
           ? {
               imageReplyInput: {
                 ...(node.config.imageReply?.enabled
@@ -749,8 +752,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         ...((node.config.attachmentHandling?.enabled ||
           node.config.imageGeneration?.enabled) &&
         context.envelope.message &&
-        !context.envelope.message.isFromMe &&
-        !context.envelope.metadata.isReplay
+        !context.envelope.message.isFromMe
           ? {
               attachmentInput: {
                 ...(node.config.attachmentHandling?.enabled

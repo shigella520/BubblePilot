@@ -76,6 +76,14 @@ function executionRecoveryError(
       "EXECUTION_RECOVERY_ALREADY_CREATED",
       "A recovery execution has already been created for this execution.",
     ],
+    "recovery-already-running": [
+      "EXECUTION_RECOVERY_ALREADY_RUNNING",
+      "A recovery execution for this execution is still running.",
+    ],
+    "workflow-unavailable": [
+      "EXECUTION_WORKFLOW_UNAVAILABLE",
+      "The workflow is deleted or unavailable for re-execution with the latest definition.",
+    ],
     "source-message-unavailable": [
       "EXECUTION_SOURCE_UNAVAILABLE",
       "The locked source message or workflow version is unavailable.",
@@ -635,6 +643,13 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     },
   });
 
+  const retryBodySchema = z
+    .object({
+      allowDuplicateDelivery: z.boolean().optional(),
+      useLatestDefinition: z.boolean().optional(),
+    })
+    .strict();
+
   ctx.kit.route({
     method: "post",
     url: "/api/v1/executions/:executionId/retry",
@@ -642,10 +657,23 @@ export function registerExecutionRoutes(ctx: AppRouteContext): void {
     audit: { action: "execution.retry", targetType: "workflow-execution" },
     schema: { params: executionParametersSchema },
     handler: async (request, reply) => {
+      const parsedBody =
+        request.body === undefined || request.body === null
+          ? {}
+          : retryBodySchema.parse(request.body);
+      const retryOptions = {
+        ...(parsedBody.allowDuplicateDelivery !== undefined
+          ? { allowDuplicateDelivery: parsedBody.allowDuplicateDelivery }
+          : {}),
+        ...(parsedBody.useLatestDefinition !== undefined
+          ? { useLatestDefinition: parsedBody.useLatestDefinition }
+          : {}),
+      };
       const result = await options.workflow?.engine.retryExecution(
         request.params.executionId,
         request.id,
         new Date(Date.now() - config.staleRetrySeconds * 1_000),
+        retryOptions,
       );
       if (result === undefined) {
         throw new ApplicationError(

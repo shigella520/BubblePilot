@@ -34,6 +34,7 @@ jobs:
       build_opensandbox_mcp: ${{ steps.filter.outputs.build_opensandbox_mcp }}
       build_image_gen_mcp: ${{ steps.filter.outputs.build_image_gen_mcp }}
       build_home_assistant_mcp: ${{ steps.filter.outputs.build_home_assistant_mcp }}
+      build_moviepilot_mcp: ${{ steps.filter.outputs.build_moviepilot_mcp }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +62,7 @@ jobs:
             write_out build_opensandbox_mcp false
             write_out build_image_gen_mcp false
             write_out build_home_assistant_mcp false
+            write_out build_moviepilot_mcp false
             exit 0
           fi
 
@@ -71,6 +73,7 @@ jobs:
             write_out build_opensandbox_mcp true
             write_out build_image_gen_mcp true
             write_out build_home_assistant_mcp true
+            write_out build_moviepilot_mcp true
             exit 0
           fi
 
@@ -120,6 +123,12 @@ jobs:
             write_out build_home_assistant_mcp true
           else
             write_out build_home_assistant_mcp false
+          fi
+
+          if has_match '^(plugins/moviepilot/server/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'; then
+            write_out build_moviepilot_mcp true
+          else
+            write_out build_moviepilot_mcp false
           fi
 
           if printf '%s\n' "$CHANGED" | grep -E '.' | grep -Evq '^(doc/|README(\.[^/]+)?\.md$|\.github/)'; then
@@ -198,6 +207,7 @@ jobs:
           docker compose --env-file plugins/opensandbox/deploy/.env.example -f plugins/opensandbox/deploy/compose.yaml config --quiet
           docker compose --env-file plugins/image-gen/deploy/.env.example -f plugins/image-gen/deploy/compose.yaml config --quiet
           docker compose --env-file plugins/home-assistant/deploy/.env.example -f plugins/home-assistant/deploy/compose.yaml config --quiet
+          docker compose --env-file plugins/moviepilot/deploy/.env.example -f plugins/moviepilot/deploy/compose.yaml config --quiet
 
       - name: Build sandbox adapter image
         if: needs.changes.outputs.build_opensandbox_mcp == 'true'
@@ -210,6 +220,10 @@ jobs:
       - name: Build Home Assistant read-only adapter image
         if: needs.changes.outputs.build_home_assistant_mcp == 'true'
         run: docker build -f plugins/home-assistant/server/Dockerfile -t bubblepilot-home-assistant-mcp:ci .
+
+      - name: Build MoviePilot adapter image
+        if: needs.changes.outputs.build_moviepilot_mcp == 'true'
+        run: docker build -f plugins/moviepilot/server/Dockerfile -t bubblepilot-moviepilot-mcp:ci .
 
   sandbox-runtime:
     needs: [changes]

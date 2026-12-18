@@ -54,6 +54,11 @@ export class PluginSession {
   constructor(
     private readonly service: PluginService,
     private readonly plugins: InstalledPlugin[],
+    private readonly allowedToolsByPlugin?: ReadonlyMap<
+      string,
+      ReadonlySet<string>
+    >,
+    private readonly recheckScope?: () => Promise<Map<string, Set<string>>>,
   ) {}
   static async create(service: PluginService, ids: string[]) {
     if (ids.length > pluginLimits.plugins) pluginError("TOO_MANY_PLUGINS");
@@ -61,6 +66,31 @@ export class PluginSession {
     return new PluginSession(
       service,
       await Promise.all([...new Set(ids)].map((id) => service.get(id))),
+    );
+  }
+  static async createForScope(
+    service: PluginService,
+    workflowId: string,
+    providerChatId: string,
+  ): Promise<PluginSession | null> {
+    const resolved = await service.resolveAuthorizedPluginsForScope(
+      workflowId,
+      providerChatId,
+    );
+    if (resolved.plugins.length === 0) return null;
+    if (resolved.plugins.length > pluginLimits.plugins)
+      pluginError("TOO_MANY_PLUGINS");
+    return new PluginSession(
+      service,
+      resolved.plugins,
+      resolved.allowedToolsByPlugin,
+      async () =>
+        (
+          await service.resolveAuthorizedPluginsForScope(
+            workflowId,
+            providerChatId,
+          )
+        ).allowedToolsByPlugin,
     );
   }
   snapshot() {
@@ -119,6 +149,13 @@ export class PluginSession {
         digest(pinned.config.connections[tool.server]) !==
           digest(p.config.connections[tool.server])
       )
+        pluginError("PERMISSION_REVOKED", 403);
+    }
+    if (this.recheckScope) {
+      const latest = await this.recheckScope();
+      const allowed = latest.get(p.id);
+      if (!allowed) pluginError("PERMISSION_REVOKED", 403);
+      if (tool && !allowed.has(`${tool.server}/${tool.definition.name}`))
         pluginError("PERMISSION_REVOKED", 403);
     }
   }
@@ -558,19 +595,19 @@ export class PluginSession {
             this.results.access(args, search, ctx.maxOutputCharacters),
         );
     }
-    for (const p of this.plugins)
+    for (const p of this.plugins) {
+      const allowedForPlugin = this.allowedToolsByPlugin?.get(p.id);
       for (const tool of p.config.tools) {
+        const toolKey = `${tool.server}/${tool.definition.name}`;
+        if (allowedForPlugin !== undefined && !allowedForPlugin.has(toolKey))
+          continue;
         if (
-          p.config.disabledTools.includes(
-            `${tool.server}/${tool.definition.name}`,
-          ) ||
-          (p.pendingReview?.includes(
-            `${tool.server}/${tool.definition.name}`,
-          ) &&
+          p.config.disabledTools.includes(toolKey) ||
+          (p.pendingReview?.includes(toolKey) &&
             p.toolSyncHistory?.some((record) =>
               record.changes.some(
                 (change) =>
-                  change.tool === `${tool.server}/${tool.definition.name}` &&
+                  change.tool === toolKey &&
                   change.kind === "review" &&
                   change.before === toolContractHash(tool),
               ),
@@ -680,6 +717,7 @@ export class PluginSession {
           toolOrdered(p.config, tool),
         );
       }
+    }
   }
   async close() {
     this.closed = true;

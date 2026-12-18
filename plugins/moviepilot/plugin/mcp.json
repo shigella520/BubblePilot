@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "moviepilot": {
+      "type": "streamable-http",
+      "url": "http://moviepilot-mcp:8080/mcp",
+      "headers": {
+        "Authorization": "${MP_MCP_TOKEN}"
+      }
+    }
+  }
+}

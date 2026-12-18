@@ -475,6 +475,7 @@ onMounted(load);
     <section v-else-if="!busy" class="workflow-canvas-main">
       <WorkflowEditor
         :blocks="blocks"
+        :workflow-id="isNew ? '' : workflowId"
         :workflow-name="workflowName"
         :definition="definition"
         :save-label="workflowStatus === 'active' ? '保存并发布' : '保存'"

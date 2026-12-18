@@ -3809,15 +3809,26 @@ paths:
   /api/v1/executions/{executionId}/retry:
     post:
       operationId: retryExecution
-      description: 创建关联原执行的新恢复执行；retrying 只有超过 STALE_RETRY_SECONDS 后才允许恢复，未知、发送中或已确认的出站结果禁止重发。
+      description: 创建关联原执行的新恢复或重新执行；retrying 只有超过 STALE_RETRY_SECONDS 后才允许恢复，未知或发送中的出站结果始终禁止重发。默认阻断已确认出站与重复恢复；显式传入 allowDuplicateDelivery=true 时允许对已结束消息执行（含 succeeded/已重试记录）再次执行，useLatestDefinition=true 使用工作流当前已发布定义；并发进行中的恢复执行始终拦截。
       security:
         - bearerAuth: []
         - sessionAuth: []
       parameters:
         - $ref: "#/components/parameters/ExecutionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allowDuplicateDelivery:
+                  type: boolean
+                useLatestDefinition:
+                  type: boolean
       responses:
         "201":
-          description: 新恢复执行已创建并完成当前进程内调度；返回与执行详情接口一致的节点、Provider Attempt 和出站轨迹。
+          description: 新恢复执行已创建并提交至后台进程内执行队列（不阻塞 HTTP 请求）；立即返回与执行详情接口一致的当前状态（通常为 created 或 running）。
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -4117,6 +4128,10 @@ paths:
                   type: object
                   additionalProperties: { enum: [chat, none] }
                   description: 'Administrator override per `server/tool`: `chat` makes calls wait for earlier requests of the same chat lane to finish, `none` disables the server''s `_meta["bubblepilot/ordering"]` declaration. Absent retains saved choices; entries for unapproved tools are dropped.'
+                toolRiskOverrides:
+                  type: object
+                  additionalProperties: { enum: [read, write, destructive] }
+                  description: "Administrator risk-tier override per `server/tool` (`read`, `write`, or `destructive`). Absent retains saved choices; entries for unapproved tools are dropped."
       responses:
         "200":
           description: Operation result in data envelope
@@ -4154,6 +4169,86 @@ paths:
           description: Permission or sensitive verification required
         "409":
           description: Version conflict, dependency unavailable or approval changed
+  /api/v1/plugin-authorizations:
+    get:
+      operationId: listPluginAuthorizations
+      summary: List multi-dimensional plugin authorization rules
+      description: Administrator authentication required. Returns plugin authorization rules across workflows and chats.
+      parameters:
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string, format: uuid }
+        - in: query
+          name: workflowId
+          required: false
+          schema: { type: string, format: uuid }
+        - in: query
+          name: chatId
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Authorization rules in data envelope
+        "401":
+          description: Administrator authentication required
+    put:
+      operationId: upsertPluginAuthorization
+      summary: Create or update a plugin authorization rule
+      description: Administrator authentication and sensitive verification required. Chat-scoped rules override workflow-wide all-chat rules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pluginId, workflowId, chatScope]
+              additionalProperties: false
+              properties:
+                pluginId: { type: string, format: uuid }
+                workflowId: { type: string, format: uuid }
+                chatScope: { type: string, enum: [all, chat] }
+                chatId: { type: string, format: uuid, nullable: true }
+                allowRead: { type: boolean, default: true }
+                allowWrite: { type: boolean, default: false }
+                allowDestructive: { type: boolean, default: false }
+                extraAllowedTools:
+                  type: array
+                  items: { type: string }
+                excludedTools:
+                  type: array
+                  items: { type: string }
+                enabled: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Saved authorization rule in data envelope
+        "400":
+          description: Invalid authorization payload
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Target plugin, workflow, or chat not found
+  /api/v1/plugin-authorizations/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: deletePluginAuthorization
+      summary: Delete a plugin authorization rule
+      description: Administrator authentication and sensitive verification required.
+      responses:
+        "200":
+          description: Deleted indicator in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Authorization rule not found
 
 components:
   securitySchemes:

@@ -195,10 +195,15 @@ async function closeRecoveryQueue() {
 async function recover(action: "retry" | "close") {
   if (detail.value === null || !session.sensitiveActive || recoveryBusy.value)
     return;
+  const isRerun =
+    ["succeeded", "skipped", "closed"].includes(detail.value.status) ||
+    detail.value.deliveries.some((delivery) => delivery.status === "confirmed");
   if (
     !(await confirmAction(
       action === "retry"
-        ? "确认创建一条新的恢复执行？原执行历史会保留。"
+        ? isRerun
+          ? "确认使用工作流当前最新定义重新执行该消息？若原执行或此前重试已向聊天发送过回复，本次会再次发送一条新回复，原执行历史保留。"
+          : "确认使用工作流当前最新定义创建一条新的恢复执行？若此前已有成功的重试记录，本次可能向聊天再次发送新回复；原执行历史会保留。"
         : detail.value.deliveries.some(
               (delivery) => delivery.status === "unknown",
             )
@@ -212,12 +217,24 @@ async function recover(action: "retry" | "close") {
   try {
     const result = await apiRequest<ExecutionDetail>(
       `/api/v1/executions/${detail.value.id}/${action}`,
-      { method: "POST" },
+      action === "retry"
+        ? {
+            method: "POST",
+            body: JSON.stringify({
+              allowDuplicateDelivery: true,
+              useLatestDefinition: true,
+            }),
+          }
+        : { method: "POST" },
     );
     detail.value = result;
     if (await executionPager.refresh()) {
       showInfo(
-        action === "retry" ? "已创建并执行恢复尝试。" : "执行已人工关闭。",
+        action === "retry"
+          ? isRerun
+            ? "已提交后台重跑，当前详情将自动刷新进度。"
+            : "已创建恢复执行并在后台运行，当前详情将自动刷新进度。"
+          : "执行已人工关闭。",
       );
     }
   } catch (cause) {
@@ -247,8 +264,42 @@ watch(
 );
 
 // Keep in-flight executions current: refresh the visible page while any row
-// is still active, the tab is visible and no detail dialog is open.
+// is still active, and poll an open active execution detail every 3s until it
+// reaches a terminal state.
 let activeRefreshTimer: number | null = null;
+let detailPollTimer: number | null = null;
+let detailPollBusy = false;
+
+async function pollActiveDetail() {
+  const current = detail.value;
+  if (
+    current === null ||
+    detailPollBusy ||
+    document.visibilityState !== "visible" ||
+    !["created", "running"].includes(current.status)
+  )
+    return;
+  const expectedId = current.id;
+  const requestId = inspectRequestId;
+  detailPollBusy = true;
+  try {
+    const updated = await apiRequest<ExecutionDetail>(
+      `/api/v1/executions/${expectedId}`,
+    );
+    if (requestId !== inspectRequestId || detail.value?.id !== expectedId)
+      return;
+    const wasActive = ["created", "running"].includes(detail.value.status);
+    detail.value = updated;
+    if (wasActive && !["created", "running"].includes(updated.status)) {
+      void executionPager.refresh();
+    }
+  } catch {
+    // Transient poll failures are silent; the next tick retries automatically.
+  } finally {
+    detailPollBusy = false;
+  }
+}
+
 onMounted(() => {
   if (session.authenticated) void loadSelected();
   activeRefreshTimer = window.setInterval(() => {
@@ -263,9 +314,13 @@ onMounted(() => {
       return;
     void executionPager.refresh();
   }, 15_000);
+  detailPollTimer = window.setInterval(() => {
+    void pollActiveDetail();
+  }, 3_000);
 });
 onBeforeUnmount(() => {
   if (activeRefreshTimer !== null) window.clearInterval(activeRefreshTimer);
+  if (detailPollTimer !== null) window.clearInterval(detailPollTimer);
 });
 watch(
   () => session.authenticated,
