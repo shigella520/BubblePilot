@@ -920,6 +920,8 @@ async function remove() {
 .plugin-tabs {
   display: inline-flex;
   flex-wrap: wrap;
+  justify-self: start;
+  width: fit-content;
   gap: var(--bubblepilot-space-1);
   padding: var(--bubblepilot-space-1);
   border-radius: 14px;
