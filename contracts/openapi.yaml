@@ -4117,6 +4117,10 @@ paths:
                   type: object
                   additionalProperties: { enum: [chat, none] }
                   description: 'Administrator override per `server/tool`: `chat` makes calls wait for earlier requests of the same chat lane to finish, `none` disables the server''s `_meta["bubblepilot/ordering"]` declaration. Absent retains saved choices; entries for unapproved tools are dropped.'
+                toolRiskOverrides:
+                  type: object
+                  additionalProperties: { enum: [read, write, destructive] }
+                  description: 'Administrator risk-tier override per `server/tool` (`read`, `write`, or `destructive`). Absent retains saved choices; entries for unapproved tools are dropped.'
       responses:
         "200":
           description: Operation result in data envelope

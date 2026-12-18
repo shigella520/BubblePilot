@@ -179,6 +179,7 @@ export function registerTools(
         idempotentHint: false,
         openWorldHint: true,
       },
+      _meta: { "bubblepilot/risk": "write" },
     },
     (args, extra) =>
       run(
@@ -213,6 +214,7 @@ export function registerTools(
         idempotentHint: false,
         openWorldHint: true,
       },
+      _meta: { "bubblepilot/risk": "write" },
     },
     (args, extra) => {
       let inputs;
@@ -258,6 +260,7 @@ export function registerTools(
         destructiveHint: false,
         idempotentHint: true,
       },
+      _meta: { "bubblepilot/risk": "read" },
     },
     async ({ path }) => {
       try {

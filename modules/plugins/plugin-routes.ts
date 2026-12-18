@@ -7,6 +7,7 @@ import {
   pluginError,
   pluginLimits,
   pluginRuntimeSettingsSchema,
+  toolRiskTierSchema,
 } from "./plugin-types.js";
 
 const connections = z.record(z.string(), connectionSchema);
@@ -43,6 +44,8 @@ const pluginConfigureBodySchema = z
     autoSyncTools: z.boolean().optional(),
     // `server/tool` -> "chat" (wait for earlier requests) or "none".
     toolOrdering: z.record(z.string(), z.enum(["chat", "none"])).optional(),
+    // `server/tool` -> administrator override of tool risk tier.
+    toolRiskOverrides: z.record(z.string(), toolRiskTierSchema).optional(),
   })
   .strict();
 const pluginUninstallBodySchema = z.object({
@@ -236,6 +239,7 @@ export function registerPluginRoutes(
         r.body.disabledTools,
         r.body.autoSyncTools,
         r.body.toolOrdering,
+        r.body.toolRiskOverrides,
       ),
     }),
   });

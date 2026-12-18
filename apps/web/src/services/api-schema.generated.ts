@@ -1704,6 +1704,9 @@ export interface paths {
         toolOrdering?: {
           [key: string]: "chat" | "none";
         };
+        toolRiskOverrides?: {
+          [key: string]: "read" | "write" | "destructive";
+        };
       };
       response: void;
     };

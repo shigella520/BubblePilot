@@ -32,6 +32,7 @@ import {
   type InstalledPlugin,
   type Connection,
   type ApprovedTool,
+  type ToolRiskTier,
 } from "./plugin-types.js";
 interface PluginListRow {
   id: string;
@@ -468,6 +469,7 @@ export class PluginService {
         ? { autoSyncTools: previous.config.autoSyncTools }
         : {}),
       ...orderingFor(tools, previous?.config.toolOrdering),
+      ...riskOverridesFor(tools, previous?.config.toolRiskOverrides),
     };
     await this.storage.save(pkg);
     const installedId = await this.db.transaction().execute(async (trx) => {
@@ -606,6 +608,7 @@ export class PluginService {
     disabledTools: string[],
     autoSyncTools?: boolean,
     toolOrdering?: Record<string, "chat" | "none">,
+    toolRiskOverrides?: Record<string, ToolRiskTier>,
   ) {
     const p = await this.get(id);
     for (const [name, c] of Object.entries(connections))
@@ -640,6 +643,10 @@ export class PluginService {
         disabledTools,
         autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
         ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
+        ...riskOverridesFor(
+          tools,
+          toolRiskOverrides ?? p.config.toolRiskOverrides,
+        ),
       },
     });
   }
@@ -903,4 +910,17 @@ function orderingFor(
     Object.entries(choices).filter(([key]) => known.has(key)),
   );
   return Object.keys(kept).length ? { toolOrdering: kept } : {};
+}
+
+/** Keeps administrator risk-tier overrides of tools that are still approved. */
+function riskOverridesFor(
+  tools: readonly ApprovedTool[],
+  choices: Record<string, ToolRiskTier> | undefined,
+): { toolRiskOverrides?: Record<string, ToolRiskTier> } {
+  if (!choices) return {};
+  const known = new Set(tools.map((t) => `${t.server}/${t.definition.name}`));
+  const kept = Object.fromEntries(
+    Object.entries(choices).filter(([key]) => known.has(key)),
+  );
+  return Object.keys(kept).length ? { toolRiskOverrides: kept } : {};
 }

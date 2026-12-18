@@ -87,6 +87,7 @@ function register(
         destructiveHint: false,
         idempotentHint: true,
       },
+      _meta: { "bubblepilot/risk": "write" },
     },
     (_, extra) => safe(() => session.prepare(extra.signal)),
   );
@@ -109,6 +110,7 @@ function register(
         destructiveHint: true,
         idempotentHint: false,
       },
+      _meta: { "bubblepilot/risk": "destructive" },
     },
     ({ command, timeout_seconds }, extra) =>
       safe(async () => ({
@@ -134,6 +136,7 @@ function register(
         destructiveHint: false,
         idempotentHint: true,
       },
+      _meta: { "bubblepilot/risk": "read" },
     },
     (args, extra) =>
       safe(async () => {
@@ -165,6 +168,7 @@ function register(
         destructiveHint: true,
         idempotentHint: true,
       },
+      _meta: { "bubblepilot/risk": "destructive" },
     },
     (args, extra) =>
       safe(async () => {
@@ -190,6 +194,7 @@ function register(
         destructiveHint: false,
         idempotentHint: true,
       },
+      _meta: { "bubblepilot/risk": "read" },
     },
     async ({ path }, extra) => {
       try {

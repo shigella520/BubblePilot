@@ -196,6 +196,7 @@ it("plugin management enforces admin, sensitive grant, and audit", async () => {
       [],
       true,
       undefined,
+      undefined,
     );
     expect(
       (

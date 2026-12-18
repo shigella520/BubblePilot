@@ -39,9 +39,40 @@ import {
   orderingMetaKey,
   pluginError,
   pluginLimits,
+  riskMetaKey,
+  toolRiskTierSchema,
   type Connection,
   type ApprovedTool,
+  type ToolRiskTier,
 } from "./plugin-types.js";
+
+function deriveToolRisk(tool: {
+  _meta?: Record<string, unknown> | undefined;
+  annotations?:
+    | {
+        readOnlyHint?: boolean | undefined;
+        destructiveHint?: boolean | undefined;
+      }
+    | undefined;
+}): { riskTier: ToolRiskTier; riskSource: "meta" | "annotations" | "default" } {
+  const metaRisk = toolRiskTierSchema.safeParse(tool._meta?.[riskMetaKey]);
+  if (metaRisk.success) {
+    return { riskTier: metaRisk.data, riskSource: "meta" };
+  }
+  if (tool.annotations?.readOnlyHint === true) {
+    return { riskTier: "read", riskSource: "annotations" };
+  }
+  if (tool.annotations?.destructiveHint === true) {
+    return { riskTier: "destructive", riskSource: "annotations" };
+  }
+  if (
+    tool.annotations?.readOnlyHint === false &&
+    tool.annotations?.destructiveHint === false
+  ) {
+    return { riskTier: "write", riskSource: "annotations" };
+  }
+  return { riskTier: "write", riskSource: "default" };
+}
 function mcpFailure(error: unknown, signal?: AbortSignal): never {
   if (signal?.aborted) pluginError("MCP_CANCELLED");
   if (error instanceof ApplicationError) throw error;
@@ -437,6 +468,7 @@ export class PluginMcp {
           tool.annotations?.readOnlyHint !== true
             ? { ordering: "chat" as const }
             : {}),
+          ...deriveToolRisk(tool),
           server,
           definition,
           ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),

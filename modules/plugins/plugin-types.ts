@@ -63,9 +63,29 @@ export interface ApprovedTool {
   outputSchema?: Record<string, unknown>;
   /** Declared by the server via `_meta["bubblepilot/ordering"]`. */
   ordering?: "chat";
+  /** Behavior risk tier declared via `_meta["bubblepilot/risk"]` or derived from MCP annotations. */
+  riskTier?: ToolRiskTier;
+  riskSource?: "meta" | "annotations" | "default";
   server: string;
   definition: AiToolDefinition;
   hash: string;
+}
+export const toolRiskTiers = ["read", "write", "destructive"] as const;
+export type ToolRiskTier = (typeof toolRiskTiers)[number];
+export const toolRiskTierSchema = z.enum(toolRiskTiers);
+/** Plugin metadata key servers use to declare tool risk tier. */
+export const riskMetaKey = "bubblepilot/risk";
+const riskTierRank: Record<ToolRiskTier, number> = {
+  read: 0,
+  write: 1,
+  destructive: 2,
+};
+export function isRiskUpgrade(
+  from: ToolRiskTier | undefined,
+  to: ToolRiskTier | undefined,
+): boolean {
+  if (!from || !to) return false;
+  return riskTierRank[to] > riskTierRank[from];
 }
 export const connectionSchema = z
   .object({
@@ -92,6 +112,8 @@ export interface PluginConfiguration {
   disabledTools: string[];
   /** Administrator choice per `server/tool`; overrides the declaration. */
   toolOrdering?: Record<string, "chat" | "none">;
+  /** Administrator risk tier override per `server/tool`. */
+  toolRiskOverrides?: Record<string, ToolRiskTier>;
 }
 /** Plugin metadata key servers use to declare call ordering. */
 export const orderingMetaKey = "bubblepilot/ordering";
@@ -100,6 +122,15 @@ export function toolOrdered(config: PluginConfiguration, tool: ApprovedTool) {
   const override =
     config.toolOrdering?.[`${tool.server}/${tool.definition.name}`];
   return override ? override === "chat" : tool.ordering === "chat";
+}
+/** Effective behavior risk tier of an approved tool; defaults conservatively to `write`. */
+export function toolRiskTier(
+  config: PluginConfiguration,
+  tool: ApprovedTool,
+): ToolRiskTier {
+  const override =
+    config.toolRiskOverrides?.[`${tool.server}/${tool.definition.name}`];
+  return override ?? tool.riskTier ?? "write";
 }
 export interface InstalledPlugin {
   id: string;

@@ -344,6 +344,7 @@ export function registerTools(server: McpServer, deps: ToolDeps) {
         "List Home Assistant rooms/areas and counts of visible read-only entities per area. Use this first when the user asks about a room or overview of home devices.",
       inputSchema: {},
       annotations: readOnlyAnnotations,
+      _meta: { "bubblepilot/risk": "read" },
     },
     async (_args, extra) =>
       runTool("ha_list_areas", async () => {
@@ -451,6 +452,7 @@ export function registerTools(server: McpServer, deps: ToolDeps) {
           .describe("Maximum results to return (1-30, default 15)."),
       },
       annotations: readOnlyAnnotations,
+      _meta: { "bubblepilot/risk": "read" },
     },
     async (args, extra) =>
       runTool("ha_search_entities", async () => {
@@ -543,6 +545,7 @@ export function registerTools(server: McpServer, deps: ToolDeps) {
           .describe("Exact entity IDs returned by ha_search_entities."),
       },
       annotations: readOnlyAnnotations,
+      _meta: { "bubblepilot/risk": "read" },
     },
     async (args, extra) =>
       runTool("ha_get_states", async () => {
@@ -628,6 +631,7 @@ export function registerTools(server: McpServer, deps: ToolDeps) {
           .describe("Lookback hours when start_time is omitted (default 24)."),
       },
       annotations: readOnlyAnnotations,
+      _meta: { "bubblepilot/risk": "read" },
     },
     async (args, extra) =>
       runTool("ha_get_history", async () => {
@@ -722,6 +726,7 @@ export function registerTools(server: McpServer, deps: ToolDeps) {
           .describe("Lookback days when start_time is omitted (default 7)."),
       },
       annotations: readOnlyAnnotations,
+      _meta: { "bubblepilot/risk": "read" },
     },
     async (args, extra) =>
       runTool("ha_get_statistics", async () => {
