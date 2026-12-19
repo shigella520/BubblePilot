@@ -374,7 +374,7 @@ const documentSelect = `
     d.last_reflected_message_index, d.staging_notes, d.last_reflected_at, d.updated_at,
     CASE
       WHEN d.scope_type = 'bot' THEN COALESCE(s.bot_max_chars, 800)
-      ELSE COALESCE(s.chat_max_chars, 1500)
+      ELSE COALESCE(s.chat_max_chars, 2000)
     END AS max_chars
   FROM role_memory_documents d
   LEFT JOIN chats c ON c.id = d.chat_id
@@ -833,6 +833,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
          SELECT
            s.workflow_id,
            c.id AS chat_id,
+           d.id AS document_id,
            s.idle_threshold_minutes,
            s.min_delta_messages,
            s.max_batch_messages,
@@ -849,6 +850,16 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
          WHERE s.enabled = TRUE
            AND s.chat_memory_enabled = TRUE
            AND s.reflection_route_id IS NOT NULL
+           AND (
+             d.id IS NULL
+             OR NOT EXISTS (
+               SELECT 1
+               FROM role_memory_reflection_jobs j
+               WHERE j.document_id = d.id
+                 AND j.status IN ('rejected', 'failed')
+                 AND j.completed_at > $1::timestamptz - (GREATEST(s.idle_threshold_minutes, 30) * interval '1 minute')
+             )
+           )
        ),
        stats AS (
          SELECT

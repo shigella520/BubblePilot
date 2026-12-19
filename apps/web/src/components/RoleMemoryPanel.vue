@@ -183,7 +183,7 @@ const form = reactive({
   idleThresholdMinutes: 60,
   minDeltaMessages: 10,
   maxBatchMessages: 200,
-  chatMaxChars: 1500,
+  chatMaxChars: 2000,
   botMaxChars: 800,
   dailyBotReflectionHour: 4,
   authorizedChatIds: [] as string[],
@@ -752,7 +752,10 @@ onMounted(() => {
         </div>
 
         <details class="advanced-params">
-          <summary>高级参数（闲置阈值、批量上限与字数预算）</summary>
+          <summary>
+            高级参数（单聊上限 {{ form.chatMaxChars }} 字 / 反思软目标
+            {{ Math.floor(form.chatMaxChars * 0.85) }} 字）
+          </summary>
           <div class="advanced-grid">
             <label>
               <span>单聊闲置反思时长（分钟）</span>
@@ -795,17 +798,23 @@ onMounted(() => {
               />
             </label>
             <label>
-              <span>单聊天字数上限（CHAT_MEMORY）</span>
+              <span>
+                单聊天字数上限（CHAT_MEMORY，软目标约
+                {{ Math.floor(form.chatMaxChars * 0.85) }} 字）
+              </span>
               <input
                 v-model.number="form.chatMaxChars"
                 type="number"
                 min="500"
-                max="3000"
+                max="4000"
                 :disabled="!session.sensitiveActive || savingSettings"
               />
             </label>
             <label>
-              <span>全局字数上限（BOT_MEMORY）</span>
+              <span>
+                全局字数上限（BOT_MEMORY，软目标约
+                {{ Math.floor(form.botMaxChars * 0.85) }} 字）
+              </span>
               <input
                 v-model.number="form.botMaxChars"
                 type="number"
