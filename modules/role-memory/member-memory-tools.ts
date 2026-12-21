@@ -393,7 +393,7 @@ export class MemberMemoryTools {
                 client,
                 {
                   documentId: scope.document_id,
-                  source: "manual",
+                  source: "member",
                   contentMarkdown: applied.content,
                   createdBy: "chat-admin:" + owner.slice(-12),
                   changeReason: `记忆管理员批量维护（${parsed.operations.length} 项）`,
