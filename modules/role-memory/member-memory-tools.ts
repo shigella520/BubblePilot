@@ -81,10 +81,10 @@ async function executionScope(
        AND w.status='active' AND w.deleted_at IS NULL AND t.enabled AND t.message_enabled AND t.deleted_at IS NULL
        AND c.enabled AND c.deleted_at IS NULL AND s.enabled AND s.chat_memory_enabled
        AND c.id=ANY(s.authorized_chat_ids)
-       AND m.revision_state='active' AND m.revision_number=0 AND m.content_redacted_at IS NULL
-       AND NOT m.is_from_me AND btrim(m.sender_id)<>'' AND btrim(m.body)<>''
+       AND m.revision_state='active' AND m.content_redacted_at IS NULL
+       AND NOT m.is_from_me AND btrim(m.sender_id)<>''
        AND (bot_message_author(m.id)->>'kind')='participant'
-       ${lock ? "FOR SHARE OF e,m,c,w,t,s FOR UPDATE OF d" : ""}`,
+       ${lock ? "AND m.revision_number=0 AND btrim(COALESCE(m.body,''))<>'' FOR SHARE OF e,m,c,w,t,s FOR UPDATE OF d" : ""}`,
     [executionId],
   );
   return result.rows[0];

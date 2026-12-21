@@ -23,7 +23,7 @@ export interface PersonalLine {
 }
 
 const namePattern = /^[\p{L}\p{N}·_. -]{1,40}$/u;
-const plainFact = /^[\p{L}\p{N} 、·.-]{2,120}$/u;
+const plainFact = /^[\p{L}\p{N} 、，,；;（）()/·.-]{2,120}$/u;
 
 function safeFact(value: string) {
   return (

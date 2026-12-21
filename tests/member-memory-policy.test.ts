@@ -21,6 +21,10 @@ describe("member memory consent", () => {
       "我只系吐槽啫，唔好记住我喜欢喝茶",
       { action: "forget_memory", target: "我喜欢喝茶" },
     ],
+    [
+      "小舟，记住我喜欢喝温水，不喝冰的（冬天尤其）",
+      { action: "remember", fact: "我喜欢喝温水，不喝冰的（冬天尤其）" },
+    ],
   ])("parses a direct request %s", (text, expected) => {
     expect(memberCommand(text, "小舟")).toEqual(expected);
   });

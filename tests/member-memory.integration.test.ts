@@ -294,6 +294,13 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
 
   it("rechecks current authorization and source state after tool registration", async () => {
     expect(await request("记住我喜欢雪", sender, true)).toEqual([]);
+    // Empty-body (voice/photo-only) or edited messages still register tools for Prompt Cache
+    // stability, but fail closed at execution time.
+    const emptyTools = await request("   ");
+    expect(emptyTools).toHaveLength(4);
+    expect((await invoke(emptyTools, "remember")).errorCode).toBe(
+      "MEMORY_UNAUTHORIZED",
+    );
     const tools = await request("记住我喜欢雪");
     await pool.query(
       "UPDATE role_memory_settings SET authorized_chat_ids='{}' WHERE workflow_id=$1",
