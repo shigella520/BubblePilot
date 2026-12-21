@@ -56,7 +56,15 @@ describe("AiChatNodeHandler manual retry capabilities", () => {
       tools: listTaskTools,
     } as unknown as TaskService;
 
-    const handler = new AiChatNodeHandler(routing, agent, undefined, tasks);
+    const memberMemory = { tools: vi.fn(() => Promise.resolve([])) };
+    const handler = new AiChatNodeHandler(
+      routing,
+      agent,
+      undefined,
+      tasks,
+      undefined,
+      memberMemory,
+    );
 
     const node: WorkflowNode = {
       id: "ai_1",
@@ -182,6 +190,7 @@ describe("AiChatNodeHandler manual retry capabilities", () => {
     });
     expect(input.runtimeTools ?? []).toHaveLength(0);
     expect(listTaskTools).not.toHaveBeenCalled();
+    expect(memberMemory.tools).not.toHaveBeenCalled();
   });
 
   it("dispatches manual retry asynchronously without blocking until long-running nodes complete", async () => {

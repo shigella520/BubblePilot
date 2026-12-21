@@ -1274,6 +1274,21 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
       {
         readPromptProjection: () => Promise.resolve(projection),
       },
+      {
+        tools: () =>
+          Promise.resolve([
+            {
+              definition: {
+                name: "list_memories",
+                description: "本人记忆",
+                parameters: { type: "object", properties: {} },
+              },
+              diagnostics: "metadata-only",
+              readOnly: true,
+              execute: () => Promise.resolve("{}"),
+            },
+          ]),
+      },
     );
 
     const node: WorkflowNode = {
@@ -1354,6 +1369,8 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
     expect(sentText).toContain("结论先行");
     expect(sentText).toContain('<chat_memory source="reference-only">');
     expect(sentText).toContain("不喝冰饮");
+    expect(sentText).toContain("list_memories");
+    expect(sentText).not.toContain("create_scheduled_task");
   });
 
   it("includes resolved participant names and roster in chat reflection prompts without leaking raw identifiers", async () => {

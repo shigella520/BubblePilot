@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { sha256 } from "../shared/canonical-json.js";
+import {
+  personalLines,
+  retainedBindings,
+  type MemberBindings,
+} from "./member-memory-policy.js";
 
 import {
   hashMemoryMarkdown,
@@ -267,6 +273,13 @@ export interface ApplyMemoryVersionInput {
   changeReason: string;
   createdBy: string;
   expectedVersionNumber?: number;
+  rollbackVersionId?: string;
+  member?: {
+    requestId: string;
+    requestHash: string;
+    added?: { line: string; owner: string; evidence: number };
+    removedHash?: string;
+  };
   sourceFromMessageIndex?: number | null;
   sourceToMessageIndex?: number | null;
   evidenceMessageIndexes?: readonly number[];
@@ -605,83 +618,140 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
     document: RoleMemoryDocumentRecord;
     version: RoleMemoryVersionRecord;
   }> {
+    return this.withTransaction((client) =>
+      this.applyVersionInTransaction(client, input),
+    );
+  }
+
+  async applyVersionInTransaction(
+    client: PoolClient,
+    input: ApplyMemoryVersionInput,
+  ) {
     const normalized = normalizeMemoryMarkdown(input.contentMarkdown);
     const contentHash = hashMemoryMarkdown(normalized);
     const charCount = normalized.length;
 
-    return this.withTransaction(async (client) => {
-      const currentRes = await client.query<{
-        id: string;
-        active_version_number: number;
-        last_reflected_message_index: string | number;
-      }>(
-        `SELECT id, active_version_number, last_reflected_message_index
+    const currentRes = await client.query<{
+      id: string;
+      active_version_id: string | null;
+      active_version_number: number;
+      last_reflected_message_index: string | number;
+    }>(
+      `SELECT id, active_version_id, active_version_number, last_reflected_message_index
          FROM role_memory_documents WHERE id = $1 FOR UPDATE`,
-        [input.documentId],
+      [input.documentId],
+    );
+    const current = currentRes.rows[0];
+    if (!current) {
+      throw new RoleMemoryError(
+        "ROLE_MEMORY_DOCUMENT_NOT_FOUND",
+        "角色记忆文档不存在。",
+        404,
       );
-      const current = currentRes.rows[0];
-      if (!current) {
-        throw new RoleMemoryError(
-          "ROLE_MEMORY_DOCUMENT_NOT_FOUND",
-          "角色记忆文档不存在。",
-          404,
-        );
-      }
+    }
+    if (
+      input.expectedVersionNumber !== undefined &&
+      current.active_version_number !== input.expectedVersionNumber
+    ) {
+      throw new RoleMemoryError(
+        "ROLE_MEMORY_VERSION_CONFLICT",
+        "该记忆文档已被其他操作更新，请刷新后重试。",
+        409,
+      );
+    }
+
+    // An administrator rollback restores the target's bindings. A copied
+    // label in arbitrary Markdown cannot create a binding.
+    const baseId = input.rollbackVersionId ?? current.active_version_id;
+    const previous = baseId
+      ? ((
+          await client.query<{ member_entries: MemberBindings }>(
+            "SELECT member_entries FROM role_memory_document_versions WHERE document_id=$1 AND id=$2",
+            [input.documentId, baseId],
+          )
+        ).rows[0]?.member_entries ?? {})
+      : {};
+    const bindings = retainedBindings(normalized, previous);
+    if (input.source === "reflection") {
+      const hashes = personalLines(normalized).map((entry) =>
+        sha256(entry.line),
+      );
+      const resurrected =
+        hashes.length &&
+        (
+          await client.query(
+            `SELECT 1 FROM role_memory_document_versions WHERE document_id=$1
+             AND source='member' AND source_to_message_index > $2
+             AND removed_entry_hash = ANY($3::text[]) LIMIT 1`,
+            [input.documentId, current.last_reflected_message_index, hashes],
+          )
+        ).rowCount;
       if (
-        input.expectedVersionNumber !== undefined &&
-        current.active_version_number !== input.expectedVersionNumber
+        resurrected ||
+        Object.keys(previous).some((hash) => !bindings[hash])
       ) {
         throw new RoleMemoryError(
-          "ROLE_MEMORY_VERSION_CONFLICT",
-          "该记忆文档已被其他操作更新，请刷新后重试。",
+          "ROLE_MEMORY_MEMBER_PROTECTED",
+          "反思不能覆盖本人确认的条目或恢复本批已移除的条目。",
           409,
         );
       }
+    }
+    const added = input.member?.added;
+    if (added)
+      bindings[sha256(added.line)] = {
+        owner: added.owner,
+        evidence: added.evidence,
+      };
+    const nextVersionNumber = current.active_version_number + 1;
+    const versionId = randomUUID();
 
-      const nextVersionNumber = current.active_version_number + 1;
-      const versionId = randomUUID();
-
-      await client.query(
-        `UPDATE role_memory_document_versions
+    await client.query(
+      `UPDATE role_memory_document_versions
          SET status = 'superseded'
          WHERE document_id = $1 AND status = 'active'`,
-        [input.documentId],
-      );
+      [input.documentId],
+    );
 
-      const insertedVersion = await client.query<VersionRow>(
-        `INSERT INTO role_memory_document_versions (
+    const insertedVersion = await client.query<VersionRow>(
+      `INSERT INTO role_memory_document_versions (
            id, document_id, version_number, status, source,
            content_markdown, content_hash, char_count, change_reason,
            source_from_message_index, source_to_message_index,
-           evidence_message_indexes, reflection_job_id, created_by
+           evidence_message_indexes, reflection_job_id, created_by,
+           member_entries,member_request_id,member_request_hash,removed_entry_hash
          )
-         VALUES ($1,$2,$3,'active',$4,$5,$6,$7,$8,$9,$10,$11::bigint[],$12,$13)
+         VALUES ($1,$2,$3,'active',$4,$5,$6,$7,$8,$9,$10,$11::bigint[],$12,$13,$14,$15,$16,$17)
          RETURNING *`,
-        [
-          versionId,
-          input.documentId,
-          nextVersionNumber,
-          input.source,
-          normalized,
-          contentHash,
-          charCount,
-          input.changeReason.slice(0, 300),
-          input.sourceFromMessageIndex ?? null,
-          input.sourceToMessageIndex ?? null,
-          input.evidenceMessageIndexes ?? [],
-          input.reflectionJobId ?? null,
-          input.createdBy,
-        ],
-      );
+      [
+        versionId,
+        input.documentId,
+        nextVersionNumber,
+        input.source,
+        normalized,
+        contentHash,
+        charCount,
+        input.changeReason.slice(0, 300),
+        input.sourceFromMessageIndex ?? null,
+        input.sourceToMessageIndex ?? null,
+        input.evidenceMessageIndexes ?? [],
+        input.reflectionJobId ?? null,
+        input.createdBy,
+        bindings,
+        input.member?.requestId ?? null,
+        input.member?.requestHash ?? null,
+        input.member?.removedHash ?? null,
+      ],
+    );
 
-      const currentCursor = toNum(current.last_reflected_message_index);
-      const nextCursor =
-        input.advanceCursorTo !== undefined && input.advanceCursorTo !== null
-          ? Math.max(currentCursor, input.advanceCursorTo)
-          : currentCursor;
+    const currentCursor = toNum(current.last_reflected_message_index);
+    const nextCursor =
+      input.advanceCursorTo !== undefined && input.advanceCursorTo !== null
+        ? Math.max(currentCursor, input.advanceCursorTo)
+        : currentCursor;
 
-      await client.query(
-        `UPDATE role_memory_documents SET
+    await client.query(
+      `UPDATE role_memory_documents SET
            active_version_id = $2,
            active_version_number = $3,
            content_markdown = $4,
@@ -692,28 +762,27 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
            last_reflected_at = CASE WHEN $9::boolean THEN NOW() ELSE last_reflected_at END,
            updated_at = NOW()
          WHERE id = $1`,
-        [
-          input.documentId,
-          versionId,
-          nextVersionNumber,
-          normalized,
-          contentHash,
-          charCount,
-          nextCursor,
-          Boolean(input.clearStagingNotes),
-          Boolean(input.markReflectedAt),
-        ],
-      );
+      [
+        input.documentId,
+        versionId,
+        nextVersionNumber,
+        normalized,
+        contentHash,
+        charCount,
+        nextCursor,
+        Boolean(input.clearStagingNotes),
+        Boolean(input.markReflectedAt),
+      ],
+    );
 
-      const docRes = await client.query<DocumentRow>(
-        `${documentSelect} WHERE d.id = $1`,
-        [input.documentId],
-      );
-      return {
-        document: mapDocument(docRes.rows[0]!),
-        version: mapVersion(insertedVersion.rows[0]!),
-      };
-    });
+    const docRes = await client.query<DocumentRow>(
+      `${documentSelect} WHERE d.id = $1`,
+      [input.documentId],
+    );
+    return {
+      document: mapDocument(docRes.rows[0]!),
+      version: mapVersion(insertedVersion.rows[0]!),
+    };
   }
 
   async advanceCursorWithoutChange(input: {
@@ -1261,7 +1330,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
     return result.rows.map(mapJob);
   }
 
-  private async withTransaction<T>(
+  async withTransaction<T>(
     run: (client: PoolClient) => Promise<T>,
   ): Promise<T> {
     const client = await this.pool.connect();

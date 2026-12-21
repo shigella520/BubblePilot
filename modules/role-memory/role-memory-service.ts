@@ -225,6 +225,8 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
     return this.repository.applyNewVersion({
       documentId: doc.id,
       source: "rollback",
+      rollbackVersionId: target.id,
+      expectedVersionNumber: doc.activeVersionNumber,
       contentMarkdown: normalized,
       changeReason: input.reason?.trim() || `回滚至 v${target.versionNumber}`,
       createdBy: input.actor,
@@ -246,6 +248,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
     return this.repository.applyNewVersion({
       documentId: doc.id,
       source: "clear",
+      expectedVersionNumber: doc.activeVersionNumber,
       contentMarkdown: "",
       changeReason: "管理员清空记忆内容",
       createdBy: input.actor,
@@ -496,6 +499,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       const applied = await this.repository.applyNewVersion({
         documentId: doc.id,
         source: "reflection",
+        expectedVersionNumber: doc.activeVersionNumber,
         contentMarkdown: outcome.normalizedMarkdown,
         changeReason: outcome.reason,
         createdBy: "system:reflection",
@@ -673,6 +677,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       const applied = await this.repository.applyNewVersion({
         documentId: doc.id,
         source: "reflection",
+        expectedVersionNumber: doc.activeVersionNumber,
         contentMarkdown: outcome.normalizedMarkdown,
         changeReason: outcome.reason,
         createdBy: "system:reflection",

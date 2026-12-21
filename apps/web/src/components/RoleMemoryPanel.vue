@@ -92,7 +92,7 @@ interface RoleMemoryVersion {
   documentId: string;
   versionNumber: number;
   status: "active" | "superseded";
-  source: "reflection" | "manual" | "rollback" | "clear";
+  source: "reflection" | "manual" | "rollback" | "clear" | "member";
   contentMarkdown: string;
   charCount: number;
   changeReason: string;
@@ -268,6 +268,8 @@ function sourceLabel(source: RoleMemoryVersion["source"]): string {
   switch (source) {
     case "reflection":
       return "自动反思";
+    case "member":
+      return "成员本人维护";
     case "manual":
       return "手动编辑";
     case "rollback":
@@ -717,7 +719,9 @@ onMounted(() => {
             <div class="toggle-row">
               <div class="toggle-copy">
                 <strong>单聊天记忆（CHAT_MEMORY）</strong>
-                <small>按群/私聊独立隔离的成员印象、约定与持续跟进事项。</small>
+                <small
+                  >按聊天隔离。成员可在对话中查询、新增、更正和移除本人可核实的偏好。锁定条目、群约定和跨成员修改须在后台处理。</small
+                >
               </div>
               <ToggleSwitch
                 v-model="form.chatMemoryEnabled"

@@ -27,7 +27,10 @@ import {
   type NodeRetryPolicy,
 } from "./node-handler-base.js";
 import { ReplyNodeHandler } from "./reply-node-handler.js";
-import type { RoleMemoryPromptReader } from "../role-memory/index.js";
+import type {
+  MemberMemoryTools,
+  RoleMemoryPromptReader,
+} from "../role-memory/index.js";
 import type { TranscriptionService } from "../speech/index.js";
 import {
   TranscribeAudioNodeHandler,
@@ -359,6 +362,7 @@ export function createDefaultNodeRegistry(
       stored: StoredTranscriptReader;
     };
     roleMemory?: RoleMemoryPromptReader;
+    memberMemory?: Pick<MemberMemoryTools, "tools">;
   },
 ): NodeRegistry {
   const registry = new NodeRegistry();
@@ -389,6 +393,7 @@ export function createDefaultNodeRegistry(
         capabilities.imageInput,
         capabilities.tasks,
         capabilities.roleMemory,
+        capabilities.memberMemory,
       ),
     );
   }

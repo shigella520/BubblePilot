@@ -5,7 +5,7 @@ export type RoleMemoryScopeType = "bot" | "chat";
 export type RoleMemorySlotType = "markdown_block" | "kv_entry";
 export type RoleMemoryVersionStatus = "active" | "superseded";
 export type RoleMemoryVersionSource =
-  "reflection" | "manual" | "rollback" | "clear";
+  "reflection" | "manual" | "rollback" | "clear" | "member";
 export type RoleMemoryTriggerKind =
   "idle" | "burst_stage" | "daily_schedule" | "manual";
 export type RoleMemoryJobStatus =

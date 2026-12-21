@@ -67,3 +67,7 @@ export type {
 export { RoleMemoryScheduler } from "./role-memory-scheduler.js";
 export type { RoleMemorySchedulerOptions } from "./role-memory-scheduler.js";
 export { registerRoleMemoryRoutes } from "./role-memory-routes.js";
+export {
+  MemberMemoryTools,
+  memberMemoryInstruction,
+} from "./member-memory-tools.js";
