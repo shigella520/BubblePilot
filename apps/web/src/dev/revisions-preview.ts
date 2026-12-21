@@ -145,11 +145,15 @@ window.fetch = (input, init) => {
       if (typeof init.body !== "string")
         throw new Error("Expected fictional JSON body");
       const body = JSON.parse(init.body) as {
-        identities: Array<{ realName: string | null; nickname: string | null }>;
+        identities: Array<{
+          realName: string | null;
+          nickname: string | null;
+          memoryAdmin?: boolean;
+        }>;
       };
-      current.identity = body.identities[0] ?? {
-        realName: null,
-        nickname: null,
+      current.identity = {
+        realName: body.identities[0]?.realName ?? null,
+        nickname: body.identities[0]?.nickname ?? null,
       };
       current.identityVersion++;
     }
@@ -160,6 +164,7 @@ window.fetch = (input, init) => {
         {
           senderId: current.peer,
           ...current.identity,
+          memoryAdmin: false,
           messageCount: 23,
           lastSeenAt: new Date().toISOString(),
         },

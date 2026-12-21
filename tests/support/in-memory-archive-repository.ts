@@ -406,6 +406,8 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
           senderId,
           realName: chat.participantIdentities.get(senderId)?.realName ?? null,
           nickname: chat.participantIdentities.get(senderId)?.nickname ?? null,
+          memoryAdmin:
+            chat.participantIdentities.get(senderId)?.memoryAdmin ?? false,
           ...discovered,
         }))
         .sort(
@@ -452,7 +454,10 @@ export class InMemoryArchiveRepository implements ArchiveRepository {
       return { status: "invalid-sender", senderIds: invalidSenderIds };
     }
     chat.participantIdentities = new Map(
-      input.identities.map((identity) => [identity.senderId, { ...identity }]),
+      input.identities.map((identity) => [
+        identity.senderId,
+        { ...identity, memoryAdmin: Boolean(identity.memoryAdmin) },
+      ]),
     );
     chat.participantIdentityVersion += 1;
     return {

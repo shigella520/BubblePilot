@@ -299,6 +299,7 @@ interface ChatParticipant {
   senderId: string;
   realName: string | null;
   nickname: string | null;
+  memoryAdmin: boolean;
   messageCount: number;
   lastSeenAt: string;
 }
@@ -315,6 +316,7 @@ interface ChatParticipantDraft extends Omit<
 > {
   realName: string;
   nickname: string;
+  memoryAdmin: boolean;
 }
 
 const busy = ref(false);
@@ -607,6 +609,7 @@ function applyParticipantSet(value: ChatParticipantSet) {
     ...participant,
     realName: participant.realName ?? "",
     nickname: participant.nickname ?? "",
+    memoryAdmin: Boolean(participant.memoryAdmin),
   }));
 }
 
@@ -653,13 +656,15 @@ async function saveParticipants() {
     const identities = participantDrafts.value.flatMap((participant) => {
       const realName = participant.realName.trim();
       const nickname = participant.nickname.trim();
-      return realName.length === 0 && nickname.length === 0
+      const memoryAdmin = Boolean(participant.memoryAdmin);
+      return realName.length === 0 && nickname.length === 0 && !memoryAdmin
         ? []
         : [
             {
               senderId: participant.senderId,
               realName: realName.length === 0 ? null : realName,
               nickname: nickname.length === 0 ? null : nickname,
+              memoryAdmin,
             },
           ];
     });
@@ -679,9 +684,9 @@ async function saveParticipants() {
       const refreshed = chats.value.find((item) => item.id === chat.id);
       if (refreshed && participantChat.value?.id === chat.id)
         participantChat.value = refreshed;
-      message.value = "成员映射已保存，聊天名称已更新。";
+      message.value = "群成员配置已保存，聊天名称与记忆管理权限已更新。";
     } catch {
-      message.value = "成员映射已保存，但聊天名称刷新失败，请点击刷新重试。";
+      message.value = "群成员配置已保存，但聊天名称刷新失败，请点击刷新重试。";
       messageIsError.value = true;
     }
   } catch (cause) {
@@ -801,7 +806,7 @@ onBeforeUnmount(() => {
                 <th>类型</th>
                 <th>已归档</th>
                 <th>最后发现</th>
-                <th>成员身份</th>
+                <th>成员管理</th>
                 <th>监听</th>
                 <th>长期检索</th>
                 <th>操作</th>
@@ -848,7 +853,7 @@ onBeforeUnmount(() => {
                         ? "读取中…"
                         : participantChat?.id === chat.id
                           ? "收起"
-                          : "成员映射"
+                          : "成员管理"
                     }}
                   </button>
                 </td>
@@ -941,13 +946,18 @@ onBeforeUnmount(() => {
         </div>
         <AdminFormDialog
           v-if="participantChat"
-          title="聊天成员映射"
+          title="群成员管理"
           :busy="participantSaveBusy || participantBusy"
           :saved-version="participantDrafts"
           :draft="participantDrafts"
           :sensitive-required="false"
           @close="closeParticipantEditor"
         >
+          <p class="panel-description">
+            维护该聊天的成员本名、昵称及聊天记忆管理权限。开启「记忆管理员」后，该成员在聊天中可直接指挥
+            Bot
+            批量查看、增删改与加解锁全部板块的长期记忆；未开启成员仅可自助维护本人的个人偏好条目。
+          </p>
           <div v-if="participantBusy" class="empty-panel">
             <Users :size="28" /><strong>正在读取历史成员…</strong>
           </div>
@@ -963,6 +973,7 @@ onBeforeUnmount(() => {
                   <th>历史记录</th>
                   <th>本名</th>
                   <th>昵称</th>
+                  <th>记忆管理员</th>
                 </tr>
               </thead>
               <tbody>
@@ -995,6 +1006,26 @@ onBeforeUnmount(() => {
                       placeholder="例如：老大"
                     />
                   </td>
+                  <td>
+                    <button
+                      class="switch-button"
+                      role="switch"
+                      :aria-checked="participant.memoryAdmin"
+                      :class="{ active: participant.memoryAdmin }"
+                      type="button"
+                      :disabled="
+                        !session.authenticated ||
+                        participantBusy ||
+                        participantSaveBusy
+                      "
+                      @click="
+                        participant.memoryAdmin = !participant.memoryAdmin
+                      "
+                    >
+                      <span></span>
+                      {{ participant.memoryAdmin ? "已开启" : "普通成员" }}
+                    </button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -1011,7 +1042,7 @@ onBeforeUnmount(() => {
               @click="saveParticipants"
             >
               <Save :size="16" />{{
-                participantSaveBusy ? "保存中…" : "保存成员映射"
+                participantSaveBusy ? "保存中…" : "保存成员配置"
               }}
             </button>
           </template>

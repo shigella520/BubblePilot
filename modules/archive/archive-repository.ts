@@ -178,9 +178,11 @@ export interface ChatParticipantIdentity {
   senderId: string;
   realName: string | null;
   nickname: string | null;
+  memoryAdmin?: boolean;
 }
 
 export interface ChatParticipantView extends ChatParticipantIdentity {
+  memoryAdmin: boolean;
   messageCount: number;
   lastSeenAt: string;
 }

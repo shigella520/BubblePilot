@@ -148,15 +148,42 @@ describe.runIf(testDatabaseUrl !== undefined)(
           senderId: "fictional-user@example.test",
           realName: "林一",
           nickname: "队长",
+          memoryAdmin: false,
         },
       ]);
+      const adminOnly = await repository.saveChatParticipantIdentities({
+        chatId: chat?.id ?? randomUUID(),
+        expectedVersion: 2,
+        identities: [
+          {
+            senderId: "fictional-user@example.test",
+            realName: null,
+            nickname: null,
+            memoryAdmin: true,
+          },
+        ],
+      });
+      expect(adminOnly).toMatchObject({
+        status: "ok",
+        value: {
+          version: 3,
+          participants: [
+            {
+              senderId: "fictional-user@example.test",
+              realName: null,
+              nickname: null,
+              memoryAdmin: true,
+            },
+          ],
+        },
+      });
       await expect(
         repository.listParticipantIdentities("fictional-unrelated-chat"),
       ).resolves.toEqual([]);
       await expect(
         repository.saveChatParticipantIdentities({
           chatId: chat?.id ?? randomUUID(),
-          expectedVersion: 2,
+          expectedVersion: 3,
           identities: [
             {
               senderId: "not-present@example.test",

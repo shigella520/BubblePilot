@@ -415,6 +415,7 @@ describe("BubblePilot application", () => {
             senderId: "fictional-user@example.test",
             realName: "林一",
             nickname: "队长",
+            memoryAdmin: true,
           },
         ],
       },
@@ -423,7 +424,9 @@ describe("BubblePilot application", () => {
     expect(mapped.json()).toMatchObject({
       data: {
         version: 2,
-        participants: [{ realName: "林一", nickname: "队长" }],
+        participants: [
+          { realName: "林一", nickname: "队长", memoryAdmin: true },
+        ],
       },
     });
 

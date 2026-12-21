@@ -82,7 +82,7 @@ export function buildChatReflectionMessages(input: {
     "### 一、记录标准（高信噪比，跨天可复用）",
     "1. 成员印象与偏好：仅记录本人亲口表达或群内多次印证的稳定称呼、长期偏好、忌口、时区/作息、常聊领域或沟通雷点。",
     "单次吐槽、抱怨、反讽、临时情绪不代表长期偏好。本人更正、否认或要求忘记的旧说法不得从聊天或暂存笔记中恢复。记忆操作请求本身不是新事实。",
-    "带（本人确认）的条目必须在成员印象与偏好下逐行原样保留，不得自行生成此标记。其他个人事实尽量用单独一行「- 姓名：本人原话」并引用对应原消息序号。",
+    "带 [锁定] 或锁定注释标记的条目必须原字保留，禁止修改或删除。未锁定的（本人确认）条目为成员亲口确认的偏好，无新矛盾且字数充足时优先保留；若出现明确变更或字数超限需要精简合并时，允许按新事实更新或精简（改写后移除（本人确认）标记，不得自行新造此标记）。其他个人事实尽量用单独一行「- 姓名：本人原话」并引用对应原消息序号。",
     "2. 群聊背景与有效约定：本群长期背景、大家公认的梗或黑话含义、明确达成且仍然有效的约定。",
     "3. 持续跟进事项：跨天未完结的计划或待办；一旦新消息表明已完成、改期或取消，必须就地更新或直接删除旧条目。",
     "",
@@ -283,7 +283,6 @@ export function buildCompressionRetryMessages(input: {
   reason: string;
   evidenceMessageIndexes: readonly number[];
   lockedSegments?: readonly string[];
-  confirmedLines?: readonly string[];
 }): AiChatMessage[] {
   const excess = Math.max(1, input.charCount - input.maxChars);
   const minCut = Math.max(excess + 50, input.charCount - input.targetChars);
@@ -296,7 +295,7 @@ export function buildCompressionRetryMessages(input: {
     "你是记忆文本精简压缩器，只负责把超长的 Markdown 记忆草稿在不丢失核心事实的前提下压缩到目标字数以内。",
     "压缩原则：",
     `1. ${headingRule}`,
-    "2. 原文中所有带有 [锁定]、锁定注释标记或（本人确认）的条目必须原字保留，严禁修改、改写或删除。",
+    "2. 原文中所有带有 [锁定] 或锁定注释标记的条目必须原字保留，严禁修改、改写或删除；未锁定条目均可按需精简合并。",
     "3. 优先删除过时细节、冗余修饰语、重复举例，把同类条目合并为更紧凑的短句；严禁编造草稿中不存在的新事实。",
     "4. 严格输出 JSON（不要附加任何解释），保持 evidenceMessageIndexes 与原草稿一致：",
     "{",
@@ -320,13 +319,6 @@ export function buildCompressionRetryMessages(input: {
       "",
       "【必须原字保留的锁定内容】",
       ...input.lockedSegments.map((seg) => seg),
-    );
-  }
-  if (input.confirmedLines && input.confirmedLines.length > 0) {
-    userParts.push(
-      "",
-      "【必须原字保留的本人确认条目（位于 ## 成员印象与偏好 下）】",
-      ...input.confirmedLines.map((line) => line),
     );
   }
   userParts.push("", "【待压缩的记忆草稿】", input.candidateMarkdown);

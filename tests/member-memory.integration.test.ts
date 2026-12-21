@@ -5,6 +5,7 @@ import {
   DEFAULT_ROLE_MEMORY_SETTINGS,
   MemberMemoryTools,
   PostgresRoleMemoryRepository,
+  verifyLockedSegmentsPreserved,
 } from "../modules/role-memory/index.js";
 import type { RegisteredAgentTool } from "../modules/ai/index.js";
 
@@ -101,7 +102,7 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
   async function invoke(
     tools: RegisteredAgentTool[],
     name: string,
-    args: Record<string, string> = {},
+    args: Record<string, unknown> = {},
     max = 5000,
   ) {
     const tool = tools.find((t) => t.definition.name === name)!;
@@ -114,13 +115,20 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
       typeof response === "string" ? response : response.text,
     ) as {
       status: string;
+      role?: "member" | "admin";
       errorCode?: string;
       version: number;
+      locked?: boolean;
+      operationCount?: number;
       results: Array<{
         id: string;
-        fact: string;
+        fact?: string;
+        section?: string;
+        text?: string;
         locked: boolean;
-        evidence: number;
+        selfLocked?: boolean;
+        blockLocked?: boolean;
+        evidence?: number;
       }>;
     };
   }
@@ -138,13 +146,14 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
     });
   const list = (tools: RegisteredAgentTool[]) => invoke(tools, "list_memories");
 
-  it("binds an empty document to its sender, versions every change once and restores ownership on rollback", async () => {
+  it("binds an empty document to its sender, allows reflection on unlocked items while blocking resurrection, and restores ownership on rollback", async () => {
     const add = await request("记住我钟意饮茶");
     expect(add.map((t) => t.definition.name)).toEqual([
       "list_memories",
       "remember",
       "update_memory",
       "forget_memory",
+      "manage_chat_memory",
     ]);
     expect(add.every((t) => t.diagnostics === "metadata-only")).toBe(true);
     expect((await invoke(add, "remember", { senderId: other })).errorCode).toBe(
@@ -153,6 +162,15 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
     expect((await invoke(add, "remember", {}, 50)).errorCode).toBe(
       "MEMORY_RESULT_BUDGET",
     );
+    expect(
+      (
+        await invoke(add, "manage_chat_memory", {
+          expectedVersion: 0,
+          operations: [{ op: "add", section: "followup", text: "越权测试" }],
+        })
+      ).errorCode,
+    ).toBe("MEMORY_ADMIN_REQUIRED");
+
     const repeated = await Promise.all([
       invoke(add, "remember"),
       invoke(add, "remember"),
@@ -168,30 +186,50 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
       "UPDATE chat_participant_identities SET real_name='阿林' WHERE chat_id=$1 AND sender_id=$2",
       [chat, sender],
     );
-    const first = (await list(add)).results[0]!;
+    const listed = await list(add);
+    expect(listed.role).toBe("member");
+    const first = listed.results[0]!;
     expect(first.fact).toBe("我钟意饮茶");
+    expect(first.locked).toBe(false);
+    expect(first.selfLocked).toBe(false);
+
     const intruder = await request("忘记我钟意饮茶", other);
     expect((await list(intruder)).results).toEqual([]);
     expect(
       (await invoke(intruder, "forget_memory", { id: first.id })).status,
     ).toBe("failed");
-    await expect(reflect(heading)).rejects.toMatchObject({
-      code: "ROLE_MEMORY_MEMBER_PROTECTED",
+
+    // Unlocked member-confirmed entries MAY be refined/pruned by reflection
+    const refined = await reflect(heading + "\n- 阿林：平时喜欢喝清茶");
+    expect(refined.version.versionNumber).toBe(2);
+    // Roll back to v1 to continue testing update/forget/resurrection
+    await repo.applyNewVersion({
+      documentId: doc,
+      source: "rollback",
+      rollbackVersionId: initial!.activeVersionId!,
+      contentMarkdown: initial!.contentMarkdown,
+      createdBy: "admin",
+      changeReason: "恢复测试基线",
     });
+
+    const firstAfterRollback = (await list(add)).results[0]!;
     const changed = await request("把我钟意饮茶改成我钟意饮水");
     expect(
-      (await invoke(changed, "update_memory", { id: first.id })).status,
+      (await invoke(changed, "update_memory", { id: firstAfterRollback.id }))
+        .status,
     ).toBe("applied");
     const second = (await list(changed)).results[0]!;
     expect(second.fact).toBe("我钟意饮水");
     const forget = await request("忘记" + second.id);
     expect(
-      (await invoke(forget, "forget_memory", { id: first.id })).status,
+      (await invoke(forget, "forget_memory", { id: firstAfterRollback.id }))
+        .status,
     ).toBe("failed");
     expect(
       (await invoke(forget, "forget_memory", { id: second.id })).status,
     ).toBe("applied");
     expect((await list(forget)).results).toEqual([]);
+    // Reflection still cannot resurrect an exact line removed after cursor
     await expect(reflect(initial!.contentMarkdown)).rejects.toMatchObject({
       code: "ROLE_MEMORY_MEMBER_PROTECTED",
     });
@@ -211,6 +249,183 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
     });
     expect((await list(forget)).results[0]?.fact).toBe(first.fact);
     expect((await list(intruder)).results).toEqual([]);
+  });
+
+  it("supports member self-lock and self-unlock while keeping admin locks untouchable and enforcing the lock cap", async () => {
+    const lockedAdd = await request("记住并锁定我喜欢喝乌龙茶");
+    const addResult = await invoke(lockedAdd, "remember");
+    expect(addResult).toMatchObject({ status: "applied", locked: true });
+    const afterLock = (await repo.getDocumentById(doc))!.contentMarkdown;
+    expect(afterLock).toContain("- [锁定] 林晓（本人确认）：我喜欢喝乌龙茶");
+    expect(verifyLockedSegmentsPreserved(afterLock, heading)).toBe(false);
+
+    const listed1 = (await list(lockedAdd)).results[0]!;
+    expect(listed1).toMatchObject({
+      fact: "我喜欢喝乌龙茶",
+      locked: true,
+      selfLocked: true,
+    });
+
+    // Owner can unlock their own self-locked entry
+    const unlockReq = await request("解锁 " + listed1.id);
+    expect(
+      (await invoke(unlockReq, "update_memory", { id: listed1.id })).status,
+    ).toBe("applied");
+    const listed2 = (await list(unlockReq)).results[0]!;
+    expect(listed2).toMatchObject({
+      fact: "我喜欢喝乌龙茶",
+      locked: false,
+      selfLocked: false,
+    });
+
+    // Owner can re-lock and then forget their own self-locked entry
+    const relockReq = await request("锁定 " + listed2.id);
+    expect(
+      (await invoke(relockReq, "update_memory", { id: listed2.id })).status,
+    ).toBe("applied");
+    const listed3 = (await list(relockReq)).results[0]!;
+    expect(listed3.selfLocked).toBe(true);
+
+    // Enforce max 5 self-locks per member per chat
+    for (const drink of ["绿茶", "红茶", "白茶", "黑茶"]) {
+      const req = await request(`记住并锁定我喜欢喝${drink}`);
+      expect((await invoke(req, "remember")).status).toBe("applied");
+    }
+    const sixth = await request("记住并锁定我喜欢喝花茶");
+    expect((await invoke(sixth, "remember")).errorCode).toBe(
+      "MEMORY_LOCK_LIMIT",
+    );
+
+    // Owner can still forget their own self-locked entry
+    const currentEntries = (await list(sixth)).results;
+    const targetEntry = currentEntries.find(
+      (item) => item.fact === "我喜欢喝乌龙茶",
+    )!;
+    const forgetSelfLocked = await request("忘记 " + targetEntry.id);
+    expect(
+      (await invoke(forgetSelfLocked, "forget_memory", { id: targetEntry.id }))
+        .status,
+    ).toBe("applied");
+  });
+
+  it("allows configured chat memory_admin to list and batch-manage all three sections while protecting block locks", async () => {
+    const base = [
+      "## 成员印象与偏好",
+      "- 林晓：喜欢喝茶",
+      "<!-- lock:start -->",
+      "- 管理员块级锁定项",
+      "<!-- lock:end -->",
+      "",
+      "## 群聊背景与有效约定",
+      "- 旧背景一",
+      "- [锁定] 固定互动约定",
+      "",
+      "## 持续跟进事项",
+      "- 过期跟进一",
+      "- 保留跟进二",
+    ].join("\n");
+    await repo.applyNewVersion({
+      documentId: doc,
+      source: "manual",
+      contentMarkdown: base,
+      changeReason: "初始化三板块记忆",
+      createdBy: "admin",
+    });
+
+    await pool.query(
+      "UPDATE chat_participant_identities SET memory_admin = true WHERE chat_id = $1 AND sender_id = $2",
+      [chat, sender],
+    );
+
+    const adminTools = await request("帮我清理过期记忆并补充新跟进");
+    const listed = await list(adminTools);
+    expect(listed.role).toBe("admin");
+    expect(listed.version).toBe(1);
+    expect(listed.results).toHaveLength(6);
+
+    const byText = (text: string) =>
+      listed.results.find((item) => item.text === text)!;
+
+    // Non-admin member cannot call manage_chat_memory
+    const memberTools = await request("帮我删掉旧背景一", other);
+    expect(
+      (
+        await invoke(memberTools, "manage_chat_memory", {
+          expectedVersion: 1,
+          operations: [{ op: "delete", id: byText("旧背景一").id }],
+        })
+      ).errorCode,
+    ).toBe("MEMORY_ADMIN_REQUIRED");
+
+    // Stale version fails closed
+    expect(
+      (
+        await invoke(adminTools, "manage_chat_memory", {
+          expectedVersion: 0,
+          operations: [{ op: "delete", id: byText("旧背景一").id }],
+        })
+      ).errorCode,
+    ).toBe("MEMORY_VERSION_CONFLICT");
+
+    // Block-locked item cannot be deleted via chat tool
+    expect(
+      (
+        await invoke(adminTools, "manage_chat_memory", {
+          expectedVersion: 1,
+          operations: [{ op: "delete", id: byText("管理员块级锁定项").id }],
+        })
+      ).errorCode,
+    ).toBe("MEMORY_BLOCK_LOCKED");
+
+    // Atomic batch across all 3 sections: delete 2, update 1, unlock 1, add 1 locked
+    const batch = await invoke(adminTools, "manage_chat_memory", {
+      expectedVersion: 1,
+      operations: [
+        { op: "delete", id: byText("旧背景一").id },
+        { op: "delete", id: byText("过期跟进一").id },
+        {
+          op: "update",
+          id: byText("保留跟进二").id,
+          text: "保留跟进二（已更新进度）",
+        },
+        { op: "set_lock", id: byText("固定互动约定").id, locked: false },
+        {
+          op: "add",
+          section: "background",
+          text: "每周五晚定时汇总",
+          locked: true,
+        },
+      ],
+    });
+    expect(batch).toMatchObject({
+      status: "applied",
+      version: 2,
+      operationCount: 5,
+    });
+
+    const updated = (await repo.getDocumentById(doc))!.contentMarkdown;
+    expect(updated).not.toContain("旧背景一");
+    expect(updated).not.toContain("过期跟进一");
+    expect(updated).toContain("- 保留跟进二（已更新进度）");
+    expect(updated).toContain("- 固定互动约定");
+    expect(updated).not.toContain("- [锁定] 固定互动约定");
+    expect(updated).toContain("- [锁定] 每周五晚定时汇总");
+    expect(updated).toContain(
+      "<!-- lock:start -->\n- 管理员块级锁定项\n<!-- lock:end -->",
+    );
+
+    const audit = await pool.query<{
+      action: string;
+      metadata: { version?: number; operationCount?: number };
+    }>(
+      "SELECT action, metadata FROM audit_events WHERE target_id=$1 AND action='role-memory.admin.manage'",
+      [doc],
+    );
+    expect(audit.rowCount).toBe(1);
+    expect(audit.rows[0]?.metadata).toMatchObject({
+      version: 2,
+      operationCount: 5,
+    });
   });
 
   it("requires unique identity and original evidence from the line's introducing version, even in mixed batches", async () => {
@@ -257,17 +472,22 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
     );
   });
 
-  it("honors locks, the literal target, stale references and explicit consent", async () => {
+  it("honors admin locks, the literal target, stale references and explicit consent", async () => {
     await message("我偏好素食");
     await message("我喜欢运动");
+    await message("我不喝冰饮");
     const base =
       heading +
       "\n<!-- lock:start -->\n- 林晓：偏好素食\n<!-- lock:end -->\n- 林晓：喜欢运动\n- [锁定] 林晓：不喝冰饮";
-    await reflect(base, [1, 2]);
+    await reflect(base, [1, 2, 3]);
     const clear = await request("忘记偏好素食");
-    const [locked, unlocked] = (await list(clear)).results;
-    expect(locked?.locked).toBe(true);
-    for (const item of [locked!, unlocked!])
+    const [blockLockedItem, unlocked, adminLineLockedItem] = (await list(clear))
+      .results;
+    expect(blockLockedItem?.locked).toBe(true);
+    expect(blockLockedItem?.selfLocked).toBe(false);
+    expect(adminLineLockedItem?.locked).toBe(true);
+    expect(adminLineLockedItem?.selfLocked).toBe(false);
+    for (const item of [blockLockedItem!, unlocked!, adminLineLockedItem!])
       expect(
         (await invoke(clear, "forget_memory", { id: item.id })).status,
       ).toBe("failed");
@@ -297,7 +517,7 @@ describe.skipIf(!url)("member tools in a fictional group", () => {
     // Empty-body (voice/photo-only) or edited messages still register tools for Prompt Cache
     // stability, but fail closed at execution time.
     const emptyTools = await request("   ");
-    expect(emptyTools).toHaveLength(4);
+    expect(emptyTools).toHaveLength(5);
     expect((await invoke(emptyTools, "remember")).errorCode).toBe(
       "MEMORY_UNAUTHORIZED",
     );
