@@ -6,7 +6,7 @@ README 负责回答“它能做什么、怎样首次用起来”；`doc/` 只保
 
 | 文档 | 权威内容 |
 | --- | --- |
-| [项目 README](../README.md) | 核心功能、前置条件和从部署到首次回复的完整流程 |
+| [项目 README](../README.md) | 核心场景、部署入口和首次回复测试 |
 | [部署与运维](部署与运维.md) | Compose、BlueBubbles、反向代理、AI、版本迁移和排障 |
 | [运维操作手册](运维操作手册.md) | 备份、升级、验证与恢复的统一执行流程、停止条件和操作记录 |
 | [OpenSandbox 插件](../plugins/opensandbox/README.md) | 独立沙箱 MCP 部署、配置和临时会话边界 |
