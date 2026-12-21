@@ -1,12 +1,15 @@
 import type { AiChatMessage } from "../ai/index.js";
 import {
   crossChatLeakCategoryLabel,
+  normalizeMemoryMarkdown,
   type CrossChatLeakCategory,
 } from "./role-memory-guardrails.js";
-import type {
-  RecentChatMemoryChange,
-  ReflectionInputMessage,
-  ReflectionParticipantIdentity,
+import {
+  computeReflectionSoftTargetChars,
+  type RecentChatMemoryChange,
+  type ReflectionInputMessage,
+  type ReflectionParticipantIdentity,
+  type RoleMemoryScopeType,
 } from "./role-memory-types.js";
 
 function formatParticipantLabel(
@@ -66,12 +69,20 @@ export function buildChatReflectionMessages(input: {
   participants?: readonly ReflectionParticipantIdentity[];
   maxChars: number;
 }): AiChatMessage[] {
+  const softTargetChars = computeReflectionSoftTargetChars(input.maxChars);
+  const currentNormalized = normalizeMemoryMarkdown(input.currentMarkdown);
+  const currentChars = currentNormalized.length;
+  const usagePct =
+    input.maxChars > 0 ? Math.round((currentChars / input.maxChars) * 100) : 0;
+
   const system = [
     "你是聊天长期记忆整理器，负责维护当前聊天的精炼参考档案（Markdown）。",
     "你会收到：【当前记忆原文】、【已有暂存笔记（如有）】和【自上次整理以来的新增聊天记录】。",
     "",
     "### 一、记录标准（高信噪比，跨天可复用）",
     "1. 成员印象与偏好：仅记录本人亲口表达或群内多次印证的稳定称呼、长期偏好、忌口、时区/作息、常聊领域或沟通雷点。",
+    "单次吐槽、抱怨、反讽、临时情绪不代表长期偏好。本人更正、否认或要求忘记的旧说法不得从聊天或暂存笔记中恢复。记忆操作请求本身不是新事实。",
+    "带（本人确认）的条目必须在成员印象与偏好下逐行原样保留，不得自行生成此标记。其他个人事实尽量用单独一行「- 姓名：本人原话」并引用对应原消息序号。",
     "2. 群聊背景与有效约定：本群长期背景、大家公认的梗或黑话含义、明确达成且仍然有效的约定。",
     "3. 持续跟进事项：跨天未完结的计划或待办；一旦新消息表明已完成、改期或取消，必须就地更新或直接删除旧条目。",
     "",
@@ -83,8 +94,8 @@ export function buildChatReflectionMessages(input: {
     "",
     "### 三、维护与精简规则",
     '- 默认偏向 no_change：绝大多数日常聊天没有需要长期沉淀的新信息，此时必须输出 decision="no_change"。',
-    "- 覆盖而非堆砌：用新事实覆盖旧矛盾，清理已过时条目，合并同类表达，避免变成按时间排列的日记。",
-    `- 严格遵守三个固定二级标题（## 成员印象与偏好 / ## 群聊背景与有效约定 / ## 持续跟进事项），总字数严格不超过 ${input.maxChars} 字符。`,
+    "- 覆盖而非堆砌：用新事实覆盖旧矛盾，清理已过时或已完结条目，合并同类表达，避免变成按时间排列的日记。",
+    `- 严格遵守三个固定二级标题（## 成员印象与偏好 / ## 群聊背景与有效约定 / ## 持续跟进事项），总字数目标控制在 ${softTargetChars} 字符以内（硬上限 ${input.maxChars} 字符，超出会被系统护栏拦截）；若当前记忆已接近上限，写入新事实前必须先合并精简或删除低价值/已完结旧条目。`,
     "- 原文中带有 [锁定] 或锁定注释标记的内容必须原字保留，禁止修改或删除。",
     "",
     "### 四、虚构判定示例",
@@ -105,9 +116,14 @@ export function buildChatReflectionMessages(input: {
   ].join("\n");
 
   const userParts = [
-    "【当前记忆原文】",
+    `【当前记忆原文（已用 ${currentChars} / ${input.maxChars} 字符，占用 ${usagePct}%，软目标 ≤ ${softTargetChars} 字符）】`,
     input.currentMarkdown.trim() || "（空，尚无已保存记忆）",
   ];
+  if (currentChars >= softTargetChars) {
+    userParts.push(
+      `⚠️ 当前记忆已达到软目标水位（${currentChars} / ${softTargetChars} 字符），如需新增内容，请务必先压缩冗长表述、合并同类项或移除已完结事项，确保最终总字数 ≤ ${softTargetChars} 字符。`,
+    );
+  }
   if (input.stagingNotes && input.stagingNotes.trim().length > 0) {
     userParts.push(
       "",
@@ -138,7 +154,7 @@ export function buildBurstStagingMessages(input: {
   const system = [
     "你是聊天记忆增量暂存器。当前聊天仍在高频热聊中，请仅提炼这批消息里值得跨天保留的要点（成员长期偏好、群约定、状态变更、持续跟进事项），以便后续闲置时合并入长期记忆。",
     "每条消息前缀已由系统标注真实发言人，记录归属必须严格以消息前缀为准，禁止张冠李戴。",
-    "忽略一次性闲聊、表情刷屏、群聊起哄玩梗、敏感凭据。",
+    "忽略一次性闲聊、单次吐槽、记忆操作请求、已被本人否认或要求忘记的内容、表情刷屏、群聊起哄玩梗、敏感凭据。",
     "输出精炼要点列表，总字数不超过 600 字符；若无任何值得记录的信息，只输出「无新增长期要点」。",
   ].join("\n");
   const userParts: string[] = [];
@@ -168,6 +184,11 @@ export function buildBotReflectionMessages(input: {
   maxChars: number;
   previousRejectionHint?: string | null;
 }): AiChatMessage[] {
+  const softTargetChars = computeReflectionSoftTargetChars(input.maxChars);
+  const currentChars = normalizeMemoryMarkdown(input.currentMarkdown).length;
+  const usagePct =
+    input.maxChars > 0 ? Math.round((currentChars / input.maxChars) * 100) : 0;
+
   const system = [
     "你是角色成长复盘器，负责维护助手跨所有聊天的精炼「自我认知与沟通感悟」（Markdown）。",
     "你会收到：【当前自我认知原文】和【近 24 小时各聊天记忆的脱敏变更摘要】。",
@@ -182,7 +203,7 @@ export function buildBotReflectionMessages(input: {
     '3. 宁缺毋滥：若近 24 小时没有真正值得沉淀的跨群通用感悟，必须返回 decision="no_change"。',
     "",
     "### 三、格式与上限",
-    `- 保持固定两个二级标题（## 沟通风格感悟 / ## 经验与避坑），总字数严格不超过 ${input.maxChars} 字符。`,
+    `- 保持固定两个二级标题（## 沟通风格感悟 / ## 经验与避坑），总字数目标控制在 ${softTargetChars} 字符以内（硬上限 ${input.maxChars} 字符，超出会被系统护栏拦截）。`,
     "- 原文中带有 [锁定] 或锁定注释标记的内容必须原字保留。",
     "- 严格输出 JSON：",
     "{",
@@ -204,9 +225,14 @@ export function buildBotReflectionMessages(input: {
           .join("\n");
 
   const userParts = [
-    "【当前自我认知原文】",
+    `【当前自我认知原文（已用 ${currentChars} / ${input.maxChars} 字符，占用 ${usagePct}%，软目标 ≤ ${softTargetChars} 字符）】`,
     input.currentMarkdown.trim() || "（空，尚无已保存自我认知）",
   ];
+  if (currentChars >= softTargetChars) {
+    userParts.push(
+      `⚠️ 当前自我认知已达到软目标水位（${currentChars} / ${softTargetChars} 字符），如需新增感悟请先精简合并旧条目，确保最终总字数 ≤ ${softTargetChars} 字符。`,
+    );
+  }
   if (input.previousRejectionHint) {
     userParts.push(
       "",
@@ -248,24 +274,65 @@ export function buildCrossChatLeakRetryMessages(input: {
 }
 
 export function buildCompressionRetryMessages(input: {
-  previousMessages: readonly AiChatMessage[];
+  scopeType: RoleMemoryScopeType;
   candidateMarkdown: string;
   charCount: number;
   maxChars: number;
+  targetChars: number;
+  attempt: number;
+  reason: string;
+  evidenceMessageIndexes: readonly number[];
+  lockedSegments?: readonly string[];
+  confirmedLines?: readonly string[];
 }): AiChatMessage[] {
+  const excess = Math.max(1, input.charCount - input.maxChars);
+  const minCut = Math.max(excess + 50, input.charCount - input.targetChars);
+  const headingRule =
+    input.scopeType === "bot"
+      ? "保持固定两个二级标题（## 沟通风格感悟 / ## 经验与避坑），严禁加入任何具体群名、成员姓名/称呼或联系方式。"
+      : "保持固定三个二级标题（## 成员印象与偏好 / ## 群聊背景与有效约定 / ## 持续跟进事项）。";
+
+  const system = [
+    "你是记忆文本精简压缩器，只负责把超长的 Markdown 记忆草稿在不丢失核心事实的前提下压缩到目标字数以内。",
+    "压缩原则：",
+    `1. ${headingRule}`,
+    "2. 原文中所有带有 [锁定]、锁定注释标记或（本人确认）的条目必须原字保留，严禁修改、改写或删除。",
+    "3. 优先删除过时细节、冗余修饰语、重复举例，把同类条目合并为更紧凑的短句；严禁编造草稿中不存在的新事实。",
+    "4. 严格输出 JSON（不要附加任何解释），保持 evidenceMessageIndexes 与原草稿一致：",
+    "{",
+    '  "decision": "update",',
+    '  "reason": "保留或微调原变更说明",',
+    '  "evidenceMessageIndexes": [1024],',
+    '  "updatedMarkdown": "压缩后的完整 Markdown"',
+    "}",
+  ].join("\n");
+
+  const userParts = [
+    `【第 ${input.attempt} 轮字数压缩任务】`,
+    `- 当前草稿长度：${input.charCount} 字符`,
+    `- 系统硬上限：${input.maxChars} 字符（已超出 ${excess} 字符）`,
+    `- 本轮目标长度：严格控制在 ${input.targetChars} 字符以内（请至少删减 ${minCut} 字符，绝对不可超过 ${input.maxChars} 字符）`,
+    `- 原变更说明：${input.reason}`,
+    `- 原证据消息序号（请原样保留）：${JSON.stringify(input.evidenceMessageIndexes)}`,
+  ];
+  if (input.lockedSegments && input.lockedSegments.length > 0) {
+    userParts.push(
+      "",
+      "【必须原字保留的锁定内容】",
+      ...input.lockedSegments.map((seg) => seg),
+    );
+  }
+  if (input.confirmedLines && input.confirmedLines.length > 0) {
+    userParts.push(
+      "",
+      "【必须原字保留的本人确认条目（位于 ## 成员印象与偏好 下）】",
+      ...input.confirmedLines.map((line) => line),
+    );
+  }
+  userParts.push("", "【待压缩的记忆草稿】", input.candidateMarkdown);
+
   return [
-    ...input.previousMessages,
-    {
-      role: "assistant",
-      content: JSON.stringify({
-        decision: "update",
-        reason: "初稿超出字数上限",
-        updatedMarkdown: input.candidateMarkdown,
-      }),
-    },
-    {
-      role: "user",
-      content: `你刚才生成的 updatedMarkdown 长度为 ${input.charCount} 字符，超过了硬上限 ${input.maxChars} 字符。请保留所有带 [锁定] 或锁定标记的内容，删除低价值或过时细节并精简措辞，使其严格不超过 ${input.maxChars} 字符，仍按原 JSON 格式重新输出。`,
-    },
+    { role: "system", content: system },
+    { role: "user", content: userParts.join("\n") },
   ];
 }

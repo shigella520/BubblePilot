@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import type { AiChatMessage, AiRoutingService } from "../ai/index.js";
 import { sha256 } from "../shared/canonical-json.js";
+import { personalLines } from "./member-memory-policy.js";
 import {
+  extractLockedSegments,
   normalizeMemoryMarkdown,
   parseReflectionResponse,
   sanitizeTextForBotReflection,
@@ -21,12 +23,14 @@ import type {
 } from "./role-memory-repository.js";
 import {
   RoleMemoryError,
+  computeReflectionSoftTargetChars,
   type CrossChatRedactionCatalog,
   type RoleMemoryDocumentRecord,
   type RoleMemoryDocumentSummary,
   type RoleMemoryPromptProjection,
   type RoleMemoryPromptReader,
   type RoleMemoryReflectionJobRecord,
+  type RoleMemoryScopeType,
   type RoleMemorySettingsRecord,
   type RoleMemoryTriggerKind,
   type RoleMemoryVersionRecord,
@@ -54,8 +58,9 @@ export interface ReflectionExecutionOutcome {
 }
 
 const jobLeaseMs = 5 * 60 * 1000;
-const reflectionMaxOutputTokens = 2000;
-const reflectionMaxOutputCharacters = 12_000;
+const reflectionMaxOutputTokens = 4096;
+const reflectionMaxOutputCharacters = 16_000;
+const maxCompressionRetries = 2;
 
 function toSummary(doc: RoleMemoryDocumentRecord): RoleMemoryDocumentSummary {
   return {
@@ -225,6 +230,8 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
     return this.repository.applyNewVersion({
       documentId: doc.id,
       source: "rollback",
+      rollbackVersionId: target.id,
+      expectedVersionNumber: doc.activeVersionNumber,
       contentMarkdown: normalized,
       changeReason: input.reason?.trim() || `回滚至 v${target.versionNumber}`,
       createdBy: input.actor,
@@ -246,6 +253,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
     return this.repository.applyNewVersion({
       documentId: doc.id,
       source: "clear",
+      expectedVersionNumber: doc.activeVersionNumber,
       contentMarkdown: "",
       changeReason: "管理员清空记忆内容",
       createdBy: input.actor,
@@ -435,6 +443,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       });
 
       const outcome = await this.runStructuredReflectionWithRetry({
+        scopeType: "chat",
         routeId: settings.reflectionRouteId,
         jobId,
         previousMarkdown: doc.contentMarkdown,
@@ -466,13 +475,17 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       }
 
       if (outcome.kind === "rejected") {
-        // Advance cursor on deterministic guardrail rejection? Keep cursor unadvanced
-        // only on transient failures; on explicit rejection advance to avoid infinite loop.
-        await this.repository.advanceCursorWithoutChange({
-          documentId: doc.id,
-          toMessageIndex: toIndex,
-          clearStagingNotes: false,
-        });
+        // Preserve the message cursor on recoverable `over_limit` rejections so
+        // chat messages are never silently skipped; scheduler cooldown prevents
+        // tight retry loops. For deterministic safety/policy rejections, advance
+        // the cursor to avoid re-processing a permanently rejected batch.
+        if (outcome.code !== "over_limit") {
+          await this.repository.advanceCursorWithoutChange({
+            documentId: doc.id,
+            toMessageIndex: toIndex,
+            clearStagingNotes: false,
+          });
+        }
         await this.repository.finishReflectionJob({
           jobId,
           status: "rejected",
@@ -496,6 +509,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       const applied = await this.repository.applyNewVersion({
         documentId: doc.id,
         source: "reflection",
+        expectedVersionNumber: doc.activeVersionNumber,
         contentMarkdown: outcome.normalizedMarkdown,
         changeReason: outcome.reason,
         createdBy: "system:reflection",
@@ -621,6 +635,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
         previousRejectionHint,
       });
       const outcome = await this.runStructuredReflectionWithRetry({
+        scopeType: "bot",
         routeId: settings.reflectionRouteId,
         jobId,
         previousMarkdown: doc.contentMarkdown,
@@ -673,6 +688,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       const applied = await this.repository.applyNewVersion({
         documentId: doc.id,
         source: "reflection",
+        expectedVersionNumber: doc.activeVersionNumber,
         contentMarkdown: outcome.normalizedMarkdown,
         changeReason: outcome.reason,
         createdBy: "system:reflection",
@@ -718,6 +734,7 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
   }
 
   private async runStructuredReflectionWithRetry(input: {
+    scopeType: RoleMemoryScopeType;
     routeId: string;
     jobId: string;
     previousMarkdown: string;
@@ -819,21 +836,146 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
       };
     }
 
-    // Over character limit or cross-chat leak: perform 1 bounded self-correction retry.
-    const retryMessages =
-      firstCheck.outcome === "over_limit"
-        ? buildCompressionRetryMessages({
-            previousMessages: input.baseMessages,
-            candidateMarkdown: firstCheck.candidateMarkdown,
-            charCount: firstCheck.charCount,
-            maxChars: input.maxChars,
-          })
-        : buildCrossChatLeakRetryMessages({
-            previousMessages: input.baseMessages,
-            candidateMarkdown: firstCheck.candidateMarkdown,
-            category: firstCheck.category,
-            maxChars: input.maxChars,
-          });
+    // Over character limit: perform up to 2 chat-log-free pure compression retries
+    // with progressively tighter targets (85% -> 78% of maxChars).
+    if (firstCheck.outcome === "over_limit") {
+      const lockedSegments = extractLockedSegments(input.previousMarkdown);
+      const confirmedLines =
+        input.scopeType === "chat"
+          ? personalLines(input.previousMarkdown)
+              .filter((entry) => entry.confirmed)
+              .map((entry) => entry.line)
+          : [];
+      let currentCandidate = firstCheck.candidateMarkdown;
+      let currentCharCount = firstCheck.charCount;
+      let currentReason = firstParsed.value.reason;
+      const carriedEvidenceIndexes = firstParsed.value.evidenceMessageIndexes;
+      let lastRejectReason = firstCheck.reason;
+
+      for (let attempt = 1; attempt <= maxCompressionRetries; attempt++) {
+        const targetChars =
+          attempt === 1
+            ? computeReflectionSoftTargetChars(input.maxChars)
+            : Math.max(
+                1,
+                Math.min(input.maxChars - 1, Math.floor(input.maxChars * 0.78)),
+              );
+        const retryMessages = buildCompressionRetryMessages({
+          scopeType: input.scopeType,
+          candidateMarkdown: currentCandidate,
+          charCount: currentCharCount,
+          maxChars: input.maxChars,
+          targetChars,
+          attempt,
+          reason: currentReason,
+          evidenceMessageIndexes: carriedEvidenceIndexes,
+          ...(lockedSegments.length > 0 ? { lockedSegments } : {}),
+          ...(confirmedLines.length > 0 ? { confirmedLines } : {}),
+        });
+        const retryResult = await this.callReflectionRoute(
+          input.routeId,
+          input.jobId,
+          attempt + 1,
+          retryMessages,
+          "json",
+        );
+        promptTokens = addNullable(promptTokens, retryResult.promptTokens);
+        completionTokens = addNullable(
+          completionTokens,
+          retryResult.completionTokens,
+        );
+        totalTokens = addNullable(totalTokens, retryResult.totalTokens);
+
+        const retryParsed = parseReflectionResponse(retryResult.text);
+        if (!retryParsed.ok) {
+          return {
+            kind: "rejected",
+            code: retryParsed.code,
+            reason: retryParsed.reason,
+            promptTokens,
+            completionTokens,
+            totalTokens,
+          };
+        }
+        const effectiveParsed =
+          retryParsed.value.decision === "update" &&
+          retryParsed.value.evidenceMessageIndexes.length === 0 &&
+          carriedEvidenceIndexes.length > 0
+            ? {
+                ...retryParsed.value,
+                evidenceMessageIndexes: [...carriedEvidenceIndexes],
+              }
+            : retryParsed.value;
+        const retryCheck = validateReflectionCandidate({
+          previousMarkdown: input.previousMarkdown,
+          parsed: effectiveParsed,
+          maxChars: input.maxChars,
+          ...(input.validMessageIndexes === undefined
+            ? {}
+            : { validMessageIndexes: input.validMessageIndexes }),
+          ...(input.requireEvidence === undefined
+            ? {}
+            : { requireEvidence: input.requireEvidence }),
+          ...(input.crossChatCatalog === undefined
+            ? {}
+            : { crossChatCatalog: input.crossChatCatalog }),
+        });
+        if (retryCheck.outcome === "no_change") {
+          return {
+            kind: "no_change",
+            reason: retryCheck.reason,
+            promptTokens,
+            completionTokens,
+            totalTokens,
+          };
+        }
+        if (retryCheck.outcome === "accepted") {
+          return {
+            kind: "accepted",
+            reason: retryCheck.reason,
+            normalizedMarkdown: retryCheck.normalizedMarkdown,
+            evidenceMessageIndexes: retryCheck.evidenceMessageIndexes,
+            promptTokens,
+            completionTokens,
+            totalTokens,
+          };
+        }
+        if (retryCheck.outcome === "over_limit") {
+          currentCandidate = retryCheck.candidateMarkdown;
+          currentCharCount = retryCheck.charCount;
+          currentReason = effectiveParsed.reason || currentReason;
+          lastRejectReason = retryCheck.reason;
+          continue;
+        }
+        return {
+          kind: "rejected",
+          code:
+            retryCheck.outcome === "cross_chat_leak"
+              ? "cross_chat_leak"
+              : retryCheck.code,
+          reason: retryCheck.reason,
+          promptTokens,
+          completionTokens,
+          totalTokens,
+        };
+      }
+      return {
+        kind: "rejected",
+        code: "over_limit",
+        reason: lastRejectReason,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+      };
+    }
+
+    // Cross-chat leak: perform 1 bounded self-correction retry.
+    const retryMessages = buildCrossChatLeakRetryMessages({
+      previousMessages: input.baseMessages,
+      candidateMarkdown: firstCheck.candidateMarkdown,
+      category: firstCheck.category,
+      maxChars: input.maxChars,
+    });
     const second = await this.callReflectionRoute(
       input.routeId,
       input.jobId,

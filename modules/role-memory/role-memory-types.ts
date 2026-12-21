@@ -5,7 +5,7 @@ export type RoleMemoryScopeType = "bot" | "chat";
 export type RoleMemorySlotType = "markdown_block" | "kv_entry";
 export type RoleMemoryVersionStatus = "active" | "superseded";
 export type RoleMemoryVersionSource =
-  "reflection" | "manual" | "rollback" | "clear";
+  "reflection" | "manual" | "rollback" | "clear" | "member";
 export type RoleMemoryTriggerKind =
   "idle" | "burst_stage" | "daily_schedule" | "manual";
 export type RoleMemoryJobStatus =
@@ -34,6 +34,15 @@ export interface CrossChatRedactionCatalog {
 export const BOT_MEMORY_SLOT_KEY = "bot_memory";
 export const CHAT_MEMORY_SLOT_KEY = "chat_memory";
 
+export const REFLECTION_SOFT_TARGET_RATIO = 0.85;
+
+export function computeReflectionSoftTargetChars(maxChars: number): number {
+  return Math.max(
+    1,
+    Math.min(maxChars - 1, Math.floor(maxChars * REFLECTION_SOFT_TARGET_RATIO)),
+  );
+}
+
 export const DEFAULT_ROLE_MEMORY_SETTINGS = {
   enabled: false,
   reflectionRouteId: null as string | null,
@@ -42,7 +51,7 @@ export const DEFAULT_ROLE_MEMORY_SETTINGS = {
   idleThresholdMinutes: 60,
   minDeltaMessages: 10,
   maxBatchMessages: 200,
-  chatMaxChars: 1500,
+  chatMaxChars: 2000,
   botMaxChars: 800,
   dailyBotReflectionHour: 4,
   authorizedChatIds: [] as string[],
@@ -57,7 +66,7 @@ export const roleMemorySettingsUpdateSchema = z
     idleThresholdMinutes: z.number().int().min(15).max(720),
     minDeltaMessages: z.number().int().min(3).max(100),
     maxBatchMessages: z.number().int().min(50).max(500),
-    chatMaxChars: z.number().int().min(500).max(3000),
+    chatMaxChars: z.number().int().min(500).max(4000),
     botMaxChars: z.number().int().min(300).max(1500),
     dailyBotReflectionHour: z.number().int().min(0).max(23),
     authorizedChatIds: z.array(z.string().uuid()).max(200),
@@ -67,7 +76,7 @@ export const roleMemorySettingsUpdateSchema = z
 
 export const roleMemoryDocumentEditSchema = z
   .object({
-    contentMarkdown: z.string().max(4000),
+    contentMarkdown: z.string().max(5000),
     changeReason: z.string().trim().min(1).max(300),
     expectedVersionNumber: z.number().int().min(0),
   })

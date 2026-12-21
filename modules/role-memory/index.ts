@@ -2,7 +2,9 @@ export {
   BOT_MEMORY_SLOT_KEY,
   CHAT_MEMORY_SLOT_KEY,
   DEFAULT_ROLE_MEMORY_SETTINGS,
+  REFLECTION_SOFT_TARGET_RATIO,
   RoleMemoryError,
+  computeReflectionSoftTargetChars,
   roleMemoryDocumentEditSchema,
   roleMemoryRollbackSchema,
   roleMemorySettingsUpdateSchema,
@@ -67,3 +69,7 @@ export type {
 export { RoleMemoryScheduler } from "./role-memory-scheduler.js";
 export type { RoleMemorySchedulerOptions } from "./role-memory-scheduler.js";
 export { registerRoleMemoryRoutes } from "./role-memory-routes.js";
+export {
+  MemberMemoryTools,
+  memberMemoryInstruction,
+} from "./member-memory-tools.js";

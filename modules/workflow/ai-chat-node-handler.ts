@@ -28,7 +28,11 @@ import {
   createAttachmentAgentCapability,
 } from "../attachments/index.js";
 import { botIdentityPrompt, type BotIdentity } from "../identity/index.js";
-import type { RoleMemoryPromptReader } from "../role-memory/index.js";
+import {
+  memberMemoryInstruction,
+  type MemberMemoryTools,
+  type RoleMemoryPromptReader,
+} from "../role-memory/index.js";
 import {
   scheduledInstruction,
   taskToolInstruction,
@@ -284,6 +288,7 @@ export class AiChatNodeHandler extends BaseNodeHandler {
     private readonly imageInput?: NativeImageInputService,
     private readonly tasks?: TaskService,
     private readonly roleMemory?: RoleMemoryPromptReader,
+    private readonly memberMemory?: Pick<MemberMemoryTools, "tools">,
   ) {
     super();
     this.agent =
@@ -352,12 +357,17 @@ export class AiChatNodeHandler extends BaseNodeHandler {
   ): Promise<NodeHandlerResult> {
     this.assertType(node, this.type);
     const scheduled = isScheduledTaskEvent(context.envelope);
-    const runtimeTools =
+    const isLiveText =
       context.envelope.message !== null &&
       !context.envelope.metadata.isReplay &&
-      node.config.outputFormat === "text"
-        ? ((await this.tasks?.tools(context.executionId)) ?? [])
-        : [];
+      node.config.outputFormat === "text";
+    const taskTools = isLiveText
+      ? ((await this.tasks?.tools(context.executionId)) ?? [])
+      : [];
+    const memberTools = isLiveText
+      ? ((await this.memberMemory?.tools(context.executionId)) ?? [])
+      : [];
+    const runtimeTools = [...taskTools, ...memberTools];
     const generationPolicy = resolveGenerationPolicy(node.config);
     const systemPrompt = node.config.systemPrompt;
     const templateData = systemTemplateData(systemPrompt, (path) =>
@@ -544,7 +554,10 @@ export class AiChatNodeHandler extends BaseNodeHandler {
           };
     const { messages, configurationMessageCount } = assemblePromptZones({
       system: [
-        ...(runtimeTools.length
+        ...(memberTools.length
+          ? [{ role: "system" as const, content: memberMemoryInstruction }]
+          : []),
+        ...(taskTools.length
           ? [{ role: "system" as const, content: taskToolInstruction }]
           : []),
         {

@@ -78,6 +78,7 @@ import {
   TranscriptionService,
 } from "../modules/speech/index.js";
 import {
+  MemberMemoryTools,
   PostgresRoleMemoryRepository,
   RoleMemoryScheduler,
   RoleMemoryService,
@@ -415,6 +416,7 @@ const workflowEngine = new WorkflowEngine(
     imageSummaries: imageSummaryRepository,
     transcription: { service: transcription, stored: transcriptRepository },
     roleMemory: roleMemoryService,
+    memberMemory: new MemberMemoryTools(roleMemoryRepository),
   }),
   {
     maxConcurrency: config.workflowMaxConcurrency,

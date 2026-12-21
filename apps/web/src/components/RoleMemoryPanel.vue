@@ -92,7 +92,7 @@ interface RoleMemoryVersion {
   documentId: string;
   versionNumber: number;
   status: "active" | "superseded";
-  source: "reflection" | "manual" | "rollback" | "clear";
+  source: "reflection" | "manual" | "rollback" | "clear" | "member";
   contentMarkdown: string;
   charCount: number;
   changeReason: string;
@@ -183,7 +183,7 @@ const form = reactive({
   idleThresholdMinutes: 60,
   minDeltaMessages: 10,
   maxBatchMessages: 200,
-  chatMaxChars: 1500,
+  chatMaxChars: 2000,
   botMaxChars: 800,
   dailyBotReflectionHour: 4,
   authorizedChatIds: [] as string[],
@@ -268,6 +268,8 @@ function sourceLabel(source: RoleMemoryVersion["source"]): string {
   switch (source) {
     case "reflection":
       return "自动反思";
+    case "member":
+      return "成员本人维护";
     case "manual":
       return "手动编辑";
     case "rollback":
@@ -717,7 +719,9 @@ onMounted(() => {
             <div class="toggle-row">
               <div class="toggle-copy">
                 <strong>单聊天记忆（CHAT_MEMORY）</strong>
-                <small>按群/私聊独立隔离的成员印象、约定与持续跟进事项。</small>
+                <small
+                  >按聊天隔离。成员可在对话中查询、新增、更正和移除本人可核实的偏好。锁定条目、群约定和跨成员修改须在后台处理。</small
+                >
               </div>
               <ToggleSwitch
                 v-model="form.chatMemoryEnabled"
@@ -752,7 +756,10 @@ onMounted(() => {
         </div>
 
         <details class="advanced-params">
-          <summary>高级参数（闲置阈值、批量上限与字数预算）</summary>
+          <summary>
+            高级参数（单聊上限 {{ form.chatMaxChars }} 字 / 反思软目标
+            {{ Math.floor(form.chatMaxChars * 0.85) }} 字）
+          </summary>
           <div class="advanced-grid">
             <label>
               <span>单聊闲置反思时长（分钟）</span>
@@ -795,17 +802,23 @@ onMounted(() => {
               />
             </label>
             <label>
-              <span>单聊天字数上限（CHAT_MEMORY）</span>
+              <span>
+                单聊天字数上限（CHAT_MEMORY，软目标约
+                {{ Math.floor(form.chatMaxChars * 0.85) }} 字）
+              </span>
               <input
                 v-model.number="form.chatMaxChars"
                 type="number"
                 min="500"
-                max="3000"
+                max="4000"
                 :disabled="!session.sensitiveActive || savingSettings"
               />
             </label>
             <label>
-              <span>全局字数上限（BOT_MEMORY）</span>
+              <span>
+                全局字数上限（BOT_MEMORY，软目标约
+                {{ Math.floor(form.botMaxChars * 0.85) }} 字）
+              </span>
               <input
                 v-model.number="form.botMaxChars"
                 type="number"

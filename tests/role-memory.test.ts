@@ -1274,6 +1274,21 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
       {
         readPromptProjection: () => Promise.resolve(projection),
       },
+      {
+        tools: () =>
+          Promise.resolve([
+            {
+              definition: {
+                name: "list_memories",
+                description: "本人记忆",
+                parameters: { type: "object", properties: {} },
+              },
+              diagnostics: "metadata-only",
+              readOnly: true,
+              execute: () => Promise.resolve("{}"),
+            },
+          ]),
+      },
     );
 
     const node: WorkflowNode = {
@@ -1354,6 +1369,8 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
     expect(sentText).toContain("结论先行");
     expect(sentText).toContain('<chat_memory source="reference-only">');
     expect(sentText).toContain("不喝冰饮");
+    expect(sentText).toContain("list_memories");
+    expect(sentText).not.toContain("create_scheduled_task");
   });
 
   it("includes resolved participant names and roster in chat reflection prompts without leaking raw identifiers", async () => {
@@ -1450,5 +1467,204 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
     expect(promptText).toContain(
       "#102 [2026-12-16T10:01:00.000Z] +15550009999: 路过看看",
     );
+  });
+
+  it("uses 2000 default chatMaxChars, injects 85% soft target & occupancy watermark, runs chat-log-free 2-pass compression, and preserves cursor on over_limit", async () => {
+    expect(DEFAULT_ROLE_MEMORY_SETTINGS.chatMaxChars).toBe(2000);
+
+    const repo = new InMemoryRoleMemoryRepository();
+    await repo.saveSettings({
+      workflowId,
+      ...DEFAULT_ROLE_MEMORY_SETTINGS,
+      enabled: true,
+      reflectionRouteId: routeId,
+      authorizedChatIds: [chatId],
+      chatMaxChars: 500,
+      minDeltaMessages: 1,
+      expectedVersion: 0,
+    });
+    const doc = await repo.ensureDocument({
+      workflowId,
+      scopeType: "chat",
+      chatId,
+    });
+    const existingNearFull = [
+      "## 成员印象与偏好",
+      `- [锁定] 林晓：不喝冰饮`,
+      `- 林晓（本人确认）：我习惯喝温水`,
+      `- 陈默：${"偏爱徒步与露营装备讨论。".repeat(28)}`,
+    ].join("\n");
+    await repo.applyNewVersion({
+      documentId: doc.id,
+      source: "manual",
+      contentMarkdown: existingNearFull,
+      changeReason: "预设接近上限",
+      createdBy: "admin",
+      advanceCursorTo: 200,
+    });
+
+    repo.deltaMessages.set(chatId, [
+      {
+        messageIndex: 201,
+        sentAt: "2026-12-19T12:00:00.000Z",
+        senderId: "linxiao@example.test",
+        isFromMe: false,
+        botWorkflowId: null,
+        botNickname: null,
+        body: "我最近换成了小屏安卓手机。",
+        voiceTranscript: null,
+        imageSummary: null,
+      },
+      {
+        messageIndex: 202,
+        sentAt: "2026-12-19T12:01:00.000Z",
+        senderId: "chenmo@example.test",
+        isFromMe: false,
+        botWorkflowId: null,
+        botNickname: null,
+        body: "下周六徒步照常。",
+        voiceTranscript: null,
+        imageSummary: null,
+      },
+    ]);
+
+    const stillTooLong1 = `## 成员印象与偏好\n- [锁定] 林晓：不喝冰饮\n- ${"超长草稿第一版。".repeat(80)}`;
+    const stillTooLong2 = `## 成员印象与偏好\n- [锁定] 林晓：不喝冰饮\n- ${"超长草稿第二版。".repeat(75)}`;
+    const compactFinal = [
+      "## 成员印象与偏好",
+      "- [锁定] 林晓：不喝冰饮",
+      "- 林晓（本人确认）：我习惯喝温水",
+      "- 林晓：近期换成了小屏安卓手机，日常关注便携机型与户外轻量化装备",
+      "- 陈默：偏爱周末徒步与露营装备讨论，经常对比冲锋衣、登山杖与便携炉具配置",
+      "## 群聊背景与有效约定",
+      "- 徒步搭子群，周末约线以地铁口集合为主，提前一天确认天气与装备清单",
+      "## 持续跟进事项",
+      "- 下周六徒步行程照常推进，出发前一天统一核对集合时间与补给安排",
+    ].join("\n");
+
+    const capturedPrompts: AiChatMessage[][] = [];
+    const responses = [
+      JSON.stringify({
+        decision: "update",
+        reason: "初稿过长",
+        evidenceMessageIndexes: [201, 202],
+        updatedMarkdown: stillTooLong1,
+      }),
+      JSON.stringify({
+        decision: "update",
+        reason: "第一次压缩仍略长",
+        evidenceMessageIndexes: [201, 202],
+        updatedMarkdown: stillTooLong2,
+      }),
+      // Second compression pass omits evidenceMessageIndexes to verify carry-over
+      JSON.stringify({
+        decision: "update",
+        reason: "二次压缩精简完成",
+        evidenceMessageIndexes: [],
+        updatedMarkdown: compactFinal,
+      }),
+    ];
+    let idx = 0;
+    const routing = {
+      execute: vi.fn((req: { messages: AiChatMessage[] }) => {
+        capturedPrompts.push(req.messages);
+        const text = responses[idx++] ?? responses[responses.length - 1]!;
+        return Promise.resolve({
+          status: "succeeded",
+          text,
+          toolCalls: [],
+          providerId: "00000000-0000-4000-8000-000000000999",
+          providerName: "Fictional",
+          providerVersion: 1,
+          model: "fictional-model",
+          routeVersion: 1,
+          round: 1,
+          attemptCount: 1,
+          durationMs: 10,
+          diagnostics: null,
+        } satisfies AiRouteResult);
+      }),
+    } as unknown as AiRoutingService;
+
+    const service = new RoleMemoryService(repo, routing);
+    const outcome = await service.reflectChat(workflowId, chatId, "manual");
+    expect(outcome).toMatchObject({ status: "updated", versionNumber: 2 });
+    expect(capturedPrompts).toHaveLength(3);
+
+    // First prompt includes 85% soft target (425) and occupancy warning
+    const firstPrompt = capturedPrompts[0]!
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n");
+    expect(firstPrompt).toContain("425");
+    expect(firstPrompt).toContain("软目标 ≤ 425 字符");
+
+    // Compression retries are pure compression: no raw chat log, explicit target, locked segment preserved
+    const secondPrompt = capturedPrompts[1]!
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n");
+    expect(secondPrompt).toContain("第 1 轮字数压缩任务");
+    expect(secondPrompt).toContain("425 字符以内");
+    expect(secondPrompt).toContain("[锁定] 林晓：不喝冰饮");
+    expect(secondPrompt).toContain("- 林晓（本人确认）：我习惯喝温水");
+    expect(secondPrompt).not.toContain("【新增聊天记录");
+    expect(secondPrompt).not.toContain("我最近换成了小屏安卓手机");
+
+    const thirdPrompt = capturedPrompts[2]!
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n");
+    expect(thirdPrompt).toContain("第 2 轮字数压缩任务");
+    expect(thirdPrompt).toContain("390 字符以内");
+    expect(thirdPrompt).not.toContain("【新增聊天记录");
+
+    // Now test over_limit after exhausting both compression passes: cursor must NOT advance
+    repo.deltaMessages.set(chatId, [
+      {
+        messageIndex: 203,
+        sentAt: "2026-12-19T13:00:00.000Z",
+        senderId: "linxiao@example.test",
+        isFromMe: false,
+        botWorkflowId: null,
+        botNickname: null,
+        body: "补充一条重要偏好。",
+        voiceTranscript: null,
+        imageSummary: null,
+      },
+    ]);
+    const alwaysOverRouting = makeRoutingMock([
+      JSON.stringify({
+        decision: "update",
+        reason: "初稿过长",
+        evidenceMessageIndexes: [203],
+        updatedMarkdown: stillTooLong1,
+      }),
+      JSON.stringify({
+        decision: "update",
+        reason: "一压仍过长",
+        evidenceMessageIndexes: [203],
+        updatedMarkdown: stillTooLong1,
+      }),
+      JSON.stringify({
+        decision: "update",
+        reason: "二压仍过长",
+        evidenceMessageIndexes: [203],
+        updatedMarkdown: stillTooLong2,
+      }),
+    ]);
+    const service2 = new RoleMemoryService(repo, alwaysOverRouting);
+    const rejectedOutcome = await service2.reflectChat(
+      workflowId,
+      chatId,
+      "manual",
+    );
+    expect(rejectedOutcome).toMatchObject({
+      status: "rejected",
+      rejectionCode: "over_limit",
+    });
+    expect(alwaysOverRouting.calls).toHaveLength(3);
+    const updatedDoc = (await repo.listDocumentsForWorkflow(workflowId)).find(
+      (d) => d.scopeType === "chat",
+    )!;
+    // Cursor remained at 202 (from previous succeeded reflection), NOT 203!
+    expect(updatedDoc.lastReflectedMessageIndex).toBe(202);
   });
 });

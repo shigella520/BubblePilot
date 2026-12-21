@@ -1033,6 +1033,125 @@ export interface Database {
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
+  role_memory_document_versions: {
+    id: string;
+    document_id: string;
+    version_number: number;
+    status: string;
+    source: string;
+    content_markdown: string;
+    content_hash: string;
+    char_count: number;
+    change_reason: Generated<string>;
+    source_from_message_index: ColumnType<
+      string | null,
+      string | number | null,
+      string | number | null
+    >;
+    source_to_message_index: ColumnType<
+      string | null,
+      string | number | null,
+      string | number | null
+    >;
+    evidence_message_indexes: Generated<string[]>;
+    reflection_job_id: string | null;
+    created_by: Generated<string>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    member_entries: Generated<unknown>;
+    member_request_id: string | null;
+    member_request_hash: string | null;
+    removed_entry_hash: string | null;
+  };
+  role_memory_documents: {
+    id: string;
+    workflow_id: string;
+    scope_type: string;
+    chat_id: string | null;
+    slot_type: Generated<string>;
+    slot_key: string;
+    active_version_id: string | null;
+    active_version_number: Generated<number>;
+    content_markdown: Generated<string>;
+    content_hash: Generated<string>;
+    char_count: Generated<number>;
+    last_reflected_message_index: ColumnType<
+      string,
+      string | number | undefined,
+      string | number
+    >;
+    staging_notes: string | null;
+    last_reflected_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  };
+  role_memory_reflection_jobs: {
+    id: string;
+    workflow_id: string;
+    document_id: string;
+    scope_type: string;
+    chat_id: string | null;
+    trigger_kind: string;
+    status: string;
+    rejection_code: string | null;
+    from_message_index: ColumnType<
+      string,
+      string | number | undefined,
+      string | number
+    >;
+    to_message_index: ColumnType<
+      string,
+      string | number | undefined,
+      string | number
+    >;
+    input_message_count: Generated<number>;
+    result_version_id: string | null;
+    change_reason: string | null;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    total_tokens: number | null;
+    duration_ms: number | null;
+    lease_owner: string | null;
+    lease_expires_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    attempt_count: Generated<number>;
+    error_code: string | null;
+    error_summary: string | null;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    started_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    completed_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+  };
+  role_memory_settings: {
+    workflow_id: string;
+    enabled: Generated<boolean>;
+    reflection_route_id: string | null;
+    bot_memory_enabled: Generated<boolean>;
+    chat_memory_enabled: Generated<boolean>;
+    idle_threshold_minutes: Generated<number>;
+    min_delta_messages: Generated<number>;
+    max_batch_messages: Generated<number>;
+    chat_max_chars: Generated<number>;
+    bot_max_chars: Generated<number>;
+    daily_bot_reflection_hour: Generated<number>;
+    authorized_chat_ids: Generated<string[]>;
+    version: Generated<number>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  };
   scheduled_task_deletions: {
     task_id: string;
     creation_key: string;
