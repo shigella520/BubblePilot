@@ -31,7 +31,31 @@ export const memberMemoryInstruction =
 const empty = z.strictObject({});
 const target = z.strictObject({ id: z.string().regex(/^[a-f0-9]{12}$/u) });
 const sectionEnum = z.enum(["personal", "background", "followup"]);
-const adminOperationSchema = z.discriminatedUnion("op", [
+const adminOperationWireSchema = z.strictObject({
+  op: z.enum(["add", "update", "delete", "set_lock"]),
+  section: sectionEnum
+    .optional()
+    .describe("仅 op=add 必填：personal / background / followup"),
+  id: z
+    .string()
+    .regex(/^[a-f0-9]{12}$/u)
+    .optional()
+    .describe(
+      "op=update / delete / set_lock 必填：list_memories 返回的 12 位编号",
+    ),
+  text: z
+    .string()
+    .min(1)
+    .max(400)
+    .optional()
+    .describe("op=add / update 必填：单行记忆正文"),
+  locked: z
+    .boolean()
+    .optional()
+    .describe("op=set_lock 必填；op=add / update 可选"),
+});
+
+const adminOperationStrictSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("add"),
     section: sectionEnum,
@@ -54,19 +78,32 @@ const adminOperationSchema = z.discriminatedUnion("op", [
     locked: z.boolean(),
   }),
 ]);
-const manageSchema = z.strictObject({
+
+const manageWireSchema = z.strictObject({
   expectedVersion: z.number().int().min(0),
-  operations: z.array(adminOperationSchema).min(1).max(30),
+  operations: z.array(adminOperationWireSchema).min(1).max(30),
 });
 
-const schemas = {
+const manageStrictSchema = z.strictObject({
+  expectedVersion: z.number().int().min(0),
+  operations: z.array(adminOperationStrictSchema).min(1).max(30),
+});
+
+const wireSchemas = {
   list_memories: empty,
   remember: empty,
   update_memory: target,
   forget_memory: target,
-  manage_chat_memory: manageSchema,
+  manage_chat_memory: manageWireSchema,
 };
-type ToolName = keyof typeof schemas;
+const parseSchemas = {
+  list_memories: empty,
+  remember: empty,
+  update_memory: target,
+  forget_memory: target,
+  manage_chat_memory: manageStrictSchema,
+};
+type ToolName = keyof typeof wireSchemas;
 const descriptions: Record<ToolName, string> = {
   list_memories:
     "列出当前发言人在本群有权查看的记忆条目及权限角色（普通成员返回可核实的个人条目；记忆管理员返回全部三个板块的完整条目与编号 id）。",
@@ -242,70 +279,100 @@ function assertTime(ctx: AgentToolContext) {
   if (Date.now() >= ctx.deadline) throw new Error("Deadline");
 }
 
+export function memberMemoryToolDefinitions() {
+  return (Object.keys(wireSchemas) as ToolName[]).map((name) => ({
+    name,
+    description: descriptions[name],
+    parameters: z.toJSONSchema(wireSchemas[name], { io: "input" }),
+  }));
+}
+
 export class MemberMemoryTools {
   constructor(private readonly repo: PostgresRoleMemoryRepository) {}
 
   async tools(executionId: string): Promise<RegisteredAgentTool[]> {
     if (!(await executionScope(this.repo.pool, executionId, false))) return [];
-    return (Object.keys(schemas) as ToolName[]).map((name) => ({
-      definition: {
-        name,
-        description: descriptions[name],
-        parameters: z.toJSONSchema(schemas[name], { io: "input" }),
-      },
-      diagnostics: "metadata-only",
-      metadata: { capability: "role-memory" },
-      ordered: name !== "list_memories",
-      readOnly: name === "list_memories",
-      execute: async (args, ctx) => {
-        const budget = failed(
-          "MEMORY_RESULT_BUDGET",
-          "可用输出预算不足，未操作。",
-        );
-        if (ctx.maxOutputCharacters < 300) return budget;
-        let input: unknown;
-        try {
-          input = schemas[name].parse(JSON.parse(args));
-        } catch {
-          return failed(
-            "MEMORY_ARGUMENTS_INVALID",
-            "请按工具定义调用，编号只可来自 list_memories。",
+    return memberMemoryToolDefinitions().map((definition) => {
+      const name = definition.name;
+      return {
+        definition,
+        diagnostics: "metadata-only",
+        metadata: { capability: "role-memory" },
+        ordered: name !== "list_memories",
+        readOnly: name === "list_memories",
+        execute: async (args, ctx) => {
+          const budget = failed(
+            "MEMORY_RESULT_BUDGET",
+            "可用输出预算不足，未操作。",
           );
-        }
-        try {
-          assertTime(ctx);
-          return await this.repo.withTransaction(async (client) => {
-            const scope = await executionScope(client, executionId, true);
-            if (!scope)
-              return failed(
-                "MEMORY_UNAUTHORIZED",
-                "发言人或当前聊天未获授权。",
-              );
+          if (ctx.maxOutputCharacters < 300) return budget;
+          let input: unknown;
+          try {
+            input = parseSchemas[name].parse(JSON.parse(args));
+          } catch {
+            return failed(
+              "MEMORY_ARGUMENTS_INVALID",
+              "请按工具定义调用，编号只可来自 list_memories。",
+            );
+          }
+          try {
             assertTime(ctx);
-            const owner = hashJson([scope.document_id, scope.sender_id]);
-            const roster = (
-              await client.query<Participant>(
-                "SELECT sender_id,real_name,nickname FROM chat_participant_identities WHERE chat_id=$1 FOR SHARE",
-                [scope.chat_id],
-              )
-            ).rows;
+            return await this.repo.withTransaction(async (client) => {
+              const scope = await executionScope(client, executionId, true);
+              if (!scope)
+                return failed(
+                  "MEMORY_UNAUTHORIZED",
+                  "发言人或当前聊天未获授权。",
+                );
+              assertTime(ctx);
+              const owner = hashJson([scope.document_id, scope.sender_id]);
+              const roster = (
+                await client.query<Participant>(
+                  "SELECT sender_id,real_name,nickname FROM chat_participant_identities WHERE chat_id=$1 FOR SHARE",
+                  [scope.chat_id],
+                )
+              ).rows;
 
-            if (name === "list_memories") {
-              if (scope.is_memory_admin) {
-                const items = indexedAdminItems(scope);
+              if (name === "list_memories") {
+                if (scope.is_memory_admin) {
+                  const items = indexedAdminItems(scope);
+                  const result = JSON.stringify({
+                    status: "listed",
+                    role: "admin",
+                    version: scope.active_version_number,
+                    charCount: scope.content_markdown.length,
+                    maxChars: scope.chat_max_chars,
+                    results: items.map(
+                      ({ id, section, text, locked, blockLocked }) => ({
+                        id,
+                        section,
+                        text,
+                        locked,
+                        blockLocked,
+                      }),
+                    ),
+                  });
+                  return result.length <= ctx.maxOutputCharacters
+                    ? result
+                    : budget;
+                }
+                const entries = await ownedEntries(
+                  client,
+                  scope,
+                  roster,
+                  owner,
+                );
                 const result = JSON.stringify({
                   status: "listed",
-                  role: "admin",
+                  role: "member",
                   version: scope.active_version_number,
-                  charCount: scope.content_markdown.length,
-                  maxChars: scope.chat_max_chars,
-                  results: items.map(
-                    ({ id, section, text, locked, blockLocked }) => ({
+                  results: entries.map(
+                    ({ id, fact, locked, selfLocked, evidence }) => ({
                       id,
-                      section,
-                      text,
+                      fact,
                       locked,
-                      blockLocked,
+                      selfLocked,
+                      evidence,
                     }),
                   ),
                 });
@@ -313,113 +380,263 @@ export class MemberMemoryTools {
                   ? result
                   : budget;
               }
-              const entries = await ownedEntries(client, scope, roster, owner);
-              const result = JSON.stringify({
-                status: "listed",
-                role: "member",
-                version: scope.active_version_number,
-                results: entries.map(
-                  ({ id, fact, locked, selfLocked, evidence }) => ({
-                    id,
-                    fact,
-                    locked,
-                    selfLocked,
-                    evidence,
-                  }),
-                ),
-              });
-              return result.length <= ctx.maxOutputCharacters ? result : budget;
-            }
 
-            const requestHash = hashJson([name, input, owner]);
-            const prior = (
-              await client.query<{
-                member_request_hash: string;
-                version_number: number;
-              }>(
-                "SELECT member_request_hash,version_number FROM role_memory_document_versions WHERE document_id=$1 AND member_request_id=$2",
-                [scope.document_id, scope.message_id],
-              )
-            ).rows[0];
-            if (prior)
-              return prior.member_request_hash === requestHash
-                ? JSON.stringify({
+              const requestHash = hashJson([name, input, owner]);
+              const prior = (
+                await client.query<{
+                  member_request_hash: string;
+                  version_number: number;
+                }>(
+                  "SELECT member_request_hash,version_number FROM role_memory_document_versions WHERE document_id=$1 AND member_request_id=$2",
+                  [scope.document_id, scope.message_id],
+                )
+              ).rows[0];
+              if (prior)
+                return prior.member_request_hash === requestHash
+                  ? JSON.stringify({
+                      status: "already_applied",
+                      version: prior.version_number,
+                    })
+                  : failed("MEMORY_REQUEST_USED", "本条消息已经维护过记忆。");
+
+              if (name === "manage_chat_memory") {
+                if (!scope.is_memory_admin) {
+                  return failed(
+                    "MEMORY_ADMIN_REQUIRED",
+                    "当前发言人未配置为本群记忆管理员，仅管理员可批量维护全部板块记忆。",
+                  );
+                }
+                const parsed = input as z.infer<typeof manageStrictSchema>;
+                if (parsed.expectedVersion !== scope.active_version_number) {
+                  return failed(
+                    "MEMORY_VERSION_CONFLICT",
+                    "记忆文档版本已变化，请重新调用 list_memories 获取最新版本号和条目编号后重试。",
+                  );
+                }
+                const items = indexedAdminItems(scope);
+                const applied = applyAdminMemoryOperations(
+                  scope.content_markdown,
+                  items,
+                  parsed.operations as readonly AdminMemoryOperation[],
+                );
+                if (!applied.ok) {
+                  return failed(applied.errorCode, applied.guidance);
+                }
+                if (
+                  applied.content ===
+                  normalizeMemoryMarkdown(scope.content_markdown)
+                ) {
+                  return JSON.stringify({
                     status: "already_applied",
-                    version: prior.version_number,
-                  })
-                : failed("MEMORY_REQUEST_USED", "本条消息已经维护过记忆。");
-
-            if (name === "manage_chat_memory") {
-              if (!scope.is_memory_admin) {
-                return failed(
-                  "MEMORY_ADMIN_REQUIRED",
-                  "当前发言人未配置为本群记忆管理员，仅管理员可批量维护全部板块记忆。",
+                    version: scope.active_version_number,
+                  });
+                }
+                if (applied.content.length > scope.chat_max_chars) {
+                  return failed(
+                    "MEMORY_OVER_LIMIT",
+                    `变更后总长度 ${applied.content.length} 超过聊天记忆上限 ${scope.chat_max_chars} 字符，请先删减后再保存。`,
+                  );
+                }
+                assertTime(ctx);
+                const evidence = Number(scope.message_index);
+                const { version } = await this.repo.applyVersionInTransaction(
+                  client,
+                  {
+                    documentId: scope.document_id,
+                    source: "member",
+                    contentMarkdown: applied.content,
+                    createdBy: "chat-admin:" + owner.slice(-12),
+                    changeReason: `记忆管理员批量维护（${parsed.operations.length} 项）`,
+                    sourceFromMessageIndex: evidence,
+                    sourceToMessageIndex: evidence,
+                    evidenceMessageIndexes: [evidence],
+                    expectedVersionNumber: scope.active_version_number,
+                    member: {
+                      requestId: scope.message_id,
+                      requestHash,
+                    },
+                  },
                 );
-              }
-              const parsed = input as z.infer<typeof manageSchema>;
-              if (parsed.expectedVersion !== scope.active_version_number) {
-                return failed(
-                  "MEMORY_VERSION_CONFLICT",
-                  "记忆文档版本已变化，请重新调用 list_memories 获取最新版本号和条目编号后重试。",
+                await client.query(
+                  `INSERT INTO audit_events (id,actor_type,action,target_type,target_id,outcome,correlation_id,metadata)
+                 VALUES ($1,'system','role-memory.admin.manage','role-memory-document',$2,'succeeded',$3,$4)`,
+                  [
+                    randomUUID(),
+                    scope.document_id,
+                    scope.correlation_id,
+                    {
+                      executionId,
+                      version: version.versionNumber,
+                      versionId: version.id,
+                      operationCount: parsed.operations.length,
+                      ops: parsed.operations.map((op) => op.op),
+                    },
+                  ],
                 );
-              }
-              const items = indexedAdminItems(scope);
-              const applied = applyAdminMemoryOperations(
-                scope.content_markdown,
-                items,
-                parsed.operations as readonly AdminMemoryOperation[],
-              );
-              if (!applied.ok) {
-                return failed(applied.errorCode, applied.guidance);
-              }
-              if (
-                applied.content ===
-                normalizeMemoryMarkdown(scope.content_markdown)
-              ) {
+                assertTime(ctx);
                 return JSON.stringify({
-                  status: "already_applied",
-                  version: scope.active_version_number,
+                  status: "applied",
+                  version: version.versionNumber,
+                  charCount: applied.content.length,
+                  maxChars: scope.chat_max_chars,
+                  operationCount: parsed.operations.length,
                 });
               }
-              if (applied.content.length > scope.chat_max_chars) {
+
+              const entries = await ownedEntries(client, scope, roster, owner);
+              const command = memberCommand(scope.body, scope.nickname);
+              if (!command || command.action !== name)
+                return failed(
+                  "MEMORY_CONFIRMATION_REQUIRED",
+                  "请本人重发，例如「记住我喜欢喝茶」「记住并锁定我喜欢喝茶」「把编号改成我喜欢喝茶」「锁定编号」「解锁编号」「忘记编号」，编号替换为查询结果中的 id。",
+                );
+              const targetId =
+                input !== null &&
+                typeof input === "object" &&
+                "id" in input &&
+                typeof (input as { id?: unknown }).id === "string"
+                  ? (input as { id: string }).id
+                  : undefined;
+              const entry = entries.find((item) => item.id === targetId);
+              if (command.action !== "remember") {
+                const matches = entries.filter((item) =>
+                  targetMatches(command.target, item.id, item.fact),
+                );
+                if (
+                  !entry ||
+                  entry.adminLocked ||
+                  matches.length !== 1 ||
+                  matches[0] !== entry
+                )
+                  return failed(
+                    "MEMORY_TARGET_UNVERIFIED",
+                    "目标无法唯一核实、已被管理员锁定或版本已变化。请重新查询，仍无法核实时联系后台管理员。",
+                  );
+              }
+              const lines = scope.content_markdown.split("\n");
+              const evidence = Number(scope.message_index);
+              let added:
+                | {
+                    line: string;
+                    owner: string;
+                    evidence: number;
+                    memberLocked?: boolean;
+                  }
+                | undefined;
+              if (command.action !== "forget_memory") {
+                const fact =
+                  command.action === "remember"
+                    ? command.fact
+                    : (command.fact ?? entry!.fact);
+                const nextLocked =
+                  command.action === "remember"
+                    ? command.lock
+                    : (command.lock ?? entry!.selfLocked);
+                if (nextLocked) {
+                  const existingSelfLocks = entries.filter(
+                    (item) => item.selfLocked && item !== entry,
+                  ).length;
+                  if (existingSelfLocks >= MAX_MEMBER_SELF_LOCKS) {
+                    return failed(
+                      "MEMORY_LOCK_LIMIT",
+                      `每人每群最多锁定 ${MAX_MEMBER_SELF_LOCKS} 条个人记忆，请先解锁旧条目后再锁定。`,
+                    );
+                  }
+                }
+                const label = displayLabel(scope.sender_id, owner, roster);
+                const prefix = nextLocked ? "- [锁定] " : "- ";
+                const line = `${prefix}${label}（本人确认）：${fact}`;
+                if (entry && line === entry.line) {
+                  return JSON.stringify({
+                    status: "already_applied",
+                    version: scope.active_version_number,
+                  });
+                }
+                const duplicateOtherLine = lines.some(
+                  (existing, idx) =>
+                    existing === line && idx !== entry?.position,
+                );
+                const duplicateOtherFact = entries.some(
+                  (e) =>
+                    e !== entry &&
+                    (e.fact === fact || supportsLegacyFact(fact, e.fact)),
+                );
+                if (duplicateOtherLine || duplicateOtherFact)
+                  return failed("MEMORY_DUPLICATE", "此条个人记忆已存在。");
+                added = {
+                  line,
+                  owner,
+                  evidence,
+                  ...(nextLocked ? { memberLocked: true } : {}),
+                };
+                if (entry) lines[entry.position] = line;
+                else if (lines.includes(personalHeading))
+                  lines.splice(lines.indexOf(personalHeading) + 1, 0, line);
+                else lines.unshift(personalHeading, line, "");
+              } else if (entry) lines.splice(entry.position, 1);
+
+              const content = normalizeMemoryMarkdown(lines.join("\n"));
+              if (content.length > scope.chat_max_chars)
                 return failed(
                   "MEMORY_OVER_LIMIT",
-                  `变更后总长度 ${applied.content.length} 超过聊天记忆上限 ${scope.chat_max_chars} 字符，请先删减后再保存。`,
+                  "已超过聊天记忆上限，请联系管理员整理。",
                 );
-              }
+              const previousForLockCheck = entry?.selfLocked
+                ? scope.content_markdown
+                    .split("\n")
+                    .filter((_, idx) => idx !== entry.position)
+                    .join("\n")
+                : scope.content_markdown;
+              if (
+                !verifyLockedSegmentsPreserved(previousForLockCheck, content) ||
+                (added &&
+                  !personalLines(content).some(
+                    (e) =>
+                      e.line === added.line &&
+                      !e.blockLocked &&
+                      e.lineLocked === Boolean(added.memberLocked),
+                  ))
+              )
+                return failed(
+                  "MEMORY_PROTECTED",
+                  "文档结构或管理员锁定标记不允许此项变更。",
+                );
               assertTime(ctx);
-              const evidence = Number(scope.message_index);
               const { version } = await this.repo.applyVersionInTransaction(
                 client,
                 {
                   documentId: scope.document_id,
                   source: "member",
-                  contentMarkdown: applied.content,
-                  createdBy: "chat-admin:" + owner.slice(-12),
-                  changeReason: `记忆管理员批量维护（${parsed.operations.length} 项）`,
+                  contentMarkdown: content,
+                  createdBy: "system:member",
+                  changeReason: descriptionsForAudit[name],
                   sourceFromMessageIndex: evidence,
                   sourceToMessageIndex: evidence,
-                  evidenceMessageIndexes: [evidence],
+                  evidenceMessageIndexes: entry
+                    ? [entry.evidence, evidence]
+                    : [evidence],
                   expectedVersionNumber: scope.active_version_number,
                   member: {
                     requestId: scope.message_id,
                     requestHash,
+                    ...(added ? { added } : {}),
+                    ...(entry ? { removedHash: sha256(entry.line) } : {}),
                   },
                 },
               );
               await client.query(
                 `INSERT INTO audit_events (id,actor_type,action,target_type,target_id,outcome,correlation_id,metadata)
-                 VALUES ($1,'system','role-memory.admin.manage','role-memory-document',$2,'succeeded',$3,$4)`,
+               VALUES ($1,'system',$2,'role-memory-document',$3,'succeeded',$4,$5)`,
                 [
                   randomUUID(),
+                  "role-memory.member." + name,
                   scope.document_id,
                   scope.correlation_id,
                   {
                     executionId,
                     version: version.versionNumber,
                     versionId: version.id,
-                    operationCount: parsed.operations.length,
-                    ops: parsed.operations.map((op) => op.op),
+                    ...(added?.memberLocked ? { memberLocked: true } : {}),
                   },
                 ],
               );
@@ -427,183 +644,18 @@ export class MemberMemoryTools {
               return JSON.stringify({
                 status: "applied",
                 version: version.versionNumber,
-                charCount: applied.content.length,
-                maxChars: scope.chat_max_chars,
-                operationCount: parsed.operations.length,
+                ...(added ? { locked: Boolean(added.memberLocked) } : {}),
               });
-            }
-
-            const entries = await ownedEntries(client, scope, roster, owner);
-            const command = memberCommand(scope.body, scope.nickname);
-            if (!command || command.action !== name)
-              return failed(
-                "MEMORY_CONFIRMATION_REQUIRED",
-                "请本人重发，例如「记住我喜欢喝茶」「记住并锁定我喜欢喝茶」「把编号改成我喜欢喝茶」「锁定编号」「解锁编号」「忘记编号」，编号替换为查询结果中的 id。",
-              );
-            const targetId =
-              input !== null &&
-              typeof input === "object" &&
-              "id" in input &&
-              typeof (input as { id?: unknown }).id === "string"
-                ? (input as { id: string }).id
-                : undefined;
-            const entry = entries.find((item) => item.id === targetId);
-            if (command.action !== "remember") {
-              const matches = entries.filter((item) =>
-                targetMatches(command.target, item.id, item.fact),
-              );
-              if (
-                !entry ||
-                entry.adminLocked ||
-                matches.length !== 1 ||
-                matches[0] !== entry
-              )
-                return failed(
-                  "MEMORY_TARGET_UNVERIFIED",
-                  "目标无法唯一核实、已被管理员锁定或版本已变化。请重新查询，仍无法核实时联系后台管理员。",
-                );
-            }
-            const lines = scope.content_markdown.split("\n");
-            const evidence = Number(scope.message_index);
-            let added:
-              | {
-                  line: string;
-                  owner: string;
-                  evidence: number;
-                  memberLocked?: boolean;
-                }
-              | undefined;
-            if (command.action !== "forget_memory") {
-              const fact =
-                command.action === "remember"
-                  ? command.fact
-                  : (command.fact ?? entry!.fact);
-              const nextLocked =
-                command.action === "remember"
-                  ? command.lock
-                  : (command.lock ?? entry!.selfLocked);
-              if (nextLocked) {
-                const existingSelfLocks = entries.filter(
-                  (item) => item.selfLocked && item !== entry,
-                ).length;
-                if (existingSelfLocks >= MAX_MEMBER_SELF_LOCKS) {
-                  return failed(
-                    "MEMORY_LOCK_LIMIT",
-                    `每人每群最多锁定 ${MAX_MEMBER_SELF_LOCKS} 条个人记忆，请先解锁旧条目后再锁定。`,
-                  );
-                }
-              }
-              const label = displayLabel(scope.sender_id, owner, roster);
-              const prefix = nextLocked ? "- [锁定] " : "- ";
-              const line = `${prefix}${label}（本人确认）：${fact}`;
-              if (entry && line === entry.line) {
-                return JSON.stringify({
-                  status: "already_applied",
-                  version: scope.active_version_number,
-                });
-              }
-              const duplicateOtherLine = lines.some(
-                (existing, idx) => existing === line && idx !== entry?.position,
-              );
-              const duplicateOtherFact = entries.some(
-                (e) =>
-                  e !== entry &&
-                  (e.fact === fact || supportsLegacyFact(fact, e.fact)),
-              );
-              if (duplicateOtherLine || duplicateOtherFact)
-                return failed("MEMORY_DUPLICATE", "此条个人记忆已存在。");
-              added = {
-                line,
-                owner,
-                evidence,
-                ...(nextLocked ? { memberLocked: true } : {}),
-              };
-              if (entry) lines[entry.position] = line;
-              else if (lines.includes(personalHeading))
-                lines.splice(lines.indexOf(personalHeading) + 1, 0, line);
-              else lines.unshift(personalHeading, line, "");
-            } else if (entry) lines.splice(entry.position, 1);
-
-            const content = normalizeMemoryMarkdown(lines.join("\n"));
-            if (content.length > scope.chat_max_chars)
-              return failed(
-                "MEMORY_OVER_LIMIT",
-                "已超过聊天记忆上限，请联系管理员整理。",
-              );
-            const previousForLockCheck = entry?.selfLocked
-              ? scope.content_markdown
-                  .split("\n")
-                  .filter((_, idx) => idx !== entry.position)
-                  .join("\n")
-              : scope.content_markdown;
-            if (
-              !verifyLockedSegmentsPreserved(previousForLockCheck, content) ||
-              (added &&
-                !personalLines(content).some(
-                  (e) =>
-                    e.line === added.line &&
-                    !e.blockLocked &&
-                    e.lineLocked === Boolean(added.memberLocked),
-                ))
-            )
-              return failed(
-                "MEMORY_PROTECTED",
-                "文档结构或管理员锁定标记不允许此项变更。",
-              );
-            assertTime(ctx);
-            const { version } = await this.repo.applyVersionInTransaction(
-              client,
-              {
-                documentId: scope.document_id,
-                source: "member",
-                contentMarkdown: content,
-                createdBy: "system:member",
-                changeReason: descriptionsForAudit[name],
-                sourceFromMessageIndex: evidence,
-                sourceToMessageIndex: evidence,
-                evidenceMessageIndexes: entry
-                  ? [entry.evidence, evidence]
-                  : [evidence],
-                expectedVersionNumber: scope.active_version_number,
-                member: {
-                  requestId: scope.message_id,
-                  requestHash,
-                  ...(added ? { added } : {}),
-                  ...(entry ? { removedHash: sha256(entry.line) } : {}),
-                },
-              },
-            );
-            await client.query(
-              `INSERT INTO audit_events (id,actor_type,action,target_type,target_id,outcome,correlation_id,metadata)
-               VALUES ($1,'system',$2,'role-memory-document',$3,'succeeded',$4,$5)`,
-              [
-                randomUUID(),
-                "role-memory.member." + name,
-                scope.document_id,
-                scope.correlation_id,
-                {
-                  executionId,
-                  version: version.versionNumber,
-                  versionId: version.id,
-                  ...(added?.memberLocked ? { memberLocked: true } : {}),
-                },
-              ],
-            );
-            assertTime(ctx);
-            return JSON.stringify({
-              status: "applied",
-              version: version.versionNumber,
-              ...(added ? { locked: Boolean(added.memberLocked) } : {}),
             });
-          });
-        } catch {
-          return failed(
-            "MEMORY_OPERATION_FAILED",
-            "未能确认操作结果，请重新查询。",
-          );
-        }
-      },
-    }));
+          } catch {
+            return failed(
+              "MEMORY_OPERATION_FAILED",
+              "未能确认操作结果，请重新查询。",
+            );
+          }
+        },
+      };
+    });
   }
 }
 

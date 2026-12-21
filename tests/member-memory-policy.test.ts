@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  compatibleToolParameters,
+  restoreToolArguments,
+  strictToolParameters,
+} from "../modules/ai/tool-schema.js";
+import {
   applyAdminMemoryOperations,
   chatMemoryItems,
   memberCommand,
@@ -7,6 +12,7 @@ import {
   supportsLegacyFact,
   uniquelyNames,
 } from "../modules/role-memory/member-memory-policy.js";
+import { memberMemoryToolDefinitions } from "../modules/role-memory/member-memory-tools.js";
 
 describe("member memory consent", () => {
   it.each([
@@ -199,5 +205,42 @@ describe("member memory consent", () => {
       expect(applied.content).not.toContain("已过期临时事项");
       expect(applied.content).toContain("- [锁定] 下周准备新书单");
     }
+  });
+
+  it("emits wire tool schemas accepted by both strict and compatible AI tool schema validators", () => {
+    const definitions = memberMemoryToolDefinitions();
+    expect(definitions.map((d) => d.name)).toEqual([
+      "list_memories",
+      "remember",
+      "update_memory",
+      "forget_memory",
+      "manage_chat_memory",
+    ]);
+    for (const def of definitions) {
+      expect(() => strictToolParameters(def)).not.toThrow();
+      expect(() => compatibleToolParameters(def)).not.toThrow();
+    }
+    const manageDef = definitions.find((d) => d.name === "manage_chat_memory")!;
+    const restored = JSON.parse(
+      restoreToolArguments(
+        manageDef.parameters,
+        JSON.stringify({
+          expectedVersion: 2,
+          operations: [
+            {
+              op: "delete",
+              id: "abcdef123456",
+              section: null,
+              text: null,
+              locked: null,
+            },
+          ],
+        }),
+      ),
+    ) as { expectedVersion: number; operations: unknown[] };
+    expect(restored).toEqual({
+      expectedVersion: 2,
+      operations: [{ op: "delete", id: "abcdef123456" }],
+    });
   });
 });
