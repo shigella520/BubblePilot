@@ -40,6 +40,18 @@ BubblePilot 是一套自架的 iMessage 助手。[BlueBubbles](https://bluebubbl
 
 在[視覺化工作流程](assets/preview/bubblepilot-usage.png)中設定觸發條件、模型和回覆方式。依工作流程與對話[分配外掛權限](https://bubblepilot-doc.jianyutan.com/guide/plugins-and-permissions)，逐步查看執行紀錄。以上示範以 `main` 原始碼為準，外掛與服務需另行設定。使用發行版請核對[版本說明](https://github.com/shigella520/BubblePilot/releases)。
 
+## 如何運作
+
+[![BubblePilot 整體架構](doc/architecture-overview.svg)](doc/architecture-overview.svg)
+
+BubblePilot 採用 TypeScript 開發的模組化單體架構。Fastify 接收 Webhook，程序內的佇列負責排程工作流程，PostgreSQL 保存對話封存、工作流程版本及執行紀錄。
+
+1. **接收與去重**　BlueBubbles 轉接器將事件轉成帶版本的統一訊息格式。系統依來源和外部事件 ID 排除重複事件，僅封存已開啟監聽的對話內容。
+2. **比對與執行**　符合觸發條件後，系統鎖定已啟用的工作流程版本，依序執行節點。呼叫外掛前，系統會再次檢查該工作流程和對話的權限。
+3. **回覆與追蹤**　每則回覆以「執行 ID + 回覆節點 ID」識別。若閘道逾時而無法確認是否已傳送，系統會標記為 `unknown`，避免重試時重複傳送。
+
+[技術設計](doc/技术设计.md) · [事件與工作流程](doc/事件与工作流设计.md) · [API 與設定](doc/接口与配置契约.md)
+
 ## 完成第一次回覆
 
 準備一台能正常收發 iMessage 的 Mac（已執行 BlueBubbles Server），以及裝有 Git、Docker 和 Compose v2 的 NAS 或 Linux 主機。**可以先用固定回覆測試收發，無需模型金鑰。**

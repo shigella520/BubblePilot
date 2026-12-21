@@ -40,6 +40,18 @@ BubblePilot is a self-hosted assistant for iMessage. [BlueBubbles](https://blueb
 
 Use the [visual editor](assets/preview/bubblepilot-usage.png) to set triggers, models and replies. [Grant plugin permissions](https://bubblepilot-doc.jianyutan.com/guide/plugins-and-permissions) per workflow and chat, then inspect the execution trace. These examples describe the `main` branch and require separate service and plugin setup. Check the [release notes](https://github.com/shigella520/BubblePilot/releases) for packaged versions.
 
+## How it works
+
+[![BubblePilot architecture](doc/architecture-overview.svg)](doc/architecture-overview.svg)
+
+BubblePilot is a modular monolith written in TypeScript. Fastify receives webhooks, an in-process queue schedules workflows, and PostgreSQL stores archives, workflow versions and execution traces.
+
+1. **Ingestion.** The BlueBubbles adapter converts each event into a versioned message envelope. BubblePilot deduplicates events by provider and external event ID and archives message bodies only for monitored chats.
+2. **Execution.** Each matching trigger pins an active workflow version. Before a plugin runs, BubblePilot checks the current permissions for that workflow and chat.
+3. **Delivery.** Each reply is keyed by execution ID and reply node ID. If the gateway times out and delivery cannot be confirmed, BubblePilot records `unknown` and avoids resending the reply on retry.
+
+[Architecture](doc/技术设计.md) · [Events and workflows](doc/事件与工作流设计.md) · [API and configuration](doc/接口与配置契约.md)
+
 ## Get your first reply
 
 You need a Mac running BlueBubbles Server with working iMessage, plus a NAS or Linux host with Git, Docker and Compose v2. **You can test a fixed reply without a model API key.** The website and setup guides are in Simplified Chinese.
