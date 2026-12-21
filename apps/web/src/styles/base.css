@@ -1736,19 +1736,6 @@ legend {
 .switch-button.active > span {
   background: var(--bubblepilot-success);
 }
-.participant-table {
-  margin-top: 0;
-}
-.participant-table table {
-  min-width: 960px;
-}
-.participant-table th:first-child,
-.participant-table td:first-child {
-  width: 30%;
-}
-.participant-table input {
-  min-width: 150px;
-}
 .message-results {
   display: grid;
   gap: 10px;

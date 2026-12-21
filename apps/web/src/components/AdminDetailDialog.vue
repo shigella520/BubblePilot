@@ -4,6 +4,7 @@ import { X } from "@lucide/vue";
 const props = withDefaults(
   defineProps<{
     title: string;
+    stackBody?: boolean;
     returnFocus?: HTMLElement | null;
     /** md 640px · lg 900px (default) · xl 1180px. */
     size?: "md" | "lg" | "xl";
@@ -49,7 +50,9 @@ onBeforeUnmount(() => {
             <X :size="18" />关闭
           </button>
         </header>
-        <div class="admin-detail-body"><slot /></div>
+        <div class="admin-detail-body" :class="{ stacked: stackBody }">
+          <slot />
+        </div>
       </section>
     </dialog>
   </Teleport>
@@ -98,6 +101,10 @@ onBeforeUnmount(() => {
   max-height: calc(100dvh - 160px);
   overflow: auto;
   overflow-wrap: anywhere;
+}
+.admin-detail-body.stacked {
+  display: flex;
+  flex-direction: column;
 }
 :deep(pre) {
   white-space: pre-wrap;
