@@ -277,7 +277,12 @@ export interface ApplyMemoryVersionInput {
   member?: {
     requestId: string;
     requestHash: string;
-    added?: { line: string; owner: string; evidence: number };
+    added?: {
+      line: string;
+      owner: string;
+      evidence: number;
+      memberLocked?: boolean;
+    };
     removedHash?: string;
   };
   sourceFromMessageIndex?: number | null;
@@ -686,13 +691,10 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
             [input.documentId, current.last_reflected_message_index, hashes],
           )
         ).rowCount;
-      if (
-        resurrected ||
-        Object.keys(previous).some((hash) => !bindings[hash])
-      ) {
+      if (resurrected) {
         throw new RoleMemoryError(
           "ROLE_MEMORY_MEMBER_PROTECTED",
-          "反思不能覆盖本人确认的条目或恢复本批已移除的条目。",
+          "反思不能恢复本批已由本人移除或更正的条目。",
           409,
         );
       }
@@ -702,6 +704,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
       bindings[sha256(added.line)] = {
         owner: added.owner,
         evidence: added.evidence,
+        ...(added.memberLocked ? { memberLocked: true } : {}),
       };
     const nextVersionNumber = current.active_version_number + 1;
     const versionId = randomUUID();

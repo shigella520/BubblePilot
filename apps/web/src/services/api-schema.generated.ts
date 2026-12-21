@@ -1193,6 +1193,7 @@ export interface paths {
           senderId: string;
           realName: string | null;
           nickname: string | null;
+          memoryAdmin?: boolean;
         }>;
       };
       response: void;

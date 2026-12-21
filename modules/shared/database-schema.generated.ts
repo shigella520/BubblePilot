@@ -329,6 +329,7 @@ export interface Database {
     nickname: string | null;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    memory_admin: Generated<boolean>;
   };
   chats: {
     id: string;

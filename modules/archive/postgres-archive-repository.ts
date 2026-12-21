@@ -231,11 +231,13 @@ function participantIdentity(row: {
   sender_id: string;
   real_name: string | null;
   nickname: string | null;
-}): ChatParticipantIdentity {
+  memory_admin?: boolean | null;
+}): ChatParticipantIdentity & { memoryAdmin: boolean } {
   return {
     senderId: row.sender_id,
     realName: row.real_name,
     nickname: row.nickname,
+    memoryAdmin: Boolean(row.memory_admin),
   };
 }
 
@@ -795,6 +797,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
               sender_id: identity.senderId,
               real_name: identity.realName,
               nickname: identity.nickname,
+              memory_admin: Boolean(identity.memoryAdmin),
             })),
           )
           .execute();
@@ -820,7 +823,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
     const rows = await this.db
       .selectFrom("chat_participant_identities as i")
       .innerJoin("chats as c", "c.id", "i.chat_id")
-      .select(["i.sender_id", "i.real_name", "i.nickname"])
+      .select(["i.sender_id", "i.real_name", "i.nickname", "i.memory_admin"])
       .where("c.provider", "=", "bluebubbles")
       .where("c.provider_chat_id", "=", providerChatId)
       .orderBy("i.sender_id")
@@ -1163,6 +1166,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
         "m.sender_id",
         "i.real_name",
         "i.nickname",
+        "i.memory_admin",
         sql<string>`COUNT(m.id)::text`.as("message_count"),
         sql<Date>`MAX(m.sent_at)`.as("last_seen_at"),
       ])
@@ -1170,7 +1174,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
       .where("m.is_from_me", "=", false)
       .where("m.sender_id", "is not", null)
       .where("m.sender_id", "<>", "")
-      .groupBy(["m.sender_id", "i.real_name", "i.nickname"])
+      .groupBy(["m.sender_id", "i.real_name", "i.nickname", "i.memory_admin"])
       .orderBy(sql`MAX(m.sent_at)`, "desc")
       .orderBy("m.sender_id", "asc")
       .execute();
@@ -1180,6 +1184,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
         sender_id: row.sender_id!,
         real_name: row.real_name,
         nickname: row.nickname,
+        memory_admin: row.memory_admin,
       }),
       messageCount: Number(row.message_count),
       lastSeenAt: row.last_seen_at.toISOString(),

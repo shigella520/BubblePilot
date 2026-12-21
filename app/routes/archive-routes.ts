@@ -86,11 +86,18 @@ const chatParticipantIdentitySchema = z
     senderId: z.string().trim().min(1).max(500),
     realName: chatParticipantNameSchema.nullable(),
     nickname: chatParticipantNameSchema.nullable(),
+    memoryAdmin: z.boolean().optional().default(false),
   })
   .strict()
   .refine(
-    (identity) => identity.realName !== null || identity.nickname !== null,
-    { message: "A participant identity requires a real name or nickname." },
+    (identity) =>
+      identity.realName !== null ||
+      identity.nickname !== null ||
+      identity.memoryAdmin,
+    {
+      message:
+        "A participant entry requires a real name, nickname, or memory admin permission.",
+    },
   );
 
 const chatParticipantIdentitiesBodySchema = z

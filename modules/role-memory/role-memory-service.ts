@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import type { AiChatMessage, AiRoutingService } from "../ai/index.js";
 import { sha256 } from "../shared/canonical-json.js";
-import { personalLines } from "./member-memory-policy.js";
 import {
   extractLockedSegments,
   normalizeMemoryMarkdown,
@@ -840,12 +839,6 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
     // with progressively tighter targets (85% -> 78% of maxChars).
     if (firstCheck.outcome === "over_limit") {
       const lockedSegments = extractLockedSegments(input.previousMarkdown);
-      const confirmedLines =
-        input.scopeType === "chat"
-          ? personalLines(input.previousMarkdown)
-              .filter((entry) => entry.confirmed)
-              .map((entry) => entry.line)
-          : [];
       let currentCandidate = firstCheck.candidateMarkdown;
       let currentCharCount = firstCheck.charCount;
       let currentReason = firstParsed.value.reason;
@@ -870,7 +863,6 @@ export class RoleMemoryService implements RoleMemoryPromptReader {
           reason: currentReason,
           evidenceMessageIndexes: carriedEvidenceIndexes,
           ...(lockedSegments.length > 0 ? { lockedSegments } : {}),
-          ...(confirmedLines.length > 0 ? { confirmedLines } : {}),
         });
         const retryResult = await this.callReflectionRoute(
           input.routeId,

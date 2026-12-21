@@ -215,7 +215,7 @@ const auditWords: Record<string, string> = {
   message: "消息",
   messages: "消息",
   idle: "空闲交流",
-  participants: "成员映射",
+  participants: "群成员管理",
   auth: "登录",
   search: "搜索",
   "web-search": "联网搜索",

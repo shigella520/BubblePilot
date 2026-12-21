@@ -4,6 +4,9 @@ import { z } from "zod";
 import type { AgentToolContext, RegisteredAgentTool } from "../ai/index.js";
 import { hashJson, sha256 } from "../shared/canonical-json.js";
 import {
+  MAX_MEMBER_SELF_LOCKS,
+  applyAdminMemoryOperations,
+  chatMemoryItems,
   displayLabel,
   memberCommand,
   personalHeading,
@@ -11,6 +14,7 @@ import {
   supportsLegacyFact,
   targetMatches,
   uniquelyNames,
+  type AdminMemoryOperation,
   type MemberBindings,
   type Participant,
   type PersonalLine,
@@ -22,26 +26,58 @@ import {
 import type { PostgresRoleMemoryRepository } from "./role-memory-repository.js";
 
 export const memberMemoryInstruction =
-  "仅在当前发言人明确要求时管理本人在本聊天的角色记忆。先用 list_memories 查可核实条目，不能凭聊天历史、转述、吐槽、玩笑或称呼授权。不得代改其他成员、群约定或全局记忆。每条消息最多改一项，内容由服务器从原消息提取。只在工具成功后确认。目标不明确时请本人按示例带编号重发；查不到不代表没有记录，无法核实或锁定请联系后台管理员。忘记只移除当前角色记忆，历史版本和聊天记录仍保留。";
+  "仅在当前发言人明确要求时管理本聊天的角色记忆。先调用 list_memories 查看当前发言人的角色权限（role: member 或 admin）、版本号与条目编号 id。普通成员（role=member）仅可管理本人在本聊天的个人偏好（remember / update_memory / forget_memory），不能凭聊天历史、转述、吐槽、玩笑或称呼授权，不得代改他人、群约定或全局记忆；每条消息最多改一项，内容及锁定意图由服务器从原消息提取；未锁定条目允许后台反思按需精简，若需禁止反思修改可在原话中说明锁定（如「记住并锁定我喜欢喝茶」「锁定 编号」「解锁 编号」）。记忆管理员（role=admin）在收到本人明确指示后，可调用 manage_chat_memory 对全部三个板块（personal 成员印象与偏好、background 群聊背景与有效约定、followup 持续跟进事项）一次性批量新增、修改、删除或加解锁条目。只在工具返回成功后向用户确认；忘记只移除当前角色记忆，历史版本和聊天记录仍保留。";
 
 const empty = z.strictObject({});
 const target = z.strictObject({ id: z.string().regex(/^[a-f0-9]{12}$/u) });
+const sectionEnum = z.enum(["personal", "background", "followup"]);
+const adminOperationSchema = z.discriminatedUnion("op", [
+  z.strictObject({
+    op: z.literal("add"),
+    section: sectionEnum,
+    text: z.string().min(1).max(400),
+    locked: z.boolean().optional(),
+  }),
+  z.strictObject({
+    op: z.literal("update"),
+    id: z.string().regex(/^[a-f0-9]{12}$/u),
+    text: z.string().min(1).max(400),
+    locked: z.boolean().optional(),
+  }),
+  z.strictObject({
+    op: z.literal("delete"),
+    id: z.string().regex(/^[a-f0-9]{12}$/u),
+  }),
+  z.strictObject({
+    op: z.literal("set_lock"),
+    id: z.string().regex(/^[a-f0-9]{12}$/u),
+    locked: z.boolean(),
+  }),
+]);
+const manageSchema = z.strictObject({
+  expectedVersion: z.number().int().min(0),
+  operations: z.array(adminOperationSchema).min(1).max(30),
+});
+
 const schemas = {
   list_memories: empty,
   remember: empty,
   update_memory: target,
   forget_memory: target,
+  manage_chat_memory: manageSchema,
 };
 type ToolName = keyof typeof schemas;
 const descriptions: Record<ToolName, string> = {
   list_memories:
-    "列出本群当前发言人可核实的个人条目，返回版本相关编号 id、内容及锁定状态。仅用于本人查询或维护。",
+    "列出当前发言人在本群有权查看的记忆条目及权限角色（普通成员返回可核实的个人条目；记忆管理员返回全部三个板块的完整条目与编号 id）。",
   remember:
-    "仅按本人明确指示新增一条第一人称偏好，例如「记住我喜欢喝茶」。无需传正文。",
+    "普通成员按本人明确指示新增一条第一人称偏好（例如「记住我喜欢喝茶」「记住并锁定我喜欢喝茶」）。无需传正文。",
   update_memory:
-    "用 list_memories 返回的 id 更正一条本人记忆。原消息须为「把旧原文或编号改成我喜欢喝茶」。",
+    "普通成员用 list_memories 返回的 id 更正、锁定或解锁一条本人记忆。原消息须为「把旧原文或编号改成我喜欢喝茶」「锁定编号」「解锁编号」等。",
   forget_memory:
-    "用 list_memories 返回的 id 移除一条本人记忆。原消息须为「忘记旧原文或编号」。不删除历史版本或聊天记录。",
+    "普通成员用 list_memories 返回的 id 移除一条本人记忆（含本人自锁条目）。原消息须为「忘记旧原文或编号」。不删除历史版本或聊天记录。",
+  manage_chat_memory:
+    "仅记忆管理员（list_memories 返回 role=admin）可用：按 expectedVersion 原子批量新增、修改、删除或加解锁本群任意板块（personal / background / followup）的长期记忆条目。",
 };
 
 interface Scope {
@@ -57,6 +93,7 @@ interface Scope {
   active_version_id: string | null;
   active_version_number: number;
   chat_max_chars: number;
+  is_memory_admin: boolean;
 }
 
 async function executionScope(
@@ -67,7 +104,8 @@ async function executionScope(
   const result = await db.query<Scope>(
     `SELECT d.id AS document_id,d.content_markdown,d.active_version_id,d.active_version_number,
        m.chat_id,m.sender_id,m.id AS message_id,m.message_index,m.body,
-       e.correlation_id,e.bot_identity->>'nickname' AS nickname,s.chat_max_chars
+       e.correlation_id,e.bot_identity->>'nickname' AS nickname,s.chat_max_chars,
+       COALESCE(p.memory_admin, false) AS is_memory_admin
      FROM workflow_executions e
      JOIN messages m ON m.id=e.source_message_id
      JOIN chats c ON c.id=m.chat_id
@@ -76,6 +114,7 @@ async function executionScope(
      JOIN role_memory_settings s ON s.workflow_id=w.id
      JOIN role_memory_documents d ON d.workflow_id=w.id AND d.chat_id=c.id
        AND d.scope_type='chat' AND d.slot_key='chat_memory' AND d.slot_type='markdown_block'
+     LEFT JOIN chat_participant_identities p ON p.chat_id=m.chat_id AND p.sender_id=m.sender_id
      WHERE e.id=$1 AND e.status='running' AND e.trigger_event IS NULL
        AND e.retry_of_execution_id IS NULL AND (e.target_chat_id IS NULL OR e.target_chat_id=c.id)
        AND w.status='active' AND w.deleted_at IS NULL AND t.enabled AND t.message_enabled AND t.deleted_at IS NULL
@@ -163,14 +202,36 @@ async function ownedEntries(
         : undefined
       : legacy.get(entry.line);
     if (evidence === undefined) return [];
+    const selfLocked =
+      !entry.blockLocked &&
+      entry.lineLocked &&
+      entry.confirmed &&
+      binding?.owner === owner &&
+      binding.memberLocked === true;
+    const adminLocked = entry.blockLocked || (entry.lineLocked && !selfLocked);
     return [
       {
         ...entry,
         evidence,
+        selfLocked,
+        adminLocked,
         id: hashJson([scope.active_version_id, owner, entry.line]).slice(-12),
       },
     ];
   });
+}
+
+function indexedAdminItems(scope: Scope) {
+  return chatMemoryItems(scope.content_markdown).map((item) => ({
+    ...item,
+    id: hashJson([
+      scope.active_version_id,
+      "admin",
+      item.section,
+      item.position,
+      item.line,
+    ]).slice(-12),
+  }));
 }
 
 function failed(errorCode: string, guidance: string) {
@@ -202,7 +263,7 @@ export class MemberMemoryTools {
           "可用输出预算不足，未操作。",
         );
         if (ctx.maxOutputCharacters < 300) return budget;
-        let input;
+        let input: unknown;
         try {
           input = schemas[name].parse(JSON.parse(args));
         } catch {
@@ -228,20 +289,48 @@ export class MemberMemoryTools {
                 [scope.chat_id],
               )
             ).rows;
-            const entries = await ownedEntries(client, scope, roster, owner);
+
             if (name === "list_memories") {
+              if (scope.is_memory_admin) {
+                const items = indexedAdminItems(scope);
+                const result = JSON.stringify({
+                  status: "listed",
+                  role: "admin",
+                  version: scope.active_version_number,
+                  charCount: scope.content_markdown.length,
+                  maxChars: scope.chat_max_chars,
+                  results: items.map(
+                    ({ id, section, text, locked, blockLocked }) => ({
+                      id,
+                      section,
+                      text,
+                      locked,
+                      blockLocked,
+                    }),
+                  ),
+                });
+                return result.length <= ctx.maxOutputCharacters
+                  ? result
+                  : budget;
+              }
+              const entries = await ownedEntries(client, scope, roster, owner);
               const result = JSON.stringify({
                 status: "listed",
+                role: "member",
                 version: scope.active_version_number,
-                results: entries.map(({ id, fact, locked, evidence }) => ({
-                  id,
-                  fact,
-                  locked,
-                  evidence,
-                })),
+                results: entries.map(
+                  ({ id, fact, locked, selfLocked, evidence }) => ({
+                    id,
+                    fact,
+                    locked,
+                    selfLocked,
+                    evidence,
+                  }),
+                ),
               });
               return result.length <= ctx.maxOutputCharacters ? result : budget;
             }
+
             const requestHash = hashJson([name, input, owner]);
             const prior = (
               await client.query<{
@@ -258,60 +347,203 @@ export class MemberMemoryTools {
                     status: "already_applied",
                     version: prior.version_number,
                   })
-                : failed("MEMORY_REQUEST_USED", "本条消息已经维护过一项记忆。");
+                : failed("MEMORY_REQUEST_USED", "本条消息已经维护过记忆。");
+
+            if (name === "manage_chat_memory") {
+              if (!scope.is_memory_admin) {
+                return failed(
+                  "MEMORY_ADMIN_REQUIRED",
+                  "当前发言人未配置为本群记忆管理员，仅管理员可批量维护全部板块记忆。",
+                );
+              }
+              const parsed = input as z.infer<typeof manageSchema>;
+              if (parsed.expectedVersion !== scope.active_version_number) {
+                return failed(
+                  "MEMORY_VERSION_CONFLICT",
+                  "记忆文档版本已变化，请重新调用 list_memories 获取最新版本号和条目编号后重试。",
+                );
+              }
+              const items = indexedAdminItems(scope);
+              const applied = applyAdminMemoryOperations(
+                scope.content_markdown,
+                items,
+                parsed.operations as readonly AdminMemoryOperation[],
+              );
+              if (!applied.ok) {
+                return failed(applied.errorCode, applied.guidance);
+              }
+              if (
+                applied.content ===
+                normalizeMemoryMarkdown(scope.content_markdown)
+              ) {
+                return JSON.stringify({
+                  status: "already_applied",
+                  version: scope.active_version_number,
+                });
+              }
+              if (applied.content.length > scope.chat_max_chars) {
+                return failed(
+                  "MEMORY_OVER_LIMIT",
+                  `变更后总长度 ${applied.content.length} 超过聊天记忆上限 ${scope.chat_max_chars} 字符，请先删减后再保存。`,
+                );
+              }
+              assertTime(ctx);
+              const evidence = Number(scope.message_index);
+              const { version } = await this.repo.applyVersionInTransaction(
+                client,
+                {
+                  documentId: scope.document_id,
+                  source: "manual",
+                  contentMarkdown: applied.content,
+                  createdBy: "chat-admin:" + owner.slice(-12),
+                  changeReason: `记忆管理员批量维护（${parsed.operations.length} 项）`,
+                  sourceFromMessageIndex: evidence,
+                  sourceToMessageIndex: evidence,
+                  evidenceMessageIndexes: [evidence],
+                  expectedVersionNumber: scope.active_version_number,
+                  member: {
+                    requestId: scope.message_id,
+                    requestHash,
+                  },
+                },
+              );
+              await client.query(
+                `INSERT INTO audit_events (id,actor_type,action,target_type,target_id,outcome,correlation_id,metadata)
+                 VALUES ($1,'system','role-memory.admin.manage','role-memory-document',$2,'succeeded',$3,$4)`,
+                [
+                  randomUUID(),
+                  scope.document_id,
+                  scope.correlation_id,
+                  {
+                    executionId,
+                    version: version.versionNumber,
+                    versionId: version.id,
+                    operationCount: parsed.operations.length,
+                    ops: parsed.operations.map((op) => op.op),
+                  },
+                ],
+              );
+              assertTime(ctx);
+              return JSON.stringify({
+                status: "applied",
+                version: version.versionNumber,
+                charCount: applied.content.length,
+                maxChars: scope.chat_max_chars,
+                operationCount: parsed.operations.length,
+              });
+            }
+
+            const entries = await ownedEntries(client, scope, roster, owner);
             const command = memberCommand(scope.body, scope.nickname);
             if (!command || command.action !== name)
               return failed(
                 "MEMORY_CONFIRMATION_REQUIRED",
-                "请本人重发，例如「记住我喜欢喝茶」「把编号改成我喜欢喝茶」「忘记编号」，编号替换为查询结果中的 id。",
+                "请本人重发，例如「记住我喜欢喝茶」「记住并锁定我喜欢喝茶」「把编号改成我喜欢喝茶」「锁定编号」「解锁编号」「忘记编号」，编号替换为查询结果中的 id。",
               );
-            const entry = entries.find(
-              (item) => "id" in input && item.id === input.id,
-            );
+            const targetId =
+              input !== null &&
+              typeof input === "object" &&
+              "id" in input &&
+              typeof (input as { id?: unknown }).id === "string"
+                ? (input as { id: string }).id
+                : undefined;
+            const entry = entries.find((item) => item.id === targetId);
             if (command.action !== "remember") {
               const matches = entries.filter((item) =>
                 targetMatches(command.target, item.id, item.fact),
               );
               if (
                 !entry ||
-                entry.locked ||
+                entry.adminLocked ||
                 matches.length !== 1 ||
                 matches[0] !== entry
               )
                 return failed(
                   "MEMORY_TARGET_UNVERIFIED",
-                  "目标无法唯一核实、已锁定或版本已变化。请重新查询，仍无法核实时联系后台管理员。",
+                  "目标无法唯一核实、已被管理员锁定或版本已变化。请重新查询，仍无法核实时联系后台管理员。",
                 );
             }
             const lines = scope.content_markdown.split("\n");
             const evidence = Number(scope.message_index);
             let added:
-              { line: string; owner: string; evidence: number } | undefined;
+              | {
+                  line: string;
+                  owner: string;
+                  evidence: number;
+                  memberLocked?: boolean;
+                }
+              | undefined;
             if (command.action !== "forget_memory") {
+              const fact =
+                command.action === "remember"
+                  ? command.fact
+                  : (command.fact ?? entry!.fact);
+              const nextLocked =
+                command.action === "remember"
+                  ? command.lock
+                  : (command.lock ?? entry!.selfLocked);
+              if (nextLocked) {
+                const existingSelfLocks = entries.filter(
+                  (item) => item.selfLocked && item !== entry,
+                ).length;
+                if (existingSelfLocks >= MAX_MEMBER_SELF_LOCKS) {
+                  return failed(
+                    "MEMORY_LOCK_LIMIT",
+                    `每人每群最多锁定 ${MAX_MEMBER_SELF_LOCKS} 条个人记忆，请先解锁旧条目后再锁定。`,
+                  );
+                }
+              }
               const label = displayLabel(scope.sender_id, owner, roster);
-              const line = "- " + label + "（本人确认）：" + command.fact;
-              if (
-                lines.includes(line) ||
-                entries.some((e) => supportsLegacyFact(command.fact, e.fact))
-              )
+              const prefix = nextLocked ? "- [锁定] " : "- ";
+              const line = `${prefix}${label}（本人确认）：${fact}`;
+              if (entry && line === entry.line) {
+                return JSON.stringify({
+                  status: "already_applied",
+                  version: scope.active_version_number,
+                });
+              }
+              const duplicateOtherLine = lines.some(
+                (existing, idx) => existing === line && idx !== entry?.position,
+              );
+              const duplicateOtherFact = entries.some(
+                (e) =>
+                  e !== entry &&
+                  (e.fact === fact || supportsLegacyFact(fact, e.fact)),
+              );
+              if (duplicateOtherLine || duplicateOtherFact)
                 return failed("MEMORY_DUPLICATE", "此条个人记忆已存在。");
-              added = { line, owner, evidence };
+              added = {
+                line,
+                owner,
+                evidence,
+                ...(nextLocked ? { memberLocked: true } : {}),
+              };
               if (entry) lines[entry.position] = line;
               else if (lines.includes(personalHeading))
                 lines.splice(lines.indexOf(personalHeading) + 1, 0, line);
               else lines.unshift(personalHeading, line, "");
             } else if (entry) lines.splice(entry.position, 1);
+
             const content = normalizeMemoryMarkdown(lines.join("\n"));
             if (content.length > scope.chat_max_chars)
               return failed(
                 "MEMORY_OVER_LIMIT",
                 "已超过聊天记忆上限，请联系管理员整理。",
               );
+            const previousForLockCheck = entry?.selfLocked
+              ? scope.content_markdown
+                  .split("\n")
+                  .filter((_, idx) => idx !== entry.position)
+                  .join("\n")
+              : scope.content_markdown;
             if (
-              !verifyLockedSegmentsPreserved(scope.content_markdown, content) ||
+              !verifyLockedSegmentsPreserved(previousForLockCheck, content) ||
               (added &&
                 !personalLines(content).some(
-                  (e) => e.line === added.line && !e.locked,
+                  (e) =>
+                    e.line === added.line &&
+                    !e.blockLocked &&
+                    e.lineLocked === Boolean(added.memberLocked),
                 ))
             )
               return failed(
@@ -353,6 +585,7 @@ export class MemberMemoryTools {
                   executionId,
                   version: version.versionNumber,
                   versionId: version.id,
+                  ...(added?.memberLocked ? { memberLocked: true } : {}),
                 },
               ],
             );
@@ -360,6 +593,7 @@ export class MemberMemoryTools {
             return JSON.stringify({
               status: "applied",
               version: version.versionNumber,
+              ...(added ? { locked: Boolean(added.memberLocked) } : {}),
             });
           });
         } catch {
@@ -375,6 +609,6 @@ export class MemberMemoryTools {
 
 const descriptionsForAudit = {
   remember: "本人新增个人记忆",
-  update_memory: "本人更正个人记忆",
+  update_memory: "本人维护个人记忆",
   forget_memory: "本人移除个人记忆",
 };

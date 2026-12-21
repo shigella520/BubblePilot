@@ -1605,7 +1605,7 @@ describe("RoleMemoryService reflection, compression retry, staging, and routes",
     expect(secondPrompt).toContain("第 1 轮字数压缩任务");
     expect(secondPrompt).toContain("425 字符以内");
     expect(secondPrompt).toContain("[锁定] 林晓：不喝冰饮");
-    expect(secondPrompt).toContain("- 林晓（本人确认）：我习惯喝温水");
+    expect(secondPrompt).not.toContain("【必须原字保留的本人确认条目");
     expect(secondPrompt).not.toContain("【新增聊天记录");
     expect(secondPrompt).not.toContain("我最近换成了小屏安卓手机");
 

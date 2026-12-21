@@ -1740,14 +1740,14 @@ legend {
   margin-top: 0;
 }
 .participant-table table {
-  min-width: 860px;
+  min-width: 960px;
 }
 .participant-table th:first-child,
 .participant-table td:first-child {
-  width: 34%;
+  width: 30%;
 }
 .participant-table input {
-  min-width: 170px;
+  min-width: 150px;
 }
 .message-results {
   display: grid;
