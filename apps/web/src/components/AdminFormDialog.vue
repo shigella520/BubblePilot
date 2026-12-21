@@ -7,6 +7,7 @@ const props = withDefaults(
   defineProps<{
     title: string;
     busy?: boolean;
+    fixedActions?: boolean;
     savedVersion?: unknown;
     draft?: unknown;
     sensitiveRequired: boolean;
@@ -30,6 +31,7 @@ const hasChanges = computed(() =>
 watch(
   () => props.savedVersion,
   () => {
+    confirmingClose.value = false;
     dirty.value = false;
     baseline.value = JSON.stringify(props.draft);
   },
@@ -45,17 +47,19 @@ function close() {
 defineExpose({ close });
 </script>
 <template>
-  <AdminDetailDialog :title="title" @close="close">
+  <AdminDetailDialog :title="title" :stack-body="fixedActions" @close="close">
     <SensitiveUnlock v-if="sensitiveRequired && !session.sensitiveActive" />
-    <fieldset
-      class="dialog-form-content"
-      :disabled="busy || locked"
-      :aria-busy="busy"
-      @input="dirty = true"
-      @change="dirty = true"
-    >
-      <slot />
-    </fieldset>
+    <div :class="fixedActions ? 'dialog-form-scroll' : 'dialog-form-wrapper'">
+      <fieldset
+        class="dialog-form-content"
+        :disabled="busy || locked"
+        :aria-busy="busy"
+        @input="dirty = true"
+        @change="dirty = true"
+      >
+        <slot />
+      </fieldset>
+    </div>
     <div v-if="confirmingClose" class="dialog-discard" role="alert">
       <p>有尚未保存的修改，关闭后将丢弃。</p>
       <button
@@ -75,7 +79,7 @@ defineExpose({ close });
         放弃修改并关闭
       </button>
     </div>
-    <footer class="dialog-form-footer">
+    <footer v-if="!fixedActions || !confirmingClose" class="dialog-form-footer">
       <button
         type="button"
         class="button secondary"
@@ -85,7 +89,7 @@ defineExpose({ close });
         关闭
       </button>
       <fieldset class="dialog-form-actions" :disabled="locked">
-        <slot name="actions" />
+        <slot name="actions" :has-changes="hasChanges" />
       </fieldset>
     </footer>
   </AdminDetailDialog>
@@ -107,6 +111,14 @@ defineExpose({ close });
   margin: 0;
   min-width: 0;
 }
+.dialog-form-wrapper {
+  display: contents;
+}
+.dialog-form-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .dialog-form-actions {
   display: contents;
   border: 0;
@@ -114,6 +126,7 @@ defineExpose({ close });
   margin: 0;
 }
 .dialog-form-footer {
+  flex: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;

@@ -6,6 +6,7 @@ import { confirmAction } from "../services/confirm";
 import { formatDateTime } from "../utils/format";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
+import ToggleSwitch from "../components/ToggleSwitch.vue";
 import MemoryPanel from "../components/MemoryPanel.vue";
 import MemoryHealthBadge from "../components/MemoryHealthBadge.vue";
 import { ProgressPoller } from "../services/progress-poller";
@@ -684,9 +685,9 @@ async function saveParticipants() {
       const refreshed = chats.value.find((item) => item.id === chat.id);
       if (refreshed && participantChat.value?.id === chat.id)
         participantChat.value = refreshed;
-      message.value = "群成员配置已保存，聊天名称与记忆管理权限已更新。";
+      message.value = "成员配置已保存。";
     } catch {
-      message.value = "群成员配置已保存，但聊天名称刷新失败，请点击刷新重试。";
+      message.value = "成员配置已保存，但聊天名称刷新失败，请点击刷新重试。";
       messageIsError.value = true;
     }
   } catch (cause) {
@@ -946,18 +947,22 @@ onBeforeUnmount(() => {
         </div>
         <AdminFormDialog
           v-if="participantChat"
-          title="群成员管理"
+          :title="participantChat.type === 'direct' ? '成员管理' : '群成员管理'"
           :busy="participantSaveBusy || participantBusy"
+          fixed-actions
           :saved-version="participantDrafts"
           :draft="participantDrafts"
           :sensitive-required="false"
           @close="closeParticipantEditor"
         >
-          <p class="panel-description">
-            维护该聊天的成员本名、昵称及聊天记忆管理权限。开启「记忆管理员」后，该成员在聊天中可直接指挥
-            Bot
-            批量查看、增删改与加解锁全部板块的长期记忆；未开启成员仅可自助维护本人的个人偏好条目。
-          </p>
+          <div class="participant-summary">
+            <strong>{{
+              participantChat.displayName || participantChat.providerChatId
+            }}</strong>
+            <span v-if="!participantBusy"
+              >{{ participantDrafts.length }} 位成员</span
+            >
+          </div>
           <div v-if="participantBusy" class="empty-panel">
             <Users :size="28" /><strong>正在读取历史成员…</strong>
           </div>
@@ -965,84 +970,96 @@ onBeforeUnmount(() => {
             <Users :size="28" /><strong>尚未发现可配置的成员</strong
             ><span>收到并归档非本人消息后，发送者 ID 会出现在这里。</span>
           </div>
-          <div v-else class="table-shell participant-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>发送者 ID</th>
-                  <th>历史记录</th>
-                  <th>本名</th>
-                  <th>昵称</th>
-                  <th>记忆管理员</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="participant in participantDrafts"
-                  :key="participant.senderId"
-                >
-                  <td>
-                    <strong class="mono">{{ participant.senderId }}</strong>
-                    <span class="keyline">
-                      最后出现：{{ formatDateTime(participant.lastSeenAt) }}
-                    </span>
-                  </td>
-                  <td>{{ participant.messageCount }} 条</td>
-                  <td>
-                    <input
-                      v-model="participant.realName"
-                      type="text"
-                      maxlength="120"
-                      autocomplete="off"
-                      placeholder="例如：刘某"
-                    />
-                  </td>
-                  <td>
-                    <input
-                      v-model="participant.nickname"
-                      type="text"
-                      maxlength="120"
-                      autocomplete="off"
-                      placeholder="例如：老大"
-                    />
-                  </td>
-                  <td>
-                    <button
-                      class="switch-button"
-                      role="switch"
-                      :aria-checked="participant.memoryAdmin"
-                      :class="{ active: participant.memoryAdmin }"
-                      type="button"
-                      :disabled="
-                        !session.authenticated ||
-                        participantBusy ||
-                        participantSaveBusy
-                      "
-                      @click="
-                        participant.memoryAdmin = !participant.memoryAdmin
-                      "
-                    >
-                      <span></span>
-                      {{ participant.memoryAdmin ? "已开启" : "普通成员" }}
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <template #actions>
+          <template v-else>
+            <p class="panel-description">
+              记忆管理员可批量管理当前聊天的全部记忆，包括删除、锁定和解锁。普通成员只能管理自己的偏好。
+            </p>
+            <div class="table-shell participant-table">
+              <table aria-label="成员信息与记忆权限">
+                <thead>
+                  <tr>
+                    <th scope="col">发送者 ID</th>
+                    <th scope="col">本名</th>
+                    <th scope="col">昵称</th>
+                    <th scope="col">记忆管理员</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="participant in participantDrafts"
+                    :key="participant.senderId"
+                  >
+                    <td class="participant-info">
+                      <strong class="mono">{{ participant.senderId }}</strong>
+                      <span class="keyline">
+                        <span>{{ participant.messageCount }} 条消息</span>
+                        <span
+                          >最后出现
+                          {{ formatDateTime(participant.lastSeenAt) }}</span
+                        >
+                      </span>
+                    </td>
+                    <td>
+                      <label>
+                        <span>本名</span>
+                        <input
+                          v-model="participant.realName"
+                          :aria-label="`${participant.senderId} 的本名`"
+                          type="text"
+                          maxlength="120"
+                          autocomplete="off"
+                          placeholder="选填"
+                        />
+                      </label>
+                    </td>
+                    <td>
+                      <label>
+                        <span>昵称</span>
+                        <input
+                          v-model="participant.nickname"
+                          :aria-label="`${participant.senderId} 的昵称`"
+                          type="text"
+                          maxlength="120"
+                          autocomplete="off"
+                          placeholder="选填"
+                        />
+                      </label>
+                    </td>
+                    <td>
+                      <label class="participant-access">
+                        <span>记忆管理员</span>
+                        <ToggleSwitch
+                          v-model="participant.memoryAdmin"
+                          :label="`${participant.senderId} 的记忆管理员权限`"
+                          :disabled="
+                            !session.authenticated ||
+                            participantBusy ||
+                            participantSaveBusy
+                          "
+                        />
+                      </label>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+          <template #actions="{ hasChanges }">
             <button
               v-if="participantDrafts.length"
               class="button primary"
               type="button"
               :disabled="
-                !session.authenticated || participantBusy || participantSaveBusy
+                !hasChanges ||
+                !session.authenticated ||
+                participantBusy ||
+                participantSaveBusy
               "
               :aria-busy="participantSaveBusy"
               @click="saveParticipants"
             >
               <Save :size="16" />{{
-                participantSaveBusy ? "保存中…" : "保存成员配置"
+                participantSaveBusy ? "保存中…" : "保存修改"
               }}
             </button>
           </template>
@@ -1606,6 +1623,93 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.participant-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.participant-summary span {
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-sm);
+}
+.participant-summary + .panel-description {
+  margin: 6px 0 16px;
+}
+.participant-table {
+  margin-top: 0;
+}
+.participant-table table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.participant-table th:first-child {
+  width: 37%;
+}
+.participant-table th:last-child {
+  width: 112px;
+  text-align: center;
+}
+.participant-info .keyline {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  line-height: 1.5;
+}
+.participant-access {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.participant-table label > span {
+  display: none;
+}
+@media (max-width: 760px) {
+  .participant-table {
+    border: 0;
+    background: transparent;
+  }
+  .participant-table table,
+  .participant-table tbody {
+    display: block;
+  }
+  .participant-table thead {
+    display: none;
+  }
+  .participant-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--bubblepilot-line);
+    border-radius: var(--bubblepilot-radius-sm);
+    background: var(--bubblepilot-surface);
+  }
+  .participant-table tr + tr {
+    margin-top: 12px;
+  }
+  .participant-table td {
+    padding: 0;
+    border: 0;
+  }
+  .participant-info,
+  .participant-table td:last-child {
+    grid-column: 1 / -1;
+  }
+  .participant-table label > span {
+    display: block;
+    font-size: var(--bubblepilot-text-sm);
+  }
+  .participant-table input {
+    font-size: var(--bubblepilot-text-lg);
+    padding: 0 10px;
+  }
+  .participant-access {
+    justify-content: space-between;
+    min-height: 32px;
+  }
+}
+
 .memory-health-cell {
   display: flex;
   flex-wrap: wrap;
