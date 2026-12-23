@@ -40,6 +40,10 @@ BubblePilot 是一个自托管的 iMessage 助手。[BlueBubbles](https://bluebu
 
 在[可视化工作流](assets/preview/bubblepilot-usage.png)里配置触发条件、模型和回复方式。按工作流与聊天[分配插件权限](https://bubblepilot-doc.jianyutan.com/guide/plugins-and-permissions)，在执行记录里查看每一步。以上示例基于 `main` 源码，插件和服务需另行配置。使用发行版请核对[版本说明](https://github.com/shigella520/BubblePilot/releases)。
 
+## 能力全景
+
+[![BubblePilot 核心能力全景：双轨长期记忆、家庭生态插件、读/写/危多维授权、定时提醒与语音日报、多模态看听画说、MCP 与 Python 沙箱、多模型路由、AI 表情包、可视化工作流、Agent 协作与全程可追溯](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+
 ## 如何工作
 
 [![BubblePilot 总体架构](doc/architecture-overview.svg)](doc/architecture-overview.svg)
