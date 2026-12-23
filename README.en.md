@@ -40,6 +40,10 @@ BubblePilot is a self-hosted assistant for iMessage. [BlueBubbles](https://blueb
 
 Use the [visual editor](assets/preview/bubblepilot-usage.png) to set triggers, models and replies. [Grant plugin permissions](https://bubblepilot-doc.jianyutan.com/guide/plugins-and-permissions) per workflow and chat, then inspect the execution trace. These examples describe the `main` branch and require separate service and plugin setup. Check the [release notes](https://github.com/shigella520/BubblePilot/releases) for packaged versions.
 
+## Capabilities at a glance
+
+[![BubblePilot capabilities overview covering dual-track memory, Home Assistant and MoviePilot plugins, read/write/destructive permission matrix, scheduled digests, multimodal vision/audio/image generation, MCP and Python sandbox, multi-model routing, AI memes, visual workflows, agent tool orchestration and full execution tracing](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+
 ## How it works
 
 [![BubblePilot architecture](doc/architecture-overview.svg)](doc/architecture-overview.svg)
