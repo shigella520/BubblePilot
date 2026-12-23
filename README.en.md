@@ -42,7 +42,23 @@ Use the [visual editor](assets/preview/bubblepilot-usage.png) to set triggers, m
 
 ## Capabilities at a glance
 
-[![BubblePilot capabilities overview covering dual-track memory, Home Assistant and MoviePilot plugins, read/write/destructive permission matrix, scheduled digests, multimodal vision/audio/image generation, MCP and Python sandbox, multi-model routing, AI memes, visual workflows, agent tool orchestration and full execution tracing](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+[![BubblePilot capabilities overview covering dual-track memory, Home Assistant and MoviePilot plugins, read/write/destructive permission matrix, scheduled digests, multimodal vision/audio/image generation, open MCP plugin ecosystem and Python sandbox, multi-model routing, AI memes, visual workflows, agent tool orchestration and full execution tracing](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+
+## Plugin ecosystem
+
+BubblePilot uses **declarative plugin packages + Streamable HTTP MCP**. The host never runs arbitrary plugin scripts. Every discovered tool is classified into **read / write / destructive** tiers and governed per **workflow × chat** under **Plugins → Authorization policies**.
+
+| Plugin | What it adds | Deployment | Risk tiers |
+| --- | --- | --- | --- |
+| [**Home Assistant**](plugins/home-assistant/README.md) | Query live appliance state, history and energy stats with sensitive-entity filtering | Built-in · thin read-only adapter | Read |
+| [**MoviePilot**](plugins/moviepilot/README.md) | Search titles, inspect Jellyfin libraries, subscribe by chat and run background cleanup | Built-in · thin MCP adapter | Read · Write · Destructive |
+| [**OpenSandbox**](plugins/opensandbox/README.md) | Isolated Python sandbox for analysis, attachments, SVG charts and GIF delivery | Built-in · isolated sandbox runtime | Read · Write · Destructive |
+| [**Image Gen**](plugins/image-gen/README.md) | Text-to-image and multi-image editing with daily/session quotas and native replies | Built-in · dedicated image adapter | Write |
+| [**Firecrawl**](plugins/firecrawl/README.md) | Fetch and extract public web pages on demand to complement web search | Built-in · remote MCP (no container) | Read |
+| [**ParrotBox**](https://github.com/shigella520/ParrotBox) | Turn daily/weekly recaps or long notes into shareable pages with AI covers and radio narration | Companion · self-hosted MCP app | Read · Write · Destructive |
+| [**LinkPeek**](https://github.com/shigella520/LinkPeek) | Self-hosted Open Graph link preview and article extraction proxy with caching | Companion · self-hosted MCP app | Read |
+
+Any standard Streamable HTTP MCP server paired with declarative `plugin.json`, `mcp.json` and `SKILL.md` files can also be imported via Git or ZIP. See the [plugin & permission guide](https://bubblepilot-doc.jianyutan.com/en/guide/plugins-and-permissions) and [advanced plugin guides](https://bubblepilot-doc.jianyutan.com/en/guide/advanced-plugins).
 
 ## How it works
 

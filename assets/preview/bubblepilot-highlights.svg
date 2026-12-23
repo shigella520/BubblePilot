@@ -74,20 +74,21 @@
 <text x="177" y="415" font-size="25" font-weight="700" fill="url(#blue)">看图听音，也能生图</text>
 <text x="177" y="449" font-size="14.5" fill="#66707c">识图 · AI 生图改图 · 语音转写与播报</text>
 
-<!-- Tile 6: 插件、MCP 与沙箱交付 (y=486..718, h=232) -->
+<!-- Tile 6: 开放 MCP 插件生态与沙箱 (y=486..718, h=232) -->
 <rect x="16" y="486" width="322" height="232" rx="24" fill="url(#tile)"/>
-<text x="177" y="524" font-size="19" font-weight="600" fill="#20242b">MCP 插件与 Python 沙箱</text>
-<g transform="translate(46 551)" filter="url(#lift)">
-  <rect width="262" height="62" rx="18" fill="url(#glass)" stroke="url(#rim)" stroke-width="2"/>
-  <path d="M68 31 H92 M170 31 H194" stroke="#70a7c9" stroke-width="2"/>
-  <rect x="12" y="16" width="56" height="30" rx="9" fill="#d3e9f6"/>
-  <text x="40" y="36" font-size="13.5" font-weight="600" fill="#3d6c89">Skill</text>
-  <text x="131" y="41" font-size="29" font-weight="750" fill="url(#blue)">MCP</text>
-  <rect x="194" y="16" width="56" height="30" rx="9" fill="#d3e9f6"/>
-  <text x="222" y="36" font-size="13.5" font-weight="600" fill="#3d6c89">沙箱</text>
+<text x="177" y="520" font-size="19" font-weight="600" fill="#20242b">开放 MCP 插件生态</text>
+<g transform="translate(46 540)" filter="url(#lift)">
+  <rect width="262" height="58" rx="18" fill="url(#glass)" stroke="url(#rim)" stroke-width="2"/>
+  <path d="M68 29 H92 M170 29 H194" stroke="#70a7c9" stroke-width="2"/>
+  <rect x="12" y="14" width="56" height="30" rx="9" fill="#d3e9f6"/>
+  <text x="40" y="34" font-size="13.5" font-weight="600" fill="#3d6c89">Skill</text>
+  <text x="131" y="39" font-size="28" font-weight="750" fill="url(#blue)">MCP</text>
+  <rect x="194" y="14" width="56" height="30" rx="9" fill="#d3e9f6"/>
+  <text x="222" y="34" font-size="13.5" font-weight="600" fill="#3d6c89">沙箱</text>
 </g>
-<text x="177" y="655" font-size="25" font-weight="700" fill="#31495f">按需接入，能画能算</text>
-<text x="177" y="688" font-size="14.5" fill="#66707c">SVG 图表 · GIF 动图 · 文件处理交付</text>
+<text x="177" y="638" font-size="24" font-weight="700" fill="#31495f">按需接入，能画能算</text>
+<text x="177" y="670" font-size="13.5" fill="#5c6773">OpenSandbox · Image Gen · Firecrawl</text>
+<text x="177" y="694" font-size="13.5" fill="#6c7682">ParrotBox 语音页 · LinkPeek 读链</text>
 
 <!-- ================= ROW 2-3 CENTERPIECE HERO (x=350, y=218, w=630, h=500) ================= -->
 <rect x="350" y="218" width="630" height="500" rx="24" fill="url(#hero)"/>
