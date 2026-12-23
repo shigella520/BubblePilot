@@ -42,7 +42,23 @@ BubblePilot 是一套自架的 iMessage 助手。[BlueBubbles](https://bluebubbl
 
 ## 能力全景
 
-[![BubblePilot 核心能力全景：雙軌長期記憶、家庭生態外掛、讀/寫/危多維授權、定時提醒與語音日報、多模態看聽畫說、MCP 與 Python 沙箱、多模型路由、AI 表情包、視覺化工作流程、Agent 協作與全程可追溯](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+[![BubblePilot 核心能力全景：雙軌長期記憶、家庭生態外掛、讀/寫/危多維授權、定時提醒與語音日報、多模態看聽畫說、開放 MCP 外掛生態與沙箱、多模型路由、AI 表情包、視覺化工作流程、Agent 協作與全程可追溯](assets/preview/bubblepilot-highlights.svg)](https://bubblepilot-doc.jianyutan.com/)
+
+## 外掛生態
+
+BubblePilot 採用**宣告式外掛包 + Streamable HTTP MCP** 架構，主程式絕不直接執行任意外掛腳本；所有工具依**唯讀 / 寫入 / 高危**自動分層，可在「外掛與表情包 → 授權策略」中依**工作流程 × 對話**精細控權。
+
+| 外掛 | 核心能力 | 接入形態 | 風險分層 |
+| --- | --- | --- | --- |
+| [**Home Assistant**](plugins/home-assistant/README.md) | 即時查詢家電狀態、歷史紀錄與能耗統計，自動過濾敏感實體 | 倉庫內建 · 薄封裝唯讀容器 | 唯讀 |
+| [**MoviePilot**](plugins/moviepilot/README.md) | 找片、查 Jellyfin 媒體庫、自然語言訂閱與背景批次清理 | 倉庫內建 · 薄封裝轉接容器 | 唯讀 · 寫入 · 高危 |
+| [**OpenSandbox**](plugins/opensandbox/README.md) | 隔離 Python 沙箱運算、附件解析、SVG 圖表 / GIF 動圖回傳 | 倉庫內建 · 獨立沙箱服務 | 唯讀 · 寫入 · 高危 |
+| [**Image Gen**](plugins/image-gen/README.md) | AI 生圖與多圖參考修圖，內建配額限流並原圖傳回 iMessage | 倉庫內建 · 獨立生圖容器 | 寫入 |
+| [**Firecrawl**](plugins/firecrawl/README.md) | 按需擷取公開網頁內文，補強聯網搜尋結果 | 倉庫內建 · 遠端 MCP（免容器） | 唯讀 |
+| [**ParrotBox**](https://github.com/shigella520/ParrotBox) | 將群組日報、週報或長文一鍵產出含 AI 封面與電台語音的分享頁 | 伴生專案 · 獨立自架 MCP | 唯讀 · 寫入 · 高危 |
+| [**LinkPeek**](https://github.com/shigella520/LinkPeek) | 自架連結預覽與內文提取代理，支援中繼資料快取與摘要 | 伴生專案 · 獨立自架 MCP | 唯讀 |
+
+除上述官方與伴生外掛外，任何標準 Streamable HTTP MCP 服務搭配宣告式 `plugin.json` / `mcp.json` / `SKILL.md` 皆可透過 Git 或 ZIP 匯入。詳細設定與 AI 代配提示詞請見[外掛與三色權限指南](https://bubblepilot-doc.jianyutan.com/guide/plugins-and-permissions)與[進階外掛教學](https://bubblepilot-doc.jianyutan.com/guide/advanced-plugins)。
 
 ## 如何運作
 
