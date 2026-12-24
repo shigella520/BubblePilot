@@ -17,6 +17,10 @@ import {
 } from "../ingestion/index.js";
 import { createKysely, type Database } from "../shared/kysely.js";
 import {
+  DUPLICATE_RECEIPT_GUID_CODE,
+  DUPLICATE_RECEIPT_GUID_SUMMARY,
+} from "../shared/outbound-reply-delivery.js";
+import {
   areAllMigrationsApplied,
   createPostgresPool,
 } from "../shared/postgres-pool.js";
@@ -1598,19 +1602,60 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     deliveryId: string,
     providerMessageId: string | null,
   ): Promise<void> {
-    await this.db
-      .updateTable("outbound_deliveries")
-      .set({
-        status: "confirmed",
-        provider_message_id: providerMessageId,
-        confirmed_at: sql`NOW()`,
-        updated_at: sql`NOW()`,
-        error_code: null,
-        error_summary: null,
-        retryable: null,
-      })
-      .where("id", "=", deliveryId)
-      .execute();
+    if (providerMessageId === null) {
+      await this.db
+        .updateTable("outbound_deliveries")
+        .set({
+          status: "confirmed",
+          provider_message_id: null,
+          confirmed_at: sql`NOW()`,
+          updated_at: sql`NOW()`,
+          error_code: null,
+          error_summary: null,
+          retryable: null,
+        })
+        .where("id", "=", deliveryId)
+        .execute();
+      return;
+    }
+
+    await this.db.transaction().execute(async (trx) => {
+      const target = await trx
+        .selectFrom("outbound_deliveries")
+        .select(["provider", "provider_chat_id"])
+        .where("id", "=", deliveryId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!target) return;
+
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`outbound-receipt:${target.provider}:${target.provider_chat_id}`}), hashtext(${providerMessageId}))`.execute(
+        trx,
+      );
+      const duplicate = await trx
+        .selectFrom("outbound_deliveries")
+        .select("id")
+        .where("id", "<>", deliveryId)
+        .where("provider", "=", target.provider)
+        .where("provider_chat_id", "=", target.provider_chat_id)
+        .where("provider_message_id", "=", providerMessageId)
+        .limit(1)
+        .executeTakeFirst();
+      const duplicateFound = Boolean(duplicate);
+
+      await trx
+        .updateTable("outbound_deliveries")
+        .set({
+          status: "confirmed",
+          provider_message_id: duplicateFound ? null : providerMessageId,
+          confirmed_at: sql`NOW()`,
+          updated_at: sql`NOW()`,
+          error_code: duplicateFound ? DUPLICATE_RECEIPT_GUID_CODE : null,
+          error_summary: duplicateFound ? DUPLICATE_RECEIPT_GUID_SUMMARY : null,
+          retryable: duplicateFound ? false : null,
+        })
+        .where("id", "=", deliveryId)
+        .execute();
+    });
   }
 
   async failDelivery(

@@ -3,6 +3,11 @@ import { afterAll, describe, it, expect } from "vitest";
 import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import { ChatQueryRepository } from "../modules/memory/chat-query-repository.js";
 import {
+  DUPLICATE_RECEIPT_GUID_CODE,
+  persistOutboundDeliveryResult,
+} from "../modules/shared/outbound-reply-delivery.js";
+import { PostgresWorkflowRepository } from "../modules/workflow/postgres-workflow-repository.js";
+import {
   chatCountQuerySchema,
   chatMessageQuerySchema,
 } from "../modules/memory/chat-query-types.js";
@@ -224,7 +229,7 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
       ).rows,
     ).toHaveLength(0);
   });
-  it("revokes a previously unique author when a late duplicate delivery creates ambiguity", async () => {
+  it("revokes a previously unique author when a late duplicate delivery creates ambiguity without forcing rebuild for unindexed messages", async () => {
     const f = await fixture(),
       e = await f.execution(),
       m = await f.message(1);
@@ -238,6 +243,12 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
         )
       ).rows[0]?.author.kind,
     ).toBe("bot");
+    const revBefore = (
+      await db.query<{ bot_identity_revision: number }>(
+        "SELECT bot_identity_revision FROM chats WHERE id=$1",
+        [f.chat],
+      )
+    ).rows[0]!.bot_identity_revision;
     await f.delivery(await f.execution(), m.guid);
     await f.link(m.id);
     expect(
@@ -250,13 +261,17 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     ).toMatchObject({ kind: "unknown-self", reason: "ambiguous" });
     expect(
       (
-        await db.query(
-          "SELECT bot_memory_rebuild_required FROM chats WHERE id=$1",
+        await db.query<{
+          bot_memory_rebuild_required: boolean;
+          bot_identity_revision: number;
+        }>(
+          "SELECT bot_memory_rebuild_required, bot_identity_revision FROM chats WHERE id=$1",
           [f.chat],
         )
       ).rows[0],
     ).toEqual({
-      bot_memory_rebuild_required: true,
+      bot_memory_rebuild_required: false,
+      bot_identity_revision: revBefore,
     });
     expect(
       (
@@ -267,6 +282,339 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
         )
       ).rows,
     ).toHaveLength(0);
+  });
+
+  async function ensureActiveMemoryGeneration(chatId: string) {
+    const prevSettings = (
+      await db.query<{ enabled: boolean }>(
+        "SELECT enabled FROM memory_settings WHERE id=1",
+      )
+    ).rows[0];
+    if (!prevSettings) {
+      await db.query(
+        `INSERT INTO memory_settings(id, enabled, config)
+         VALUES(1, TRUE, '{"provider":"openai","model":"fictional-embed","dimensions":2,"precision":"float32"}'::jsonb)`,
+      );
+    } else if (!prevSettings.enabled) {
+      await db.query("UPDATE memory_settings SET enabled=TRUE WHERE id=1");
+    }
+    let genId = (
+      await db.query<{ id: string }>(
+        "SELECT id FROM memory_generations WHERE status='active' LIMIT 1",
+      )
+    ).rows[0]?.id;
+    if (!genId) {
+      genId = randomUUID();
+      await db.query(
+        `INSERT INTO memory_generations(id, config, identity, status)
+         VALUES($1, '{"provider":"openai","model":"fictional-embed","dimensions":2,"precision":"float32"}'::jsonb, 'fixture-bot-identity-v1', 'active')`,
+        [genId],
+      );
+    }
+    await db.query(
+      `INSERT INTO memory_chats(chat_id, enabled, from_index) VALUES($1, TRUE, 0)
+       ON CONFLICT(chat_id) DO UPDATE SET enabled=TRUE`,
+      [chatId],
+    );
+    return {
+      generationId: genId,
+      restore: async () => {
+        if (prevSettings && !prevSettings.enabled) {
+          await db.query("UPDATE memory_settings SET enabled=FALSE WHERE id=1");
+        }
+      },
+    };
+  }
+
+  it("surgically invalidates only affected chunks on single-message attribution changes without full chat rebuild", async () => {
+    const f = await fixture();
+    const mem = await ensureActiveMemoryGeneration(f.chat);
+    try {
+      const m1 = await f.message(1);
+      const m2 = await f.message(2);
+      const m3 = await f.message(3);
+      const m4 = await f.message(4);
+
+      // Seed two indexed chunks: chunkA covers #1..#2, chunkB covers #3..#4.
+      const chunkA = randomUUID();
+      const chunkB = randomUUID();
+      await db.query(
+        `INSERT INTO memory_chunks(id,chat_id,generation_id,from_index,through_index,text,keywords,content_hash,valid)
+         VALUES($1,$2,$3,1,2,'chunk A',to_tsvector('simple','chunk A'),'hash-a',TRUE),
+               ($4,$2,$3,3,4,'chunk B',to_tsvector('simple','chunk B'),'hash-b',TRUE)`,
+        [chunkA, f.chat, mem.generationId, chunkB],
+      );
+      await db.query(
+        `INSERT INTO memory_chunk_sources(chunk_id,message_id,source_hash,start_offset,end_offset)
+         VALUES($1,$2,'h1',0,5),($1,$3,'h2',6,10),($4,$5,'h3',0,5),($4,$6,'h4',6,10)`,
+        [chunkA, m1.id, m2.id, chunkB, m3.id, m4.id],
+      );
+      await db.query(
+        `INSERT INTO memory_indexed_messages(generation_id,message_id)
+         VALUES($1,$2),($1,$3),($1,$4),($1,$5) ON CONFLICT DO NOTHING`,
+        [mem.generationId, m1.id, m2.id, m3.id, m4.id],
+      );
+      // Clear initial incremental job created by message inserts so we observe the surgical job.
+      await db.query("DELETE FROM memory_jobs WHERE chat_id=$1", [f.chat]);
+
+      const revBefore = (
+        await db.query<{ bot_identity_revision: number }>(
+          "SELECT bot_identity_revision FROM chats WHERE id=$1",
+          [f.chat],
+        )
+      ).rows[0]!.bot_identity_revision;
+
+      // Single-message attribution links #3, then a duplicate delivery revokes it.
+      await f.delivery(await f.execution(), m3.guid);
+      await f.link(m3.id);
+
+      expect(
+        (
+          await db.query<{
+            bot_memory_rebuild_required: boolean;
+            bot_identity_revision: number;
+          }>(
+            "SELECT bot_memory_rebuild_required, bot_identity_revision FROM chats WHERE id=$1",
+            [f.chat],
+          )
+        ).rows[0],
+      ).toEqual({
+        bot_memory_rebuild_required: false,
+        bot_identity_revision: revBefore,
+      });
+
+      const chunkStates = (
+        await db.query<{ id: string; valid: boolean }>(
+          "SELECT id, valid FROM memory_chunks WHERE id=ANY($1::uuid[]) ORDER BY from_index",
+          [[chunkA, chunkB]],
+        )
+      ).rows;
+      expect(chunkStates).toEqual([
+        { id: chunkA, valid: true },
+        { id: chunkB, valid: false },
+      ]);
+
+      const remainingIndexed = (
+        await db.query<{ message_id: string }>(
+          "SELECT message_id FROM memory_indexed_messages WHERE generation_id=$1 AND message_id=ANY($2::uuid[])",
+          [mem.generationId, [m1.id, m2.id, m3.id, m4.id]],
+        )
+      ).rows.map((r) => r.message_id);
+      expect(new Set(remainingIndexed)).toEqual(new Set([m1.id, m2.id]));
+
+      const jobs = (
+        await db.query<{
+          reason: string;
+          from_index: string;
+          through_index: string;
+          status: string;
+        }>(
+          "SELECT reason, from_index::text, through_index::text, status FROM memory_jobs WHERE chat_id=$1",
+          [f.chat],
+        )
+      ).rows;
+      expect(jobs).toEqual([
+        {
+          reason: "incremental",
+          from_index: "3",
+          through_index: "4",
+          status: "queued",
+        },
+      ]);
+    } finally {
+      await mem.restore();
+    }
+  });
+
+  it("marks bulk backfill rebuild only when changed messages are already indexed", async () => {
+    const f = await fixture();
+    const mem = await ensureActiveMemoryGeneration(f.chat);
+    try {
+      const m1 = await f.message(1);
+      await f.delivery(await f.execution(), m1.guid);
+      await f.link(m1.id);
+
+      // First nickname assignment triggers a bulk backfill, but m1 is not indexed -> no rebuild required.
+      await service.update(f.workflow, {
+        nickname: "虚构批量甲",
+        expectedVersion: 0,
+      });
+      const firstBackfill = (
+        await db.query<{ id: string }>(
+          "SELECT id FROM bot_attribution_jobs WHERE workflow_id=$1 ORDER BY created_at DESC LIMIT 1",
+          [f.workflow],
+        )
+      ).rows[0]!;
+      for (let i = 0; i < 50; i++) {
+        await service.work(firstBackfill.id);
+        const s = (
+          await db.query<{ status: string }>(
+            "SELECT status FROM bot_attribution_jobs WHERE id=$1",
+            [firstBackfill.id],
+          )
+        ).rows[0]?.status;
+        if (s === "succeeded") break;
+      }
+      expect(
+        (
+          await db.query<{ bot_memory_rebuild_required: boolean }>(
+            "SELECT bot_memory_rebuild_required FROM chats WHERE id=$1",
+            [f.chat],
+          )
+        ).rows[0]?.bot_memory_rebuild_required,
+      ).toBe(false);
+
+      // Now index m2 and trigger a bulk backfill that changes m2 -> rebuild required.
+      const m2 = await f.message(2);
+      const chunkId = randomUUID();
+      await db.query(
+        `INSERT INTO memory_chunks(id,chat_id,generation_id,from_index,through_index,text,keywords,content_hash,valid)
+         VALUES($1,$2,$3,2,2,'chunk 2',to_tsvector('simple','chunk 2'),'hash-2',TRUE)`,
+        [chunkId, f.chat, mem.generationId],
+      );
+      await db.query(
+        `INSERT INTO memory_chunk_sources(chunk_id,message_id,source_hash,start_offset,end_offset)
+         VALUES($1,$2,'h2',0,7)`,
+        [chunkId, m2.id],
+      );
+      await db.query(
+        "INSERT INTO memory_indexed_messages(generation_id,message_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        [mem.generationId, m2.id],
+      );
+      // Insert delivery without running the per-message job so bulk backfill links m2.
+      await f.delivery(await f.execution(), m2.guid);
+      await db.query(
+        "UPDATE bot_attribution_jobs SET status='succeeded' WHERE message_id=$1 AND status='queued'",
+        [m2.id],
+      );
+      const backfill = await service.startBackfill(f.workflow);
+      for (let i = 0; i < 50; i++) {
+        await service.work(backfill!.id);
+        const s = (
+          await db.query<{ status: string }>(
+            "SELECT status FROM bot_attribution_jobs WHERE id=$1",
+            [backfill!.id],
+          )
+        ).rows[0]?.status;
+        if (s === "succeeded") break;
+      }
+      expect(
+        (
+          await db.query<{ bot_memory_rebuild_required: boolean }>(
+            "SELECT bot_memory_rebuild_required FROM chats WHERE id=$1",
+            [f.chat],
+          )
+        ).rows[0]?.bot_memory_rebuild_required,
+      ).toBe(true);
+    } finally {
+      await mem.restore();
+    }
+  });
+
+  it("discards duplicate provider_message_id on outbound delivery confirmation to protect existing attribution", async () => {
+    const f = await fixture();
+    const e1 = await f.execution();
+    const e2 = await f.execution();
+    const e3 = await f.execution();
+    const sharedGuid = randomUUID();
+    const m = await f.message(1, sharedGuid);
+
+    // 1) Confirm first delivery via persistOutboundDeliveryResult (meme/image path).
+    const d1 = randomUUID();
+    await db.query(
+      `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status,send_lease_until)
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending',now()+interval '5 minutes')`,
+      [d1, e1, f.chat],
+    );
+    const r1 = await persistOutboundDeliveryResult(db, {
+      id: d1,
+      result: { status: "confirmed", providerMessageId: sharedGuid },
+      startedAt: Date.now() - 10,
+      leaseExpiredCode: "LEASE_EXPIRED",
+      leaseExpiredSummary: "lease expired",
+    });
+    expect(r1).toEqual({ status: "confirmed", providerMessageId: sharedGuid });
+    await f.link(m.id);
+    expect(
+      (
+        await db.query<{ author: { kind: string } }>(
+          "SELECT bot_message_author($1) author",
+          [m.id],
+        )
+      ).rows[0]?.author.kind,
+    ).toBe("bot");
+
+    // 2) Confirm second delivery in the same chat with the SAME duplicate GUID via persistOutboundDeliveryResult.
+    const d2 = randomUUID();
+    await db.query(
+      `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status,send_lease_until)
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending',now()+interval '5 minutes')`,
+      [d2, e2, f.chat],
+    );
+    const r2 = await persistOutboundDeliveryResult(db, {
+      id: d2,
+      result: { status: "confirmed", providerMessageId: sharedGuid },
+      startedAt: Date.now() - 10,
+      leaseExpiredCode: "LEASE_EXPIRED",
+      leaseExpiredSummary: "lease expired",
+    });
+    expect(r2).toEqual({ status: "confirmed", providerMessageId: null });
+    expect(
+      (
+        await db.query<{
+          status: string;
+          provider_message_id: string | null;
+          error_code: string | null;
+        }>(
+          "SELECT status, provider_message_id, error_code FROM outbound_deliveries WHERE id=$1",
+          [d2],
+        )
+      ).rows[0],
+    ).toEqual({
+      status: "confirmed",
+      provider_message_id: null,
+      error_code: DUPLICATE_RECEIPT_GUID_CODE,
+    });
+
+    // 3) Confirm third delivery via PostgresWorkflowRepository.confirmDelivery with the same duplicate GUID.
+    const d3 = randomUUID();
+    await db.query(
+      `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status)
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending')`,
+      [d3, e3, f.chat],
+    );
+    const wfRepo = new PostgresWorkflowRepository(url ?? "");
+    try {
+      await wfRepo.confirmDelivery(d3, sharedGuid);
+    } finally {
+      await wfRepo.close();
+    }
+    expect(
+      (
+        await db.query<{
+          status: string;
+          provider_message_id: string | null;
+          error_code: string | null;
+        }>(
+          "SELECT status, provider_message_id, error_code FROM outbound_deliveries WHERE id=$1",
+          [d3],
+        )
+      ).rows[0],
+    ).toEqual({
+      status: "confirmed",
+      provider_message_id: null,
+      error_code: DUPLICATE_RECEIPT_GUID_CODE,
+    });
+
+    // Original message's attribution remains clean and unambiguous.
+    expect(
+      (
+        await db.query<{ author: { kind: string; workflowId: string } }>(
+          "SELECT bot_message_author($1) author",
+          [m.id],
+        )
+      ).rows[0]?.author,
+    ).toMatchObject({ kind: "bot", workflowId: f.workflow });
   });
   it("counts exact per-workflow candidates before and after binding, excluding unknown and ambiguous records", async () => {
     const f = await fixture(),

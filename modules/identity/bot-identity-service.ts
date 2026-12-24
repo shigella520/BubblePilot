@@ -2,7 +2,7 @@ import { chatDisplayNameSql } from "../archive/index.js";
 import type { BotIdentity } from "./bot-identity.js";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { createKysely, type Database } from "../shared/kysely.js";
 import { createPostgresPool } from "../shared/postgres-pool.js";
@@ -412,6 +412,119 @@ export class BotIdentityService {
     });
   }
 
+  private async isMessageDerived(
+    db: PoolClient,
+    chatId: string,
+    messageId: string,
+    messageIndex: string,
+  ): Promise<boolean> {
+    const derived = await db.query(
+      `SELECT 1 FROM memory_chunks c
+       JOIN memory_chunk_sources s ON s.chunk_id=c.id
+       WHERE c.chat_id=$1 AND s.message_id=$2 AND c.valid
+       UNION ALL
+       SELECT 1 FROM memory_indexed_messages WHERE message_id=$2
+       UNION ALL
+       SELECT 1 FROM memory_jobs
+       WHERE chat_id=$1 AND status='running' AND cursor_index<$3 AND through_index>=$3
+       LIMIT 1`,
+      [chatId, messageId, messageIndex],
+    );
+    return (derived.rowCount ?? 0) > 0;
+  }
+
+  private async invalidateIndexedMessage(
+    db: PoolClient,
+    message: {
+      id: string;
+      chat_id: string;
+      message_index: string;
+      content_redacted_at: Date | null;
+    },
+  ): Promise<void> {
+    // Serialize with any in-flight MemoryRepository.publish() covering this message
+    // using the same chats -> memory_jobs lock order so a concurrent publish either
+    // sees the updated author hash or commits before we check indexed chunks.
+    await db.query(
+      `SELECT id FROM memory_jobs
+       WHERE chat_id=$1 AND status='running' AND cursor_index<$2 AND through_index>=$2
+       ORDER BY id FOR SHARE`,
+      [message.chat_id, message.message_index],
+    );
+    const chunks = (
+      await db.query<{
+        id: string;
+        from_index: string;
+        through_index: string;
+      }>(
+        `SELECT c.id, c.from_index::text, c.through_index::text
+         FROM memory_chunks c
+         JOIN memory_chunk_sources s ON s.chunk_id=c.id
+         WHERE s.message_id=$1 AND c.valid`,
+        [message.id],
+      )
+    ).rows;
+    const indexed = await db.query(
+      "SELECT 1 FROM memory_indexed_messages WHERE message_id=$1 LIMIT 1",
+      [message.id],
+    );
+    if (!chunks.length && !indexed.rowCount) return;
+
+    const indexNum = BigInt(message.message_index);
+    let affectedFrom = indexNum;
+    let affectedThrough = indexNum;
+    for (const chunk of chunks) {
+      const from = BigInt(chunk.from_index);
+      const through = BigInt(chunk.through_index);
+      if (from < affectedFrom) affectedFrom = from;
+      if (through > affectedThrough) affectedThrough = through;
+    }
+
+    if (chunks.length) {
+      const chunkIds = chunks.map((c) => c.id);
+      await db.query(
+        `DELETE FROM memory_indexed_messages i
+         USING memory_chunk_sources s, memory_chunks c
+         WHERE i.message_id=s.message_id
+           AND i.generation_id=c.generation_id
+           AND s.chunk_id=c.id
+           AND c.id=ANY($1::uuid[])`,
+        [chunkIds],
+      );
+      await db.query(
+        `UPDATE memory_chunks
+         SET valid=FALSE, text=NULL, keywords=''::tsvector
+         WHERE id=ANY($1::uuid[])`,
+        [chunkIds],
+      );
+    }
+    await db.query("DELETE FROM memory_indexed_messages WHERE message_id=$1", [
+      message.id,
+    ]);
+    if (
+      message.content_redacted_at === null ||
+      affectedFrom !== affectedThrough
+    ) {
+      await db.query(
+        `INSERT INTO memory_jobs(chat_id,generation_id,reason,from_index,through_index,cursor_index,next_attempt_at)
+         SELECT $1, g.id, 'incremental', $2::bigint, $3::bigint, $2::bigint - 1, now() + interval '60 seconds'
+         FROM memory_generations g
+         JOIN memory_chats mc ON mc.chat_id=$1 AND mc.enabled
+         JOIN chats c ON c.id=mc.chat_id AND c.enabled AND c.deleted_at IS NULL
+         WHERE g.status='active'
+           AND EXISTS(SELECT 1 FROM memory_settings WHERE enabled)
+         ON CONFLICT(chat_id,generation_id) WHERE reason='incremental' AND status='queued'
+         DO UPDATE SET
+           from_index=LEAST(memory_jobs.from_index, EXCLUDED.from_index),
+           cursor_index=LEAST(memory_jobs.cursor_index, EXCLUDED.cursor_index),
+           through_index=GREATEST(memory_jobs.through_index, EXCLUDED.through_index),
+           next_attempt_at=now() + interval '60 seconds',
+           updated_at=now()`,
+        [message.chat_id, affectedFrom.toString(), affectedThrough.toString()],
+      );
+    }
+  }
+
   async work(jobId?: string) {
     const owner = randomUUID();
     const job = (
@@ -445,8 +558,9 @@ export class BotIdentityService {
             id: string;
             chat_id: string;
             message_index: string;
+            content_redacted_at: Date | null;
           }>(
-            `SELECT m.id,m.chat_id,m.message_index FROM messages m WHERE m.is_from_me AND m.message_index<=$1 AND ($2::uuid IS NULL OR m.id=$2) AND ($3::uuid IS NULL OR m.id>$3) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM chats c JOIN outbound_deliveries d ON d.provider=c.provider AND d.provider_chat_id=c.provider_chat_id JOIN workflow_executions e ON e.id=d.execution_id WHERE c.id=m.chat_id AND d.provider_message_id=m.provider_message_id AND e.workflow_id=$4)) ORDER BY m.id LIMIT 200`,
+            `SELECT m.id,m.chat_id,m.message_index,m.content_redacted_at FROM messages m WHERE m.is_from_me AND m.message_index<=$1 AND ($2::uuid IS NULL OR m.id=$2) AND ($3::uuid IS NULL OR m.id>$3) AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM chats c JOIN outbound_deliveries d ON d.provider=c.provider AND d.provider_chat_id=c.provider_chat_id JOIN workflow_executions e ON e.id=d.execution_id WHERE c.id=m.chat_id AND d.provider_message_id=m.provider_message_id AND e.workflow_id=$4)) ORDER BY m.id LIMIT 200`,
             [
               job.through_index,
               job.message_id,
@@ -463,7 +577,12 @@ export class BotIdentityService {
         let linked = 0,
           unknown = 0,
           conflicts = 0;
-        const affected = new Set<string>();
+        const changedMessages: Array<{
+          id: string;
+          chat_id: string;
+          message_index: string;
+          content_redacted_at: Date | null;
+        }> = [];
         for (const m of rows) {
           const matches = (
             await db.query<{
@@ -490,7 +609,7 @@ export class BotIdentityService {
               "DELETE FROM message_bot_attributions WHERE message_id=$1 RETURNING message_id",
               [m.id],
             );
-            if (removed.rowCount) affected.add(m.chat_id);
+            if (removed.rowCount) changedMessages.push(m);
             continue;
           }
           const d = matches[0]!;
@@ -520,18 +639,29 @@ export class BotIdentityService {
           );
           if (changed.rowCount) {
             linked++;
-            const derived = await db.query(
-              `SELECT 1 FROM memory_chunks WHERE chat_id=$1 AND through_index>=$2 AND from_index<=$2 AND valid UNION ALL SELECT 1 FROM memory_jobs WHERE chat_id=$1 AND status='running' AND through_index>=$2 LIMIT 1`,
-              [m.chat_id, m.message_index],
-            );
-            if (derived.rowCount) affected.add(m.chat_id);
+            changedMessages.push(m);
           }
         }
-        for (const chatId of affected)
-          await db.query(
-            `UPDATE chats SET bot_identity_revision=bot_identity_revision+1,bot_memory_rebuild_required=TRUE WHERE id=$1`,
-            [chatId],
-          );
+        if (job.message_id !== null) {
+          for (const m of changedMessages) {
+            await this.invalidateIndexedMessage(db, m);
+          }
+        } else {
+          const affected = new Set<string>();
+          for (const m of changedMessages) {
+            if (affected.has(m.chat_id)) continue;
+            if (
+              await this.isMessageDerived(db, m.chat_id, m.id, m.message_index)
+            ) {
+              affected.add(m.chat_id);
+            }
+          }
+          for (const chatId of affected)
+            await db.query(
+              `UPDATE chats SET bot_identity_revision=bot_identity_revision+1,bot_memory_rebuild_required=TRUE WHERE id=$1`,
+              [chatId],
+            );
+        }
         await db.query(
           `UPDATE bot_attribution_jobs SET status=$3,cursor_message=coalesce($4,cursor_message),processed=processed+$5,linked=linked+$6,unknown_count=unknown_count+$7,conflict_count=conflict_count+$8,lease_owner=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND lease_owner=$2`,
           [
