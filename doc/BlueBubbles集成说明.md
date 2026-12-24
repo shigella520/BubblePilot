@@ -125,7 +125,7 @@ correlationId
 
 `stage` 区分 `prepare`（构造请求）、`request`（等待响应头）、`http-status`（HTTP 拒绝）、`response-body`（读取响应正文）、`response-json`（解析 JSON）、`receipt`（验证回执）。HTTP 状态为空表示未取得响应对象，不能据此断言请求未到达网关；同样，HTTP 200 后正文读取或 JSON 解析失败仍属于结果未知。异常消息、堆栈、原始请求／响应、URL、Header、聊天 ID、文件名和文件正文均不入日志。
 
-正常确认发送不增加诊断日志。文字 2xx JSON 回执缺少 guid 时记录 `BLUEBUBBLES_REPLY_RECEIPT_MISSING_GUID`，但维持原有 confirmed 行为；附件回执不完整仍为 unknown。日志回调失败不影响发送结果，不触发额外重试。本次诊断无数据库迁移、配置开关或超时／重试语义变化；只能定位升级后的新异常，不能补回过去未记录的底层原因。
+正常确认发送不增加诊断日志。文字 2xx JSON 回执缺少 guid 时记录 `BLUEBUBBLES_REPLY_RECEIPT_MISSING_GUID`，但维持原有 confirmed 行为；附件回执不完整仍为 unknown。同一聊天内的出站发送在受管网关中按 `providerChatId` 串行排队，且在 `apple-script` 发送后保留短暂冷却窗口（默认 300ms），避免毫秒级并发触发网关返回上一条消息的重复 GUID；不同聊天保持并发。若网关仍返回已被同聊天其他已确认记录占用的 `provider_message_id`，确认落库时维持 `status=confirmed`（不触发重试或重复发送），丢弃重复的 `provider_message_id`（存 `NULL`）并记录 `BLUEBUBBLES_DUPLICATE_RECEIPT_GUID`，避免污染已有消息的 Bot 归属。日志回调失败不影响发送结果，不触发额外重试。
 
 ## 幂等与兼容性
 

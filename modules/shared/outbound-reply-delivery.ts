@@ -93,6 +93,10 @@ export async function isOutboundDeliveryLeaseValid(
   return valid.rowCount === 1;
 }
 
+export const DUPLICATE_RECEIPT_GUID_CODE = "BLUEBUBBLES_DUPLICATE_RECEIPT_GUID";
+export const DUPLICATE_RECEIPT_GUID_SUMMARY =
+  "Gateway returned a duplicate provider_message_id already assigned to another delivery; receipt GUID discarded to protect attribution.";
+
 export async function persistOutboundDeliveryResult(
   pool: Pool,
   input: {
@@ -105,6 +109,84 @@ export async function persistOutboundDeliveryResult(
 ): Promise<OutboundPartResult> {
   const { id, result, startedAt, leaseExpiredCode, leaseExpiredSummary } =
     input;
+  const durationMs = Date.now() - startedAt;
+  if (result.status === "confirmed" && result.providerMessageId !== null) {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      const locked = (
+        await db.query<{ provider: string; provider_chat_id: string }>(
+          `SELECT provider, provider_chat_id
+           FROM outbound_deliveries
+           WHERE id=$1
+             AND status='sending'
+             AND closed_at IS NULL
+             AND send_lease_until>now()
+           FOR UPDATE`,
+          [id],
+        )
+      ).rows[0];
+      if (!locked) {
+        await db.query("COMMIT");
+        return {
+          status: "unknown",
+          code: leaseExpiredCode,
+          summary: leaseExpiredSummary,
+        };
+      }
+      await db.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+        [
+          `outbound-receipt:${locked.provider}:${locked.provider_chat_id}`,
+          result.providerMessageId,
+        ],
+      );
+      const duplicate = await db.query(
+        `SELECT 1 FROM outbound_deliveries
+         WHERE id<>$1
+           AND provider=$2
+           AND provider_chat_id=$3
+           AND provider_message_id=$4
+         LIMIT 1`,
+        [
+          id,
+          locked.provider,
+          locked.provider_chat_id,
+          result.providerMessageId,
+        ],
+      );
+      const duplicateFound = (duplicate.rowCount ?? 0) > 0;
+      await db.query(
+        `UPDATE outbound_deliveries
+         SET status='confirmed',
+             provider_message_id=$2,
+             error_code=$3,
+             error_summary=$4,
+             retryable=false,
+             duration_ms=$5,
+             confirmed_at=now(),
+             updated_at=now(),
+             send_lease_until=NULL
+         WHERE id=$1`,
+        [
+          id,
+          duplicateFound ? null : result.providerMessageId,
+          duplicateFound ? DUPLICATE_RECEIPT_GUID_CODE : null,
+          duplicateFound ? DUPLICATE_RECEIPT_GUID_SUMMARY : null,
+          durationMs,
+        ],
+      );
+      await db.query("COMMIT");
+      return duplicateFound
+        ? { status: "confirmed", providerMessageId: null }
+        : result;
+    } catch (error) {
+      await db.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
   // Never let a response arriving after recovery or manual closure overwrite evidence.
   const persisted = await pool.query(
     `UPDATE outbound_deliveries
@@ -128,7 +210,7 @@ export async function persistOutboundDeliveryResult(
       result.status === "confirmed" ? null : result.code,
       result.status === "confirmed" ? null : result.summary,
       result.status === "failed" ? result.retryable : false,
-      Date.now() - startedAt,
+      durationMs,
     ],
   );
   return persisted.rowCount === 1
