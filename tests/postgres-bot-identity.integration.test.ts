@@ -523,7 +523,7 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     const d1 = randomUUID();
     await db.query(
       `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status,send_lease_until)
-       VALUES($1,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1,'sending',now()+interval '5 minutes')`,
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending',now()+interval '5 minutes')`,
       [d1, e1, f.chat],
     );
     const r1 = await persistOutboundDeliveryResult(db, {
@@ -548,7 +548,7 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     const d2 = randomUUID();
     await db.query(
       `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status,send_lease_until)
-       VALUES($1,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1,'sending',now()+interval '5 minutes')`,
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending',now()+interval '5 minutes')`,
       [d2, e2, f.chat],
     );
     const r2 = await persistOutboundDeliveryResult(db, {
@@ -580,7 +580,7 @@ describe.runIf(url)("Postgres Bot identity lifecycle", () => {
     const d3 = randomUUID();
     await db.query(
       `INSERT INTO outbound_deliveries(id,execution_id,node_id,idempotency_key,provider,provider_chat_id,body_hash,provider_temp_guid,status)
-       VALUES($1,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1,'sending')`,
+       VALUES($1::uuid,$2,'reply',$1::text,'bluebubbles',$3,'fixture',$1::uuid,'sending')`,
       [d3, e3, f.chat],
     );
     const wfRepo = new PostgresWorkflowRepository(url ?? "");
