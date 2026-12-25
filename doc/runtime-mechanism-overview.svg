@@ -1,0 +1,681 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1280" viewBox="0 0 1920 1280" role="img" aria-labelledby="title desc">
+  <title id="title">BubblePilot 全景运行机制总览</title>
+  <desc id="desc">全面展示 BubblePilot 从 BlueBubbles 入站双通道、选择性归档、异步富化、三路驱动、通道级并行编排、有向图工作流、三层记忆与 Prompt Cache、多 Provider 路由与 Agent 统一预算闭环，到出站幂等投递、PostgreSQL 权威底座与后台守护任务的完整运行机制。</desc>
+
+  <defs>
+    <!-- 背景与主题渐变 -->
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f7f8fc"/>
+      <stop offset="48%" stop-color="#f0f5ff"/>
+      <stop offset="100%" stop-color="#fff6ec"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#176ee8"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="indigoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c5cf5"/>
+    </linearGradient>
+    <linearGradient id="orangeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ea7a1a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#15803d"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="darkGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <linearGradient id="engineHeader" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#135fd4"/>
+      <stop offset="55%" stop-color="#5a4be3"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+
+    <!-- 背景细网格 -->
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#8aa1bf" stroke-opacity="0.09" stroke-width="1"/>
+    </pattern>
+
+    <!-- 柔阴影 -->
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#334e68" flood-opacity="0.10"/>
+    </filter>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#334e68" flood-opacity="0.07"/>
+    </filter>
+
+    <!-- 箭头标记 -->
+    <marker id="arrowBlue" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M0 1L9 5L0 9Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowIndigo" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M0 1L9 5L0 9Z" fill="#5b4ee6"/>
+    </marker>
+    <marker id="arrowOrange" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M0 1L9 5L0 9Z" fill="#d97706"/>
+    </marker>
+    <marker id="arrowGreen" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M0 1L9 5L0 9Z" fill="#15803d"/>
+    </marker>
+    <marker id="arrowSlate" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M0 1L9 5L0 9Z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowBlueStart" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="2" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M10 1L1 5L10 9Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowOrangeStart" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="2" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M10 1L1 5L10 9Z" fill="#d97706"/>
+    </marker>
+    <marker id="arrowIndigoStart" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="2" refY="5" orient="auto" viewBox="0 0 10 10">
+      <path d="M10 1L1 5L10 9Z" fill="#5b4ee6"/>
+    </marker>
+  </defs>
+
+  <style>
+    .f { font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+    .h1 { font-size: 28px; font-weight: 800; fill: #0f172a; }
+    .sub { font-size: 14px; font-weight: 500; fill: #475569; }
+    .sec { font-size: 15px; font-weight: 800; fill: #0f172a; }
+    .secW { font-size: 15px; font-weight: 800; fill: #ffffff; }
+    .cardT { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+    .cardB { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    .cardS { font-size: 11px; font-weight: 500; fill: #64748b; }
+    .pill { font-size: 11.5px; font-weight: 700; }
+    .tag { font-size: 10.5px; font-weight: 700; }
+    .edgeLbl { font-size: 10.5px; font-weight: 700; }
+  </style>
+
+  <!-- 画布底板 -->
+  <rect width="1920" height="1280" rx="28" fill="url(#bg)"/>
+  <rect width="1920" height="1280" rx="28" fill="url(#grid)"/>
+  <circle cx="1820" cy="90" r="240" fill="#fb923c" opacity="0.07"/>
+  <circle cx="110" cy="1190" r="260" fill="#2563eb" opacity="0.06"/>
+
+  <!-- ==================== 顶部标题栏 ==================== -->
+  <rect x="44" y="34" width="44" height="44" rx="13" fill="url(#blueGrad)" filter="url(#soft)"/>
+  <path d="M56 50c0-4 4-7 10-7s10 3 10 7-4 7-10 7c-1.8 0-3.5-.3-5-.9L55 61l1.8-4.5C56.3 55 56 52.6 56 50z" fill="#ffffff"/>
+  <circle cx="62" cy="50" r="1.6" fill="#176ee8"/>
+  <circle cx="66" cy="50" r="1.6" fill="#176ee8"/>
+  <circle cx="70" cy="50" r="1.6" fill="#176ee8"/>
+
+  <text x="102" y="55" class="f h1">BubblePilot 全景运行机制总览</text>
+  <text x="102" y="79" class="f sub">面向 BlueBubbles 的自托管消息归档、工作流编排、三层记忆与 AI Agent 平台 · 模块化单体 + PostgreSQL 权威数据源</text>
+
+  <!-- 右上核心不变量状态胶囊 -->
+  <g filter="url(#soft)">
+    <rect x="1156" y="38" width="232" height="36" rx="18" fill="#ffffff" stroke="#d9e7fb" stroke-width="1.5"/>
+    <circle cx="1177" cy="56" r="5.5" fill="#16a34a"/>
+    <text x="1190" y="60.5" class="f pill" fill="#1e3a5f">单活锁: PG Advisory Lock</text>
+
+    <rect x="1400" y="38" width="236" height="36" rx="18" fill="#ffffff" stroke="#e2dcff" stroke-width="1.5"/>
+    <circle cx="1421" cy="56" r="5.5" fill="#5b4ee6"/>
+    <text x="1434" y="60.5" class="f pill" fill="#312e81">5层治理: contracts:check</text>
+
+    <rect x="1648" y="38" width="228" height="36" rx="18" fill="#ffffff" stroke="#fde2c4" stroke-width="1.5"/>
+    <circle cx="1669" cy="56" r="5.5" fill="#ea7a1a"/>
+    <text x="1682" y="60.5" class="f pill" fill="#7c2d12">双级认证 · 正文/密钥脱敏</text>
+  </g>
+
+  <!-- ==================== 第 1 列：外部网关、入站双通道与异步富化 (x: 44..394, w=350) ==================== -->
+
+  <!-- 1A. BlueBubbles 外部网关 -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="106" width="350" height="114" rx="20" fill="#ffffff" stroke="#cfe2fc" stroke-width="2"/>
+    <rect x="44" y="106" width="350" height="34" rx="20" fill="url(#blueGrad)"/>
+    <rect x="44" y="124" width="350" height="16" fill="url(#blueGrad)"/>
+    <text x="62" y="128" class="f secW">BlueBubbles Server (iMessage 外部网关)</text>
+    <text x="62" y="162" class="f cardT">只负责消息收发，不作为业务权威源</text>
+    <text x="62" y="182" class="f cardB">• 入站推送：new-message / updated-message</text>
+    <text x="62" y="201" class="f cardB">• REST 能力：拉取历史/附件 · 发送文本与附件</text>
+  </g>
+
+  <!-- 1B. 模块 1：入站接入与防漏对账 -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="252" width="350" height="260" rx="20" fill="#ffffff" stroke="#c7defc" stroke-width="2"/>
+    <rect x="60" y="266" width="210" height="24" rx="12" fill="#e8f2ff"/>
+    <text x="72" y="282" class="f pill" fill="#1d5fd1">1 · 入站双通道 &amp; 选择性归档</text>
+
+    <!-- 子卡 1: Webhook -->
+    <rect x="60" y="300" width="318" height="62" rx="13" fill="#f5f9ff" stroke="#d8e8fd" stroke-width="1.2"/>
+    <text x="74" y="320" class="f cardT">Webhook 实时入口（入库即返 202）</text>
+    <text x="74" y="338" class="f cardB">Secret + Schema 校验 → 统一 MessageEnvelope</text>
+    <text x="74" y="353" class="f cardS">事务归档并标为 evaluation-pending，不阻塞网关</text>
+
+    <!-- 子卡 2: ROWID 对账 -->
+    <rect x="60" y="370" width="318" height="62" rx="13" fill="#f5f9ff" stroke="#d8e8fd" stroke-width="1.2"/>
+    <text x="74" y="390" class="f cardT">ROWID 补录对账器（每 60s 兜底防漏）</text>
+    <text x="74" y="408" class="f cardB">按 BlueBubbles 行号区间扫描，按 GUID 去重补录</text>
+    <text x="74" y="423" class="f cardS">发信 ≤10 分钟触发工作流；&gt;10 分钟仅入库不回复</text>
+
+    <!-- 子卡 3: 归档与修订 -->
+    <rect x="60" y="440" width="318" height="60" rx="13" fill="#eef6ff" stroke="#cfe3fc" stroke-width="1.2"/>
+    <text x="74" y="459" class="f cardT">选择性监听归档 · 修订队列 (5s)</text>
+    <text x="74" y="476" class="f cardB">未监听仅建元数据；编辑原位更新、撤回留存隔离</text>
+    <text x="74" y="491" class="f cardS">事件键 + 消息键双唯一约束；入库写双窗口检查点</text>
+  </g>
+
+  <!-- 1C. 模块 2：异步内容富化管线 -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="542" width="350" height="226" rx="20" fill="#ffffff" stroke="#d5e5fb" stroke-width="2"/>
+    <rect x="60" y="556" width="218" height="24" rx="12" fill="#e6f6f9"/>
+    <text x="72" y="572" class="f pill" fill="#0e7490">异步内容富化（不阻塞入站与回复）</text>
+
+    <rect x="60" y="588" width="318" height="38" rx="10" fill="#f8fcfe" stroke="#d5eef4" stroke-width="1.2"/>
+    <text x="72" y="604" class="f cardT">链接卡片预览</text>
+    <text x="166" y="604" class="f cardS">BB payloadData + SSRF 防护 OG</text>
+    <text x="72" y="619" class="f cardS">fail-open 补全标题/摘要/主图，原始网页 HTML 不落库</text>
+
+    <rect x="60" y="632" width="318" height="38" rx="10" fill="#f8fcfe" stroke="#d5eef4" stroke-width="1.2"/>
+    <text x="72" y="648" class="f cardT">图片异步摘要</text>
+    <text x="166" y="648" class="f cardS">EXIF 方向校正 + 内容租约</text>
+    <text x="72" y="663" class="f cardS">同聊天 SHA-256 + 策略指纹直接复用，减少视觉调用</text>
+
+    <rect x="60" y="676" width="318" height="38" rx="10" fill="#f8fcfe" stroke="#d5eef4" stroke-width="1.2"/>
+    <text x="72" y="692" class="f cardT">pgvector 索引</text>
+    <text x="166" y="692" class="f cardS">60s 聚合切片 + 修订失效回收</text>
+    <text x="72" y="707" class="f cardS">支持 Ollama / 兼容 Embedding，同代次精确向量检索</text>
+
+    <rect x="60" y="720" width="318" height="38" rx="10" fill="#f8fcfe" stroke="#d5eef4" stroke-width="1.2"/>
+    <text x="72" y="736" class="f cardT">语音消息 ASR</text>
+    <text x="166" y="736" class="f cardS">魔数嗅探 CAF/M4A/WAV</text>
+    <text x="72" y="751" class="f cardS">节点按需触发百炼 HTTP 识别润色，派生文本供后续复用</text>
+  </g>
+
+  <!-- 1D. 出站回执与归属闭环 -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="794" width="350" height="122" rx="20" fill="#f2fcf6" stroke="#b5e7ca" stroke-width="2"/>
+    <rect x="60" y="808" width="212" height="24" rx="12" fill="#dcfce7"/>
+    <text x="72" y="824" class="f pill" fill="#166534">出站回执、归属与防重闭环</text>
+    <text x="62" y="852" class="f cardB">• <tspan font-weight="700" fill="#15803d">confirmed</tspan>：唯一匹配绑定 Bot 归属 + 表情计数</text>
+    <text x="62" y="871" class="f cardB">• <tspan font-weight="700" fill="#c2410c">failed</tspan>：有限重试 · <tspan font-weight="700" fill="#b91c1c">unknown</tspan>：禁自动重发，转核实</text>
+    <text x="62" y="890" class="f cardB">• 同聊天串行发信 + apple-script 300ms 冷却防重 GUID</text>
+    <text x="62" y="907" class="f cardS">• 重复回执 GUID 自动丢弃不污染既有 Bot 身份归属</text>
+  </g>
+
+  <!-- ==================== 第 2 列：三路驱动、通道编排与三层记忆 (x: 428..748, w=320) ==================== -->
+
+  <!-- 2A. 模块 2：三路事件驱动 -->
+  <g filter="url(#shadow)">
+    <rect x="428" y="106" width="320" height="314" rx="20" fill="#ffffff" stroke="#dad4fc" stroke-width="2"/>
+    <rect x="444" y="120" width="166" height="24" rx="12" fill="#eeebff"/>
+    <text x="456" y="136" class="f pill" fill="#4f46e5">2 · 三路事件驱动引擎</text>
+
+    <!-- 路径 1 -->
+    <rect x="444" y="154" width="288" height="84" rx="13" fill="#f8f7ff" stroke="#e2ddfe" stroke-width="1.2"/>
+    <text x="456" y="173" class="f cardT" fill="#3730a3">A. 被动消息触发 &amp; 30s 补偿</text>
+    <text x="456" y="191" class="f cardB">• 普通条件：聊天/发送者/文本/正则/时段</text>
+    <text x="456" y="208" class="f cardB">• <tspan font-weight="700" fill="#4f46e5">引用 Bot 直唤</tspan>：命中已确认出站免文本匹配</text>
+    <text x="456" y="225" class="f cardS">• 后台 30s 扫描补投 5m 内待评估事件</text>
+
+    <!-- 路径 2 -->
+    <rect x="444" y="246" width="288" height="78" rx="13" fill="#faf5ff" stroke="#ebd9fe" stroke-width="1.2"/>
+    <text x="456" y="265" class="f cardT" fill="#6b21a8">B. 空闲主动交流 (IdleScheduler · 30s)</text>
+    <text x="456" y="283" class="f cardB">• 真人静默 60m + 避免打扰 + 聊天日额预约</text>
+    <text x="456" y="300" class="f cardB">• 原子消费资格；模型可发言或静默跳过</text>
+    <text x="456" y="315" class="f cardS">• 未见新真人活动不重复自说自话</text>
+
+    <!-- 路径 3 -->
+    <rect x="444" y="332" width="288" height="76" rx="13" fill="#f5f8ff" stroke="#d8e5fe" stroke-width="1.2"/>
+    <text x="456" y="351" class="f cardT" fill="#1d4ed8">C. 聊天定时提醒 (TaskScheduler · 10s)</text>
+    <text x="456" y="369" class="f cardB">• 单次/日周月/间隔周期，绑定原聊天与成员</text>
+    <text x="456" y="386" class="f cardB">• 到期重调角色生成，失败用任务原文兜底</text>
+    <text x="456" y="401" class="f cardS">• 错过周期压缩审计，仅补发最近有效项</text>
+  </g>
+
+  <!-- 2B. 模块 3：通道级并行编排门控 -->
+  <g filter="url(#shadow)">
+    <rect x="428" y="446" width="320" height="232" rx="20" fill="#ffffff" stroke="#d5cefd" stroke-width="2"/>
+    <rect x="444" y="460" width="212" height="24" rx="12" fill="url(#indigoGrad)"/>
+    <text x="456" y="476" class="f pill" fill="#ffffff">3 · ExecutionGate 通道并发编排</text>
+
+    <rect x="444" y="492" width="288" height="24" rx="8" fill="#f1efff"/>
+    <text x="588" y="508" class="f tag" fill="#4338ca" text-anchor="middle">通道键 = Workflow ID + Provider + Chat ID</text>
+
+    <text x="448" y="536" class="f cardB"><tspan font-weight="700" fill="#1e293b">1. 超时放行并行：</tspan>平时串行；运行超 10s 放行</text>
+    <text x="462" y="553" class="f cardS">下一轮，同通道最多 2 并发（全局上限 6）</text>
+
+    <text x="448" y="576" class="f cardB"><tspan font-weight="700" fill="#1e293b">2. 按序出站发信：</tspan>回复前等待同通道更早请求</text>
+    <text x="462" y="593" class="f cardS">全部结束（≤30s），减少后问先答乱序</text>
+
+    <text x="448" y="616" class="f cardB"><tspan font-weight="700" fill="#1e293b">3. 写工具强排序：</tspan>ordering:chat 工具严等前序</text>
+    <text x="462" y="633" class="f cardS">不设超时且不扣工具预算，防止状态交错</text>
+
+    <text x="448" y="656" class="f cardB"><tspan font-weight="700" fill="#1e293b">4. 并行防重提示：</tspan>注入 concurrentRequests 状态</text>
+    <text x="462" y="671" class="f cardS">告知模型前序任务仍在处理，避免重复作答</text>
+  </g>
+
+  <!-- 2C. 三层记忆体系 -->
+  <g filter="url(#shadow)">
+    <rect x="428" y="704" width="320" height="212" rx="20" fill="#ffffff" stroke="#f7d7b5" stroke-width="2"/>
+    <rect x="444" y="718" width="218" height="24" rx="12" fill="#fff2e2"/>
+    <text x="456" y="734" class="f pill" fill="#c2570a">三层上下文与记忆体系</text>
+
+    <rect x="444" y="750" width="288" height="48" rx="10" fill="#f7fbff" stroke="#d5e7fc" stroke-width="1.2"/>
+    <text x="455" y="768" class="f cardT" fill="#1d5fd1">L1 近期原文（工作记忆 · 只读窗口）</text>
+    <text x="455" y="786" class="f cardS">双窗口(B+R)批量移出 · 1s 乱序等待 · 发送时间冻结</text>
+
+    <rect x="444" y="804" width="288" height="48" rx="10" fill="#f6f5ff" stroke="#dfdafe" stroke-width="1.2"/>
+    <text x="455" y="822" class="f cardT" fill="#5b4ee6">L2 长期检索（情景记忆 · 工具按需）</text>
+    <text x="455" y="840" class="f cardS">pgvector + 关键词 RRF 混合 + 原始 SQL 统计溯源</text>
+
+    <rect x="444" y="858" width="288" height="48" rx="10" fill="#fff9f2" stroke="#fde2c4" stroke-width="1.2"/>
+    <text x="455" y="876" class="f cardT" fill="#c2570a">L3 角色结构化记忆（核心记忆 · 前缀注入）</text>
+    <text x="455" y="894" class="f cardS">BOT(≤800)+CHAT(≤1500) · 闲置60m/日反思 · 5硬护栏</text>
+  </g>
+
+  <!-- ==================== 第 3 列：WorkflowEngine & AI Agent 核心舞台 (x: 782..1476, w=694) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="782" y="106" width="694" height="810" rx="22" fill="#ffffff" fill-opacity="0.94" stroke="#b9d0f6" stroke-width="2.2"/>
+    <rect x="782" y="106" width="694" height="42" rx="22" fill="url(#engineHeader)"/>
+    <rect x="782" y="128" width="694" height="20" fill="url(#engineHeader)"/>
+    <text x="804" y="133" class="f secW">4 · WorkflowEngine 工作流执行与 AI Agent 编排核心</text>
+    <rect x="1212" y="115" width="248" height="24" rx="12" fill="#ffffff" fill-opacity="0.2"/>
+    <text x="1336" y="131" class="f tag" fill="#ffffff" text-anchor="middle">执行冻结 definition_snapshot · 草稿隔离</text>
+
+    <!-- 4A. 有向图节点注册表流水线 -->
+    <rect x="802" y="162" width="654" height="106" rx="16" fill="#f8fbff" stroke="#d8e6fb" stroke-width="1.4"/>
+    <text x="818" y="183" class="f cardT" fill="#1e3a8a">Node Registry（9 类稳定合同节点 · 最多 64 节点 / 64 步 · 叶子 I/O 独立超时）</text>
+
+    <!-- 节点胶囊链 -->
+    <rect x="816" y="196" width="96" height="36" rx="9" fill="#e8f2ff" stroke="#93c5fd" stroke-width="1.2"/>
+    <text x="864" y="218" class="f tag" fill="#1e40af" text-anchor="middle">message-trigger</text>
+
+    <path d="M912 214H928" stroke="#64748b" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+    <rect x="930" y="196" width="126" height="36" rx="9" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="993" y="212" class="f tag" fill="#334155" text-anchor="middle">condition / render-text</text>
+    <text x="993" y="225" class="f cardS" text-anchor="middle">transcribe-audio / log</text>
+
+    <path d="M1056 214H1072" stroke="#64748b" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+    <rect x="1074" y="196" width="94" height="36" rx="9" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1.2"/>
+    <text x="1121" y="218" class="f tag" fill="#3730a3" text-anchor="middle">load-context</text>
+
+    <path d="M1168 214H1184" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+
+    <rect x="1186" y="196" width="84" height="36" rx="9" fill="url(#orangeGrad)"/>
+    <text x="1228" y="218" class="f tag" fill="#ffffff" text-anchor="middle">ai-chat</text>
+
+    <path d="M1270 214H1286" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+
+    <rect x="1288" y="196" width="76" height="36" rx="9" fill="#dcfce7" stroke="#86efac" stroke-width="1.2"/>
+    <text x="1326" y="218" class="f tag" fill="#166534" text-anchor="middle">reply</text>
+
+    <path d="M1364 214H1380" stroke="#64748b" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+    <rect x="1382" y="196" width="58" height="36" rx="9" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="1411" y="218" class="f tag" fill="#475569" text-anchor="middle">end</text>
+
+    <text x="818" y="255" class="f cardS">load-context：乱序等待(默认1s) → 冻结 sent_at 上界 → 瞬时 DB 错误最多重试 3 次；支持失败分支与可移植 Manifest 导入导出</text>
+
+    <!-- 4B. Prompt Cache 分层 & XML 隔离 -->
+    <rect x="802" y="282" width="654" height="168" rx="16" fill="#fcfdff" stroke="#d9e4f5" stroke-width="1.4"/>
+    <text x="818" y="304" class="f cardT" fill="#0f172a">Prompt 组装：XML 协议 v2 来源隔离 + Prompt Cache 稳定前缀分层</text>
+    <rect x="1256" y="289" width="186" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="1349" y="304" class="f tag" fill="#065f46" text-anchor="middle">X-Session-ID / prompt_cache_key</text>
+
+    <!-- 左侧稳定前缀 -->
+    <rect x="818" y="318" width="368" height="96" rx="12" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.3"/>
+    <text x="830" y="336" class="f tag" fill="#1d4ed8">稳定前缀区（跨轮高度复用 · 缓存友好）</text>
+    <text x="830" y="354" class="f cardB">① 固定输入协议 + 管理员 System 模板原文（保留占位符）</text>
+    <text x="830" y="371" class="f cardB">② 角色结构化记忆（BOT_MEMORY + CHAT_MEMORY）</text>
+    <text x="830" y="388" class="f cardB">③ 完整成员身份映射 + 确定排序插件 Skill 与工具定义</text>
+    <text x="830" y="405" class="f cardB">④ 双窗口历史消息（批量推进 · 内联卡片与图片摘要）</text>
+
+    <!-- 右侧易变尾部 -->
+    <rect x="1198" y="318" width="244" height="96" rx="12" fill="#fff7ed" stroke="#fed7aa" stroke-width="1.3"/>
+    <text x="1210" y="336" class="f tag" fill="#c2410c">易变尾部区（动态状态后置）</text>
+    <text x="1210" y="354" class="f cardB">⑤ 触发专属指令 + 模板变量(user)</text>
+    <text x="1210" y="371" class="f cardB">⑥ 当前消息 + 当轮图片/附件目录</text>
+    <text x="1210" y="388" class="f cardB">⑦ 服务端时间 + concurrentRequests</text>
+    <text x="1210" y="405" class="f cardB">⑧ 逐轮预算 agent_budget_status</text>
+
+    <text x="818" y="437" class="f cardS">安全隔离：xmlbuilder2 防注入 · 仅当前 workflowId 为 assistant，其他 Bot/成员为 user 参考 · 动态变量无 system 权限</text>
+
+    <!-- 4C. AI Provider 路由层 -->
+    <rect x="802" y="464" width="654" height="122" rx="16" fill="#fffaf4" stroke="#f8d8b2" stroke-width="1.4"/>
+    <text x="818" y="486" class="f cardT" fill="#9a3412">AiRoutingService（多 Provider 路由、健康状态机与容错）</text>
+    <rect x="1264" y="471" width="178" height="22" rx="11" fill="#ffedd5"/>
+    <text x="1353" y="486" class="f tag" fill="#9a3412" text-anchor="middle">Chat Completions / Responses</text>
+
+    <rect x="818" y="500" width="144" height="50" rx="10" fill="#ffffff" stroke="#fbd3a8"/>
+    <text x="890" y="520" class="f tag" fill="#b45309" text-anchor="middle">1. 能力交集过滤</text>
+    <text x="890" y="538" class="f cardS" text-anchor="middle">视觉 ∩ 搜索 ∩ 工具</text>
+
+    <path d="M962 525H978" stroke="#d97706" stroke-width="2" marker-end="url(#arrowOrange)"/>
+
+    <rect x="980" y="500" width="150" height="50" rx="10" fill="#ffffff" stroke="#fbd3a8"/>
+    <text x="1055" y="520" class="f tag" fill="#b45309" text-anchor="middle">2. 固定顺序路由</text>
+    <text x="1055" y="538" class="f cardS" text-anchor="middle">单轮 Fallback / 跨轮 Retry</text>
+
+    <path d="M1130 525H1146" stroke="#d97706" stroke-width="2" marker-end="url(#arrowOrange)"/>
+
+    <rect x="1148" y="500" width="148" height="50" rx="10" fill="#ffffff" stroke="#fbd3a8"/>
+    <text x="1222" y="520" class="f tag" fill="#b45309" text-anchor="middle">3. 健康状态机</text>
+    <text x="1222" y="538" class="f cardS" text-anchor="middle">Degrade 冷却 / 半开探测</text>
+
+    <path d="M1296 525H1312" stroke="#d97706" stroke-width="2" marker-end="url(#arrowOrange)"/>
+
+    <rect x="1314" y="500" width="128" height="50" rx="10" fill="#ffffff" stroke="#fbd3a8"/>
+    <text x="1378" y="520" class="f tag" fill="#b45309" text-anchor="middle">4. 视觉降级保护</text>
+    <text x="1378" y="538" class="f cardS" text-anchor="middle">去图切文本+禁臆断</text>
+
+    <text x="818" y="573" class="f cardS">记录 ai_route_traces &amp; ai_provider_attempts（Token/缓存命中率观测）；最近 20 次原始请求/响应驻留内存，敏感解锁可查</text>
+
+    <!-- 4D. AgentRunner 闭环与工具生态 -->
+    <rect x="802" y="600" width="654" height="190" rx="16" fill="#f9f8ff" stroke="#dcd6fc" stroke-width="1.4"/>
+    <text x="818" y="622" class="f cardT" fill="#3730a3">AgentRunner 多轮工具调用闭环（统一预算防失控）</text>
+    <rect x="1164" y="607" width="278" height="22" rx="11" fill="#ede9fe" stroke="#c4b5fd"/>
+    <text x="1303" y="622" class="f tag" fill="#5b21b6" text-anchor="middle">默认 10 次调用 · 64K 字符 · 90s · N+2 轮</text>
+
+    <!-- 工具 2x3 网格 -->
+    <rect x="818" y="636" width="200" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="828" y="655" class="f cardT" fill="#1e40af">① 联网搜索</text>
+    <text x="828" y="672" class="f cardS">Provider 托管 / SearXNG</text>
+    <text x="828" y="688" class="f cardS">站点放宽 · 来源展示偏好</text>
+
+    <rect x="1028" y="636" width="204" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="1038" y="655" class="f cardT" fill="#4f46e5">② 历史归档 5 工具</text>
+    <text x="1038" y="672" class="f cardS">原文/语义/展开/多维统计/首末</text>
+    <text x="1038" y="688" class="f cardS">[M1] 标记服务端校验并剥离</text>
+
+    <rect x="1242" y="636" width="200" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="1252" y="655" class="f cardT" fill="#0e7490">③ 按需看图</text>
+    <text x="1252" y="672" class="f cardS">自动带图 + view_chat_image</text>
+    <text x="1252" y="688" class="f cardS">共享运行额度与字节去重</text>
+
+    <rect x="818" y="706" width="200" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="828" y="725" class="f cardT" fill="#c2570a">④ 表情包 &amp; 个人记忆</text>
+    <text x="828" y="742" class="f cardS">字面检索选图 · 合集管理</text>
+    <text x="828" y="758" class="f cardS">成员本人增改/自锁偏好条目</text>
+
+    <rect x="1028" y="706" width="204" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="1038" y="725" class="f cardT" fill="#15803d">⑤ 聊天定时提醒</text>
+    <text x="1038" y="742" class="f cardS">创建/查/改期/暂停/取消任务</text>
+    <text x="1038" y="758" class="f cardS">严格锁定当前聊天与操作人</text>
+
+    <rect x="1242" y="706" width="200" height="62" rx="10" fill="#ffffff" stroke="#e2defd"/>
+    <text x="1252" y="725" class="f cardT" fill="#7e22ce">⑥ MCP 插件 &amp; 沙箱</text>
+    <text x="1252" y="742" class="f cardS">大结果分段 · 附件入沙箱分析</text>
+    <text x="1252" y="758" class="f cardS">file-export 导出图片/文档</text>
+
+    <text x="818" y="783" class="f cardS">严格/兼容工具 Schema 适配 · 预算耗尽保留工具定义但拒执行，引导基于已有证据收尾 · iMessage 纯文本输出约束</text>
+
+    <!-- 4E. 统一出站投递 (ReplyNode) -->
+    <rect x="802" y="804" width="654" height="96" rx="16" fill="#effdf5" stroke="#a7e6c3" stroke-width="1.6"/>
+    <rect x="818" y="814" width="306" height="23" rx="11.5" fill="url(#greenGrad)"/>
+    <text x="830" y="829.5" class="f tag" fill="#ffffff">5 · ReplyNode &amp; 统一出站投递 (outbound_reply_plans)</text>
+    <text x="1136" y="829.5" class="f tag" fill="#166534">幂等键: executionId + replyNodeId + tempGuid</text>
+
+    <rect x="818" y="846" width="148" height="40" rx="9" fill="#ffffff" stroke="#bbf7d0"/>
+    <text x="892" y="863" class="f tag" fill="#166534" text-anchor="middle">Markdown 规范化</text>
+    <text x="892" y="878" class="f cardS" text-anchor="middle">保护代码围栏与 URL</text>
+
+    <path d="M966 866H982" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+    <rect x="984" y="846" width="148" height="40" rx="9" fill="#ffffff" stroke="#bbf7d0"/>
+    <text x="1058" y="863" class="f tag" fill="#166534" text-anchor="middle">文本优先发信</text>
+    <text x="1058" y="878" class="f cardS" text-anchor="middle">加密计划 · 条件抢权</text>
+
+    <path d="M1132 866H1148" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+    <rect x="1150" y="846" width="150" height="40" rx="9" fill="#ffffff" stroke="#bbf7d0"/>
+    <text x="1225" y="863" class="f tag" fill="#166534" text-anchor="middle">确认后再发媒体</text>
+    <text x="1225" y="878" class="f cardS" text-anchor="middle">表情原图 / 沙箱附件</text>
+
+    <path d="M1300 866H1316" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+    <rect x="1318" y="846" width="124" height="40" rx="9" fill="#ffffff" stroke="#bbf7d0"/>
+    <text x="1380" y="863" class="f tag" fill="#166534" text-anchor="middle">独立租约恢复</text>
+    <text x="1380" y="878" class="f cardS" text-anchor="middle">不重发已确认文字</text>
+  </g>
+
+  <!-- ==================== 第 4 列：外部生态与 Web 管理控制面 (x: 1510..1876, w=366) ==================== -->
+
+  <!-- 4A. 外部 AI / 插件 / 沙箱服务 -->
+  <g filter="url(#shadow)">
+    <rect x="1510" y="106" width="366" height="398" rx="20" fill="#ffffff" stroke="#f8d8b2" stroke-width="2"/>
+    <rect x="1510" y="106" width="366" height="34" rx="20" fill="url(#orangeGrad)"/>
+    <rect x="1510" y="124" width="366" height="16" fill="url(#orangeGrad)"/>
+    <text x="1528" y="128" class="f secW">外部 AI · 检索 · 插件与沙箱生态</text>
+
+    <rect x="1526" y="154" width="334" height="72" rx="13" fill="#fffaf3" stroke="#fde1be" stroke-width="1.2"/>
+    <text x="1538" y="174" class="f cardT" fill="#9a3412">OpenAI 兼容 AI Providers</text>
+    <text x="1538" y="192" class="f cardB">• 支持多模型、视觉输入、原生工具、推理强度</text>
+    <text x="1538" y="209" class="f cardS">• 独立反思路由 (memory-reflection) 与主聊天隔离</text>
+
+    <rect x="1526" y="236" width="334" height="66" rx="13" fill="#fffaf3" stroke="#fde1be" stroke-width="1.2"/>
+    <text x="1538" y="256" class="f cardT" fill="#9a3412">语音识别 ASR 服务</text>
+    <text x="1538" y="274" class="f cardB">• 管理员自建协议/端点/模型/热词与润色开关</text>
+    <text x="1538" y="290" class="f cardS">• 首版适配百炼 Qwen-Audio 3.1 HTTP 非流式接口</text>
+
+    <rect x="1526" y="312" width="334" height="66" rx="13" fill="#f7f9ff" stroke="#d5e2fc" stroke-width="1.2"/>
+    <text x="1538" y="332" class="f cardT" fill="#1d4ed8">SearXNG &amp; Embedding 服务</text>
+    <text x="1538" y="350" class="f cardB">• SearXNG 自托管多引擎联网搜索（有界 HTTP 重试）</text>
+    <text x="1538" y="366" class="f cardS">• Ollama / 兼容服务生成向量（不经普通对话路由）</text>
+
+    <rect x="1526" y="388" width="334" height="100" rx="13" fill="#faf5ff" stroke="#e4d0fe" stroke-width="1.2"/>
+    <text x="1538" y="408" class="f cardT" fill="#6b21a8">声明式 MCP 插件 &amp; OpenSandbox</text>
+    <text x="1538" y="426" class="f cardB">• Git / ZIP 导入；仅文本 Skill + Streamable HTTP MCP</text>
+    <text x="1538" y="443" class="f cardB">• OpenSandbox 临时隔离容器（按会话创建、TTL 回收）</text>
+    <text x="1538" y="460" class="f cardB">• 独立插件：生图 · Home Assistant · MoviePilot 等</text>
+    <text x="1538" y="476" class="f cardS">• 每小时合同自动同步（仅兼容扩展，新增工具需审批）</text>
+  </g>
+
+  <!-- 4B. Web 管理控制面与安全边界 -->
+  <g filter="url(#shadow)">
+    <rect x="1510" y="532" width="366" height="384" rx="20" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="1510" y="532" width="366" height="34" rx="20" fill="url(#darkGrad)"/>
+    <rect x="1510" y="550" width="366" height="16" fill="url(#darkGrad)"/>
+    <text x="1528" y="554" class="f secW">Web 管理控制面 &amp; 安全治理边界</text>
+
+    <rect x="1526" y="578" width="334" height="76" rx="13" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="1538" y="596" class="f cardT">Vue 3 管理台 + Fastify 5 API</text>
+    <text x="1538" y="613" class="f cardB">• 可视化工作流画布 · 聊天监听 · 成员本名/昵称映射</text>
+    <text x="1538" y="629" class="f cardB">• AI 用量/缓存趋势 · 角色记忆 Diff 回滚 · 执行详情</text>
+    <text x="1538" y="644" class="f cardS">• 表情库/合集 · 插件审批 · 空闲/定时任务总览</text>
+
+    <rect x="1526" y="662" width="334" height="74" rx="13" fill="#fef2f2" stroke="#fecaca" stroke-width="1.2"/>
+    <text x="1538" y="680" class="f cardT" fill="#991b1b">两级独立认证 &amp; 全链路审计</text>
+    <text x="1538" y="697" class="f cardB">• 登录密码 + 敏感操作二次密码（独立 scrypt 哈希）</text>
+    <text x="1538" y="713" class="f cardB">• HttpOnly/SameSite Cookie · 库中仅存 SHA-256 会话</text>
+    <text x="1538" y="728" class="f cardS">• 正文查看、改监听、凭据、导出、恢复逐请求鉴权</text>
+
+    <rect x="1526" y="744" width="334" height="74" rx="13" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="1538" y="762" class="f cardT">受控导出 &amp; 人工恢复重放</text>
+    <text x="1538" y="779" class="f cardB">• 导出：冻结预览 → 确认快照 → 短时流式 JSONL</text>
+    <text x="1538" y="795" class="f cardB">• 恢复：异步创建关联执行（可按最新定义重跑）</text>
+    <text x="1538" y="810" class="f cardS">• 存在 sending / unknown 投递时强禁止人工重发</text>
+
+    <rect x="1526" y="826" width="334" height="76" rx="13" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1.2"/>
+    <text x="1538" y="844" class="f cardT" fill="#166534">隐私与网络安全红线</text>
+    <text x="1538" y="861" class="f cardB">• 全凭据使用 SETTINGS_ENCRYPTION_KEY 加密存库</text>
+    <text x="1538" y="877" class="f cardB">• 正文、完整 Prompt、Secret、原始载荷不入普通日志</text>
+    <text x="1538" y="892" class="f cardS">• 共享 Fake-IP 白名单 + DNS 固定，禁私网 SSRF</text>
+  </g>
+
+  <!-- ==================== 底部权威底座与后台守护层 (y: 954..1244, h=290) ==================== -->
+
+  <!-- 左底：PostgreSQL 16 (+ pgvector) 权威数据底座 -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="954" width="1158" height="290" rx="22" fill="#ffffff" stroke="#bfd5f5" stroke-width="2"/>
+    <rect x="44" y="954" width="1158" height="38" rx="22" fill="url(#darkGrad)"/>
+    <rect x="44" y="974" width="1158" height="18" fill="url(#darkGrad)"/>
+    <text x="66" y="979" class="f secW">PostgreSQL 16 (+ pgvector) · 权威应用数据底座</text>
+    <rect x="920" y="962" width="262" height="22" rx="11" fill="#ffffff" fill-opacity="0.16"/>
+    <text x="1051" y="977" class="f tag" fill="#e2e8f0" text-anchor="middle">唯一权威事实源 · 强事务幂等与租约锁</text>
+
+    <!-- 2x4 数据域卡片 (每张 w=268, h=106) -->
+    <!-- Row 1 -->
+    <rect x="64" y="1006" width="268" height="106" rx="13" fill="#f7fbff" stroke="#d8e7fb"/>
+    <text x="78" y="1026" class="f cardT" fill="#1d5fd1">归档与修订</text>
+    <text x="78" y="1045" class="f cardB">• chats / participant_identities</text>
+    <text x="78" y="1063" class="f cardB">• messages / link_preview</text>
+    <text x="78" y="1081" class="f cardB">• retracted_body / revision_jobs</text>
+    <text x="78" y="1099" class="f cardS">仅监听聊天存正文，90 天自动脱敏</text>
+
+    <rect x="346" y="1006" width="268" height="106" rx="13" fill="#f5f8ff" stroke="#d5e2fc"/>
+    <text x="360" y="1026" class="f cardT" fill="#3730a3">入站与出站幂等</text>
+    <text x="360" y="1045" class="f cardB">• inbound_events (待评估补偿)</text>
+    <text x="360" y="1063" class="f cardB">• reconcile_cursors (ROWID 游标)</text>
+    <text x="360" y="1081" class="f cardB">• outbound_deliveries / reply_plans</text>
+    <text x="360" y="1099" class="f cardS">唯一约束防重复归档与重复发信</text>
+
+    <rect x="628" y="1006" width="268" height="106" rx="13" fill="#f8f5ff" stroke="#e4dcfe"/>
+    <text x="642" y="1026" class="f cardT" fill="#6b21a8">工作流与执行轨迹</text>
+    <text x="642" y="1045" class="f cardB">• workflows (线上 + 草稿槽)</text>
+    <text x="642" y="1063" class="f cardB">• bot_triggers / bot_identities</text>
+    <text x="642" y="1081" class="f cardB">• executions (快照) / node_runs</text>
+    <text x="642" y="1099" class="f cardS">完整解释匹配、跳过、重试与失败</text>
+
+    <rect x="910" y="1006" width="272" height="106" rx="13" fill="#fffaf3" stroke="#fde2c4"/>
+    <text x="924" y="1026" class="f cardT" fill="#c2570a">AI 路由与观测诊断</text>
+    <text x="924" y="1045" class="f cardB">• ai_providers / ai_routes</text>
+    <text x="924" y="1063" class="f cardB">• ai_route_traces / attempts</text>
+    <text x="924" y="1081" class="f cardB">• ai_tool_executions / image_inputs</text>
+    <text x="924" y="1099" class="f cardS">Token 与缓存命中统计，无明文正文</text>
+
+    <!-- Row 2 -->
+    <rect x="64" y="1124" width="268" height="106" rx="13" fill="#fff9f2" stroke="#fbdab4"/>
+    <text x="78" y="1144" class="f cardT" fill="#b45309">三层记忆持久化</text>
+    <text x="78" y="1163" class="f cardB">• conversation_context_windows</text>
+    <text x="78" y="1181" class="f cardB">• memory_generations / chunks</text>
+    <text x="78" y="1199" class="f cardB">• role_memory docs / versions / jobs</text>
+    <text x="78" y="1217" class="f cardS">版本不可变，支持锁定区与回滚</text>
+
+    <rect x="346" y="1124" width="268" height="106" rx="13" fill="#f0fdf4" stroke="#bbf7d0"/>
+    <text x="360" y="1144" class="f cardT" fill="#166534">调度与多媒体资产</text>
+    <text x="360" y="1163" class="f cardB">• idle_attempts / scheduled_tasks</text>
+    <text x="360" y="1181" class="f cardB">• meme_assets / collections</text>
+    <text x="360" y="1199" class="f cardB">• generated_files / audio_transcripts</text>
+    <text x="360" y="1217" class="f cardS">含 image_summaries 与内容租约</text>
+
+    <rect x="628" y="1124" width="268" height="106" rx="13" fill="#faf5ff" stroke="#e9d5ff"/>
+    <text x="642" y="1144" class="f cardT" fill="#7e22ce">插件与全局策略</text>
+    <text x="642" y="1163" class="f cardB">• plugins / plugin_versions / imports</text>
+    <text x="642" y="1181" class="f cardB">• asr_providers / network_settings</text>
+    <text x="642" y="1199" class="f cardB">• agent / search / image / context 配置</text>
+    <text x="642" y="1217" class="f cardS">修改即生效，无需重启容器</text>
+
+    <rect x="910" y="1124" width="272" height="106" rx="13" fill="#fef2f2" stroke="#fecaca"/>
+    <text x="924" y="1144" class="f cardT" fill="#991b1b">安全、凭据与审计</text>
+    <text x="924" y="1163" class="f cardB">• admin_sessions (SHA-256 Token)</text>
+    <text x="924" y="1181" class="f cardB">• audit_events (全敏感操作追溯)</text>
+    <text x="924" y="1199" class="f cardB">• data_exports / 加密网关与 AI 密钥</text>
+    <text x="924" y="1217" class="f cardS">受控保留与合规删除证据链</text>
+  </g>
+
+  <!-- 右底：进程内后台守护与自愈任务 -->
+  <g filter="url(#shadow)">
+    <rect x="1226" y="954" width="650" height="290" rx="22" fill="#ffffff" stroke="#d8d4f8" stroke-width="2"/>
+    <rect x="1226" y="954" width="650" height="38" rx="22" fill="url(#indigoGrad)"/>
+    <rect x="1226" y="974" width="650" height="18" fill="url(#indigoGrad)"/>
+    <text x="1248" y="979" class="f secW">进程内后台守护 Worker 与自愈任务</text>
+    <rect x="1660" y="962" width="198" height="22" rx="11" fill="#ffffff" fill-opacity="0.2"/>
+    <text x="1759" y="977" class="f tag" fill="#ffffff" text-anchor="middle">SKIP LOCKED + 租约续期</text>
+
+    <!-- 2列 x 5行 清晰胶囊 -->
+    <!-- 左列 -->
+    <rect x="1244" y="1006" width="302" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1256" y="1023" class="f cardT">启动自愈 (StartupRecovery)</text>
+    <text x="1256" y="1038" class="f cardS">关闭遗留非终态执行 · sending 转为 unknown</text>
+
+    <rect x="1244" y="1052" width="302" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1256" y="1069" class="f cardT">待评估补偿 (30s) &amp; ROWID 对账 (60s)</text>
+    <text x="1256" y="1084" class="f cardS">5 分钟内待评估重投 · 防 BlueBubbles 漏推</text>
+
+    <rect x="1244" y="1098" width="302" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1256" y="1115" class="f cardT">空闲交流 (30s) &amp; 定时提醒 (10s)</text>
+    <text x="1256" y="1130" class="f cardS">主动触发与重启后已受理任务恢复</text>
+
+    <rect x="1244" y="1144" width="302" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1256" y="1161" class="f cardT">消息修订 (5s) &amp; Bot 归属回填</text>
+    <text x="1256" y="1176" class="f cardS">编辑/撤回状态同步 · 精确匹配消息作者身份</text>
+
+    <rect x="1244" y="1190" width="302" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1256" y="1207" class="f cardT">统一出站恢复循环</text>
+    <text x="1256" y="1222" class="f cardS">表情原图与生成附件失败项独立租约恢复</text>
+
+    <!-- 右列 -->
+    <rect x="1558" y="1006" width="300" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1570" y="1023" class="f cardT">图片摘要 Worker</text>
+    <text x="1570" y="1038" class="f cardS">附件/卡片主图异步视觉描述与 Hash 复用</text>
+
+    <rect x="1558" y="1052" width="300" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1570" y="1069" class="f cardT">长期检索向量 Worker</text>
+    <text x="1570" y="1084" class="f cardS">增量 60s 切片编码 · 历史补建进度与 ETA</text>
+
+    <rect x="1558" y="1098" width="300" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1570" y="1115" class="f cardT">角色结构化记忆反思调度</text>
+    <text x="1570" y="1130" class="f cardS">单聊闲置 60m + 每日低频跨群反思 + 5 护栏</text>
+
+    <rect x="1558" y="1144" width="300" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1570" y="1161" class="f cardT">插件合同自动同步 (1h / 调用前)</text>
+    <text x="1570" y="1176" class="f cardS">白名单兼容扩展自动同步，破坏变更转复核</text>
+
+    <rect x="1558" y="1190" width="300" height="40" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1570" y="1207" class="f cardT">正文留存清理 (90d) &amp; 例行清理 (10m)</text>
+    <text x="1570" y="1222" class="f cardS">正文脱敏 · 回收旧代次向量、孤立文件与终态任务</text>
+  </g>
+
+  <!-- ==================== 核心数据流连线（全部走通道，绝不压字） ==================== -->
+
+  <!-- 1. BlueBubbles -> 入站双通道 (Webhook 实线 + ROWID 虚线) -->
+  <path d="M155 220V250" fill="none" stroke="#2563eb" stroke-width="2.6" marker-end="url(#arrowBlue)"/>
+  <rect x="86" y="226" width="62" height="18" rx="9" fill="#ffffff" stroke="#cfe2fc"/>
+  <text x="117" y="238.5" class="f edgeLbl" fill="#1d4ed8" text-anchor="middle">Webhook</text>
+
+  <path d="M280 220V250" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrowBlue)"/>
+  <rect x="286" y="226" width="84" height="18" rx="9" fill="#ffffff" stroke="#cfe2fc"/>
+  <text x="328" y="238.5" class="f edgeLbl" fill="#1d4ed8" text-anchor="middle">60s ROWID</text>
+
+  <!-- 2. 入站归档 -> 异步富化 -->
+  <path d="M219 512V540" fill="none" stroke="#0e7490" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrowSlate)"/>
+  <rect x="155" y="517" width="128" height="18" rx="9" fill="#ffffff" stroke="#d5eef4"/>
+  <text x="219" y="529.5" class="f edgeLbl" fill="#0e7490" text-anchor="middle">落库后异步触发富化</text>
+
+  <!-- 3. 入站归档 -> 被动消息触发 (沿通道 x=411) -->
+  <path d="M394 335H411V196H426" fill="none" stroke="#2563eb" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrowBlue)"/>
+
+  <!-- 4. 三路事件驱动 -> 通道并发门控 -->
+  <path d="M588 420V444" fill="none" stroke="#5b4ee6" stroke-width="2.6" marker-end="url(#arrowIndigo)"/>
+
+  <!-- 5. 通道并发门控 -> WorkflowEngine (沿通道 x=759) -->
+  <path d="M748 530H759V214H780" fill="none" stroke="#5b4ee6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrowIndigo)"/>
+
+  <!-- 6. 三层记忆 -> Prompt 组装 & load-context (沿通道 x=771，与紫线错开) -->
+  <path d="M748 800H771V370H780" fill="none" stroke="#d97706" stroke-width="2.2" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrowOrange)"/>
+
+  <!-- 7. AiRouting <-> 外部 AI / ASR (沿通道 x=1487) -->
+  <path d="M1476 525H1487V210H1508" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#arrowOrangeStart)" marker-end="url(#arrowOrange)"/>
+
+  <!-- 8. AgentRunner <-> SearXNG / MCP / OpenSandbox (沿通道 x=1498，与橙线错开) -->
+  <path d="M1476 690H1498V410H1508" fill="none" stroke="#5b4ee6" stroke-width="2.4" stroke-dasharray="6 4" stroke-linejoin="round" marker-start="url(#arrowIndigoStart)" marker-end="url(#arrowIndigo)"/>
+
+  <!-- 9. Web 管理台 -> WorkflowEngine (配置/触发/人工恢复，沿通道 x=1493) -->
+  <path d="M1508 732H1493V760H1478" fill="none" stroke="#64748b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrowSlate)"/>
+
+  <!-- 10. ReplyNode -> 出站回执闭环 -> 左侧回流到 BlueBubbles REST 发送 -->
+  <path d="M892 916V935H219V918" fill="none" stroke="#15803d" stroke-width="2.8" stroke-linejoin="round" marker-end="url(#arrowGreen)"/>
+  <rect x="462" y="925" width="234" height="20" rx="10" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="579" y="939" class="f edgeLbl" fill="#166534" text-anchor="middle">出站回复投递与回执确认闭环</text>
+
+  <!-- 最左侧回流线：出站闭环 -> BlueBubbles REST API -->
+  <path d="M44 855H20V165H42" fill="none" stroke="#15803d" stroke-width="2.8" stroke-linejoin="round" marker-end="url(#arrowGreen)"/>
+  <rect x="7" y="458" width="26" height="128" rx="13" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="20" y="522" class="f edgeLbl" fill="#166534" text-anchor="middle" transform="rotate(-90 20 522)">REST 文本/附件回复</text>
+
+  <!-- 11. 主区与底层 PostgreSQL / 守护层连接线 -->
+  <path d="M1080 916V952" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrowBlue)"/>
+  <path d="M1693 916V936H1150V952" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round" marker-end="url(#arrowSlate)"/>
+  <path d="M1226 1086H1204" fill="none" stroke="#5b4ee6" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+  <path d="M1202 1110H1224" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- 底部角注 -->
+  <text x="44" y="1265" class="f cardS">BubblePilot Runtime Mechanism Overview · 架构分层：Layer 4 (app) → Layer 3 (workflow / integrations) → Layer 2 (domain capabilities) → Layer 1 (ai / archive / ingestion / auth) → Layer 0 (shared / reliability)</text>
+  <text x="1876" y="1265" class="f cardS" text-anchor="end">Authority: PostgreSQL 16 + pgvector</text>
+</svg>

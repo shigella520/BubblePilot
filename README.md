@@ -62,15 +62,15 @@ BubblePilot 采用**声明式插件包 + Streamable HTTP MCP** 架构，宿主�
 
 ## 如何工作
 
-[![BubblePilot 总体架构](doc/architecture-overview.svg)](doc/architecture-overview.svg)
+[![BubblePilot 全景运行机制总览](doc/runtime-mechanism-overview.png)](doc/runtime-mechanism-overview.png)
 
-BubblePilot 是用 TypeScript 编写的模块化单体。Fastify 接收 Webhook，进程内队列调度工作流，PostgreSQL 保存归档、工作流版本和执行轨迹。
+BubblePilot 是用 TypeScript 编写的模块化单体。Fastify 接收 Webhook，进程内队列调度工作流，PostgreSQL 保存归档、工作流配置、三层记忆和执行轨迹。
 
-1. **接收与去重**　BlueBubbles 适配器把事件转换为带版本的统一消息信封。系统按来源和外部事件 ID 去重，只归档已开启监听的聊天正文。
-2. **匹配与执行**　触发器匹配后，系统锁定已启用的工作流版本，按节点执行。调用插件前，系统会复核当前工作流和聊天的授权。
-3. **回复与追踪**　每个回复用「执行 ID + 回复节点 ID」标识。如果网关超时，无法确认是否已发送，系统会标记为 `unknown`，避免重试时重复发送。
+1. **入站与富化**　BlueBubbles 适配器把事件转换为统一消息信封并入库即返回 `202`，辅以每 60 秒 ROWID 补录对账防漏；仅归档已开启监听的聊天正文，链接卡片、图片摘要、向量索引和语音转写异步富化。
+2. **驱动与编排**　支持被动消息（含引用 Bot 直唤）、空闲主动交流与定时提醒三路驱动；通道级并行门控避免慢任务阻塞，工作流冻结定义快照，结合三层记忆、XML 来源隔离与 Prompt Cache 稳定前缀调用多模型路由与有界预算的 Agent 工具（调用前复核当前工作流和聊天授权）。
+3. **回复与追踪**　每个回复用「执行 ID + 回复节点 ID」幂等标识，先确认文字再发送表情或附件；网关超时无法确认时标记为 `unknown`，避免重试时重复发送。
 
-[技术设计](doc/技术设计.md) · [事件与工作流](doc/事件与工作流设计.md) · [API 与配置](doc/接口与配置契约.md)
+[运行机制矢量图 (SVG)](doc/runtime-mechanism-overview.svg) · [技术设计](doc/技术设计.md) · [事件与工作流](doc/事件与工作流设计.md) · [API 与配置](doc/接口与配置契约.md)
 
 ## 跑通第一条回复
 
