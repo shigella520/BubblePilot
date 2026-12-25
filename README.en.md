@@ -62,15 +62,15 @@ Any standard Streamable HTTP MCP server paired with declarative `plugin.json`, `
 
 ## How it works
 
-[![BubblePilot architecture](doc/architecture-overview.svg)](doc/architecture-overview.svg)
+[![BubblePilot runtime mechanism overview](doc/runtime-mechanism-overview.png)](doc/runtime-mechanism-overview.png)
 
-BubblePilot is a modular monolith written in TypeScript. Fastify receives webhooks, an in-process queue schedules workflows, and PostgreSQL stores archives, workflow versions and execution traces.
+BubblePilot is a modular monolith written in TypeScript. Fastify receives webhooks, an in-process queue schedules workflows, and PostgreSQL stores archives, workflow definitions, three-tier memory, and execution traces.
 
-1. **Ingestion.** The BlueBubbles adapter converts each event into a versioned message envelope. BubblePilot deduplicates events by provider and external event ID and archives message bodies only for monitored chats.
-2. **Execution.** Each matching trigger pins an active workflow version. Before a plugin runs, BubblePilot checks the current permissions for that workflow and chat.
-3. **Delivery.** Each reply is keyed by execution ID and reply node ID. If the gateway times out and delivery cannot be confirmed, BubblePilot records `unknown` and avoids resending the reply on retry.
+1. **Ingestion & enrichment.** The BlueBubbles adapter converts events into versioned message envelopes, archives only monitored chats, and returns `202` immediately, backed by 60-second ROWID reconciliation. Link previews, image summaries, pgvector indexing, and audio transcription run asynchronously.
+2. **Triggers & orchestration.** Workflows run from message triggers (including direct Bot reply wake-ups), idle outreach, or scheduled reminders. Per-chat lane gating prevents slow jobs from blocking conversations while freezing workflow snapshots, assembling three-tier memory with XML isolation and Prompt Cache prefixes, and enforcing workflow × chat permissions before any plugin tool runs.
+3. **Delivery & tracing.** Each reply is keyed by execution ID and reply node ID, confirming text before sending memes or generated attachments. If the gateway times out without confirmation, BubblePilot records `unknown` to prevent duplicate resends on retry.
 
-[Architecture](doc/技术设计.md) · [Events and workflows](doc/事件与工作流设计.md) · [API and configuration](doc/接口与配置契约.md)
+[Runtime diagram (SVG)](doc/runtime-mechanism-overview.svg) · [Architecture](doc/技术设计.md) · [Events and workflows](doc/事件与工作流设计.md) · [API and configuration](doc/接口与配置契约.md)
 
 ## Get your first reply
 

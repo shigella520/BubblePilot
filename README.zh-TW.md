@@ -62,15 +62,15 @@ BubblePilot 採用**宣告式外掛包 + Streamable HTTP MCP** 架構，主程�
 
 ## 如何運作
 
-[![BubblePilot 整體架構](doc/architecture-overview.svg)](doc/architecture-overview.svg)
+[![BubblePilot 全景運作機制總覽](doc/runtime-mechanism-overview.png)](doc/runtime-mechanism-overview.png)
 
-BubblePilot 採用 TypeScript 開發的模組化單體架構。Fastify 接收 Webhook，程序內的佇列負責排程工作流程，PostgreSQL 保存對話封存、工作流程版本及執行紀錄。
+BubblePilot 採用 TypeScript 開發的模組化單體架構。Fastify 接收 Webhook，程序內的佇列負責排程工作流程，PostgreSQL 保存對話封存、工作流程設定、三層記憶與執行紀錄。
 
-1. **接收與去重**　BlueBubbles 轉接器將事件轉成帶版本的統一訊息格式。系統依來源和外部事件 ID 排除重複事件，僅封存已開啟監聽的對話內容。
-2. **比對與執行**　符合觸發條件後，系統鎖定已啟用的工作流程版本，依序執行節點。呼叫外掛前，系統會再次檢查該工作流程和對話的權限。
-3. **回覆與追蹤**　每則回覆以「執行 ID + 回覆節點 ID」識別。若閘道逾時而無法確認是否已傳送，系統會標記為 `unknown`，避免重試時重複傳送。
+1. **入站與豐富化**　BlueBubbles 轉接器將事件轉成統一訊息信封，入庫後立即回傳 `202`，並以每 60 秒 ROWID 補錄對帳防漏；僅封存已開啟監聽的對話內文，連結預覽、圖片摘要、向量索引與語音轉錄採非同步處理。
+2. **驅動與編排**　支援被動訊息（含引用 Bot 直喚）、閒置主動交流與定時提醒三路驅動；通道級並行閘控避免慢請求阻塞，工作流程凍結定義快照，結合三層記憶、XML 來源隔離與 Prompt Cache 穩定前綴呼叫多模型路由與有界預算的 Agent 工具（呼叫前再次檢查工作流程與對話權限）。
+3. **回覆與追蹤**　每則回覆以「執行 ID + 回覆節點 ID」冪等識別，先確認文字再傳送表情或附件；若閘道逾時而無法確認是否已傳送，系統會標記為 `unknown`，避免重試時重複傳送。
 
-[技術設計](doc/技术设计.md) · [事件與工作流程](doc/事件与工作流设计.md) · [API 與設定](doc/接口与配置契约.md)
+[運作機制向量圖 (SVG)](doc/runtime-mechanism-overview.svg) · [技術設計](doc/技术设计.md) · [事件與工作流程](doc/事件与工作流设计.md) · [API 與設定](doc/接口与配置契约.md)
 
 ## 完成第一次回覆
 
