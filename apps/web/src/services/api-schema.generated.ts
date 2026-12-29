@@ -521,6 +521,85 @@ export interface components {
 }
 
 export interface paths {
+  "/invite/og-cover.png": {
+    get: {
+      response: Blob | string;
+    };
+  };
+  "/invite/{token}": {
+    get: {
+      params: { token: string };
+      response: Blob | string;
+    };
+  };
+  "/invite/{token}/contact.vcf": {
+    get: {
+      params: { token: string };
+      response: Blob | string;
+    };
+  };
+  "/api/v1/public/invites/{token}/claim": {
+    post: {
+      params: { token: string };
+      body: {
+        name: string;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/invites/settings": {
+    get: {
+      response: void;
+    };
+    put: {
+      body: {
+        enabled: boolean;
+        publicBaseUrl: string | null;
+        botImessageAddress: string | null;
+        botDisplayName: string;
+        botTagline: string;
+        botAvatarDataUrl: string | null;
+        privacyNotice: string;
+        welcomeMessageTemplate: string;
+        brandFooterText: string;
+        brandFooterUrl: string | null;
+        defaultExpiryHours: number;
+        expectedVersion: number;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/invites": {
+    get: {
+      query?: {
+        status?: "pending" | "activated" | "revoked" | "expired";
+        limit?: number;
+      };
+      response: void;
+    };
+    post: {
+      body: {
+        label?: string | null;
+        workflowId: string;
+        triggerId?: string | null;
+        enableLongTermMemory?: boolean;
+        expiresInHours?: number;
+      };
+      response: void;
+    };
+  };
+  "/api/v1/invites/{inviteId}/revoke": {
+    post: {
+      params: { inviteId: string };
+      response: void;
+    };
+  };
+  "/api/v1/invites/{inviteId}/retry-welcome": {
+    post: {
+      params: { inviteId: string };
+      response: void;
+    };
+  };
   "/api/v1/plugins/image-export-targets": {
     get: {
       response: void;

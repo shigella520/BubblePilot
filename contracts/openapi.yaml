@@ -6,6 +6,210 @@ info:
 servers:
   - url: http://localhost:8080
 paths:
+  /invite/og-cover.png:
+    get:
+      operationId: getInviteOgCover
+      description: Public 1200x630 Open Graph preview cover image for iMessage invite links.
+      responses:
+        "200":
+          description: PNG cover image
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+  /invite/{token}:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        schema: { type: string, minLength: 16, maxLength: 128 }
+    get:
+      operationId: getPublicInvitePage
+      description: Standalone Apple-style public onboarding page with iMessage Open Graph metadata, isolated from the admin console.
+      responses:
+        "200":
+          description: Active onboarding page HTML
+          content:
+            text/html:
+              schema: { type: string }
+        "404":
+          description: Unknown invite page HTML
+          content:
+            text/html:
+              schema: { type: string }
+        "410":
+          description: Expired, used, or revoked invite page HTML
+          content:
+            text/html:
+              schema: { type: string }
+        "429": { $ref: "#/components/responses/Error" }
+  /invite/{token}/contact.vcf:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        schema: { type: string, minLength: 16, maxLength: 128 }
+    get:
+      operationId: downloadPublicInviteVCard
+      description: Downloads the Bot contact vCard (.vcf) for a pending or activated invite.
+      responses:
+        "200":
+          description: vCard 3.0 file
+          content:
+            text/vcard:
+              schema: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/public/invites/{token}/claim:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        schema: { type: string, minLength: 16, maxLength: 128 }
+    post:
+      operationId: claimPublicInvite
+      description: Pre-registers the invitee display name on a pending single-use invite and returns the one-time activation code and iMessage launch URL. Does not enable chat monitoring.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 40 }
+      responses:
+        "200": { description: Claimed invite prefill and sms launch payload }
+        "400": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/invites/settings:
+    get:
+      operationId: getInviteSettings
+      description: Returns global iMessage invite onboarding settings.
+      security: [{ sessionAuth: [] }]
+      responses:
+        "200": { description: Global invite onboarding settings }
+        "401": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateInviteSettings
+      description: Requires sensitive verification and writes an audit event. Updates global invite onboarding settings with optimistic version control.
+      security: [{ sessionAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - enabled
+                - publicBaseUrl
+                - botImessageAddress
+                - botDisplayName
+                - botTagline
+                - botAvatarDataUrl
+                - privacyNotice
+                - welcomeMessageTemplate
+                - brandFooterText
+                - brandFooterUrl
+                - defaultExpiryHours
+                - expectedVersion
+              properties:
+                enabled: { type: boolean }
+                publicBaseUrl: { type: [string, "null"], maxLength: 300 }
+                botImessageAddress: { type: [string, "null"], maxLength: 200 }
+                botDisplayName: { type: string, minLength: 1, maxLength: 80 }
+                botTagline: { type: string, minLength: 1, maxLength: 200 }
+                botAvatarDataUrl: { type: [string, "null"] }
+                privacyNotice: { type: string, minLength: 1, maxLength: 1000 }
+                welcomeMessageTemplate:
+                  { type: string, minLength: 1, maxLength: 2000 }
+                brandFooterText: { type: string, minLength: 1, maxLength: 120 }
+                brandFooterUrl: { type: [string, "null"], maxLength: 300 }
+                defaultExpiryHours: { type: integer, minimum: 1, maximum: 720 }
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Updated global invite onboarding settings }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/invites:
+    get:
+      operationId: listInvites
+      description: Lists single-use iMessage invites with optional status filter.
+      security: [{ sessionAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          required: false
+          schema:
+            type: string
+            enum: [pending, activated, revoked, expired]
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200": { description: List of single-use invites }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createInvite
+      description: Requires sensitive verification and writes an audit event. Creates a single-use iMessage invite link and one-time activation code.
+      security: [{ sessionAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workflowId]
+              properties:
+                label: { type: [string, "null"], maxLength: 120 }
+                workflowId: { type: string, format: uuid }
+                triggerId: { type: [string, "null"], format: uuid }
+                enableLongTermMemory: { type: boolean, default: true }
+                expiresInHours: { type: integer, minimum: 1, maximum: 720 }
+      responses:
+        "201": { description: Created single-use invite }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/invites/{inviteId}/revoke:
+    parameters:
+      - in: path
+        name: inviteId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: revokeInvite
+      description: Requires sensitive verification and writes an audit event. Revokes a pending invite or disables an activated invite's private chat monitoring and trigger allowlist entry.
+      security: [{ sessionAuth: [] }]
+      responses:
+        "200": { description: Revoked invite record }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/invites/{inviteId}/retry-welcome:
+    parameters:
+      - in: path
+        name: inviteId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: retryInviteWelcomeDelivery
+      description: Requires sensitive verification and writes an audit event. Retries fixed welcome message delivery only when the previous attempt failed explicitly.
+      security: [{ sessionAuth: [] }]
+      responses:
+        "200": { description: Updated invite record after welcome retry }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/plugins/image-export-targets:
     get:
       operationId: listImageExportTargets

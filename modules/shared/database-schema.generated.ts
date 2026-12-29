@@ -321,6 +321,52 @@ export interface Database {
     idle_enabled: Generated<boolean>;
     scheduled_enabled: Generated<boolean>;
   };
+  chat_invites: {
+    activated_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    activated_chat_id: string | null;
+    activated_message_id: string | null;
+    activated_provider_chat_id: string | null;
+    activated_sender_id: string | null;
+    activation_code_hash: string;
+    activation_code_hint: string;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    enable_long_term_memory: Generated<boolean>;
+    encrypted_activation_code: string;
+    encrypted_page_token: string;
+    expires_at: ColumnType<Date, Date | string, Date | string>;
+    id: Generated<string>;
+    invitee_claimed_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    invitee_name: string | null;
+    label: string | null;
+    page_token_hash: string;
+    revoked_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    status: Generated<string>;
+    trigger_chat_added: Generated<boolean>;
+    trigger_id: string | null;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    welcome_delivery_status: Generated<string>;
+    welcome_error_code: string | null;
+    welcome_provider_message_id: string | null;
+    welcome_sent_at: ColumnType<
+      Date | null,
+      Date | string | null,
+      Date | string | null
+    >;
+    welcome_temp_guid: Generated<string>;
+    workflow_id: string;
+  };
   chat_participant_identities: {
     id: string;
     chat_id: string;
@@ -520,6 +566,22 @@ export interface Database {
     automation_payload: unknown | null;
     source: Generated<string>;
     reply_wake_workflow_revision: number | null;
+  };
+  invite_settings: {
+    bot_avatar_data_url: string | null;
+    bot_display_name: Generated<string>;
+    bot_imessage_address: string | null;
+    bot_tagline: Generated<string>;
+    brand_footer_text: Generated<string>;
+    brand_footer_url: string | null;
+    default_expiry_hours: Generated<number>;
+    enabled: Generated<boolean>;
+    id: number;
+    privacy_notice: Generated<string>;
+    public_base_url: string | null;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    version: Generated<number>;
+    welcome_message_template: Generated<string>;
   };
   meme_assets: {
     id: string;
