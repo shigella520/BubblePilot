@@ -14,8 +14,11 @@ function noControlChars(value: string): boolean {
 }
 
 function noControlExceptNewlines(value: string): boolean {
-  // Allow \n for multi-line templates while blocking other control/format chars.
-  return !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll("\n", ""));
+  // Allow \n, \r (normalized to \n) and ZWJ (\u200D for compound emoji)
+  // while blocking other control/format characters.
+  return !/[\p{Cc}\p{Cf}]/u.test(
+    value.replaceAll("\r", "").replaceAll("\n", "").replaceAll("\u200D", ""),
+  );
 }
 
 function isSafeHttpUrl(value: string): boolean {
@@ -81,21 +84,35 @@ export const inviteSettingsUpdateSchema = z
       .nullable(),
     privacyNotice: z
       .string()
-      .trim()
-      .min(1)
-      .max(1_000)
-      .refine(
-        noControlExceptNewlines,
-        "Privacy notice contains invalid characters.",
+      .transform((value) =>
+        value.replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
+      )
+      .pipe(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(1_000)
+          .refine(
+            noControlExceptNewlines,
+            "Privacy notice contains invalid characters.",
+          ),
       ),
     welcomeMessageTemplate: z
       .string()
-      .trim()
-      .min(1)
-      .max(2_000)
-      .refine(
-        noControlExceptNewlines,
-        "Welcome template contains invalid characters.",
+      .transform((value) =>
+        value.replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
+      )
+      .pipe(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(2_000)
+          .refine(
+            noControlExceptNewlines,
+            "Welcome template contains invalid characters.",
+          ),
       ),
     brandFooterText: z
       .string()

@@ -92,6 +92,7 @@ const messageTriggerNodeSchema = z.object({
     includeFromMe: z.literal(false).default(false),
     enabled: z.boolean().default(false),
     voice: z.boolean().optional(),
+    directSkipText: z.boolean().optional(),
     text: z
       .object({
         kind: z.enum(["keyword", "prefix", "regex"]),

@@ -5766,6 +5766,10 @@ components:
                   type: boolean
                   default: false
               additionalProperties: false
+        voice:
+          type: boolean
+        directSkipText:
+          type: boolean
         timeWindow:
           oneOf:
             - type: "null"

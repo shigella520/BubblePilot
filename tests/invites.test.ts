@@ -98,6 +98,16 @@ describe("invite types and helpers", () => {
       expectedVersion: 1,
     };
     expect(inviteSettingsUpdateSchema.safeParse(base).success).toBe(true);
+    const withCompoundEmoji = inviteSettingsUpdateSchema.safeParse({
+      ...base,
+      welcomeMessageTemplate: "你好 {{name}} 🙋‍♂️\r\n一起聊聊 👩‍💻",
+    });
+    expect(withCompoundEmoji.success).toBe(true);
+    if (withCompoundEmoji.success) {
+      expect(withCompoundEmoji.data.welcomeMessageTemplate).toBe(
+        "你好 {{name}} 🙋‍♂️\n一起聊聊 👩‍💻",
+      );
+    }
     expect(
       inviteSettingsUpdateSchema.safeParse({
         ...base,

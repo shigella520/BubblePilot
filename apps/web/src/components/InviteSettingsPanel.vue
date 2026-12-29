@@ -24,6 +24,7 @@ import { apiRequest, errorMessage, jsonBody } from "../services/api";
 import { useSessionStore } from "../stores/session";
 import { confirmAction } from "../services/confirm";
 import ModalShell from "./ModalShell.vue";
+import { renderInviteCardPng } from "../utils/invite-card-canvas";
 import { renderQrSvg } from "../utils/qr-svg";
 import DismissibleMessage from "./DismissibleMessage.vue";
 
@@ -376,27 +377,35 @@ async function copyText(item: InviteRecordView) {
   }, 1600);
 }
 
-function downloadQrPng() {
+async function downloadQrPng() {
   const item = qrInvite.value;
   if (!item || !qrSrc.value) return;
-  const img = new Image();
-  img.onload = () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 640;
-    canvas.height = 640;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, 640, 640);
-      ctx.drawImage(img, 0, 0, 640, 640);
-      const a = document.createElement("a");
-      a.href = canvas.toDataURL("image/png");
-      a.download = `bubblepilot-invite-${item.id.slice(0, 8)}.png`;
-      a.click();
-    } else showError("无法生成图片，请复制链接。");
-  };
-  img.onerror = () => showError("二维码加载失败，请复制链接。");
-  img.src = qrSrc.value;
+  const roleName =
+    item.workflowBotNickname?.trim() ||
+    settings.value?.botDisplayName ||
+    "助理";
+  const safeRole = roleName
+    .replaceAll(/[/\\:*?"<>|\s]+/gu, "-")
+    .replaceAll(/^-+|-+$/gu, "");
+  try {
+    const dataUrl = await renderInviteCardPng({
+      qrSrc: qrSrc.value,
+      iconSrc: settings.value?.botAvatarDataUrl || "/invite/brand-icon.png",
+      isCustomAvatar: Boolean(settings.value?.botAvatarDataUrl),
+      roleName,
+      tagline:
+        settings.value?.botTagline || "一个住在你 iMessage 里的私人 AI 助理",
+      expiresText: `${formatTime(item.expiresAt)} 前有效`,
+      brandFooterText:
+        settings.value?.brandFooterText || "Powered by BubblePilot",
+    });
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `bubblepilot-invite-${safeRole || item.id.slice(0, 8)}.png`;
+    a.click();
+  } catch {
+    showError("邀请卡片图片生成失败，请复制链接分享。");
+  }
 }
 
 function handleAvatarFile(event: Event) {
@@ -589,8 +598,10 @@ onMounted(load);
           <span>默认角色展示名（工作流未设置角色名时兜底）</span>
           <input
             v-model="settingsForm.botDisplayName"
+            required
             type="text"
             maxlength="80"
+            placeholder="BubblePilot 助理"
             :disabled="saveBusy || !settings"
           />
         </label>

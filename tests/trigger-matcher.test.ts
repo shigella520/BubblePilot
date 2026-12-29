@@ -120,3 +120,57 @@ describe("trigger time windows", () => {
     ).toThrow(/invalid IANA time zone/u);
   });
 });
+
+describe("trigger directSkipText option", () => {
+  it("skips text matching in direct chats while keeping wake-word checks in group chats and other limits", () => {
+    const conditions = parseTriggerConditions({
+      directSkipText: true,
+      text: { kind: "regex", value: "兰博|？", caseSensitive: false },
+      chatIds: [],
+    });
+
+    const directNoKeyword: MessageEnvelope = {
+      ...envelope("2026-08-03T02:30:00.000Z"),
+      chat: {
+        providerChatId: "iMessage;-;fictional-direct@example.test",
+        type: "direct",
+        displayName: "Fictional Direct",
+      },
+      message: {
+        ...envelope("2026-08-03T02:30:00.000Z").message,
+        text: "明天三点提醒我回电话",
+      },
+    };
+    expect(matchTrigger(directNoKeyword, conditions, false).matched).toBe(true);
+
+    const groupNoKeyword: MessageEnvelope = {
+      ...directNoKeyword,
+      chat: {
+        providerChatId: "iMessage;+;fictional-group-1",
+        type: "group",
+        displayName: "Fictional Group",
+      },
+    };
+    expect(matchTrigger(groupNoKeyword, conditions, false).matched).toBe(false);
+
+    const groupWithKeyword: MessageEnvelope = {
+      ...groupNoKeyword,
+      message: {
+        ...groupNoKeyword.message,
+        text: "兰博，明天三点提醒我",
+      },
+    };
+    expect(matchTrigger(groupWithKeyword, conditions, false).matched).toBe(
+      true,
+    );
+
+    const scopedConditions = parseTriggerConditions({
+      directSkipText: true,
+      text: { kind: "keyword", value: "兰博", caseSensitive: false },
+      chatIds: ["iMessage;-;allowed@example.test"],
+    });
+    expect(matchTrigger(directNoKeyword, scopedConditions, false).matched).toBe(
+      false,
+    );
+  });
+});

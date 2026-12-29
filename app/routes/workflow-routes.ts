@@ -804,6 +804,9 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
           contentTypes: triggerNode.config.contentTypes,
           text: triggerNode.config.text,
           ...(triggerNode.config.voice ? { voice: true } : {}),
+          ...(triggerNode.config.directSkipText
+            ? { directSkipText: true }
+            : {}),
           timeWindow: null,
         });
         const existing = (await workflowRepository.listTriggers()).find(
