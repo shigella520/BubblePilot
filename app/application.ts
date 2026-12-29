@@ -47,6 +47,7 @@ import type { DataExportService } from "../modules/export/export-service.js";
 import type { GeneratedImageDelivery } from "../modules/generated-images/image-delivery.js";
 import { registerGeneratedImageRoutes } from "../modules/generated-images/image-routes.js";
 import type { BotIdentityService } from "../modules/identity/bot-identity-service.js";
+import type { InviteService } from "../modules/invites/index.js";
 import { IngestionService } from "../modules/ingestion/ingestion-service.js";
 import type { LinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
 import {
@@ -113,6 +114,7 @@ import { registerAiRoutes } from "./routes/ai-routes.js";
 import { registerArchiveRoutes } from "./routes/archive-routes.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
 import { registerBotIdentityRoutes } from "./routes/bot-identity-routes.js";
+import { registerInviteRoutes } from "./routes/invite-routes.js";
 import {
   adminSessionCookieName,
   firstHeader,
@@ -131,6 +133,7 @@ export interface ApplicationOptions {
   memeDelivery?: MemeDeliveryService;
   imageDelivery?: GeneratedImageDelivery;
   botIdentity?: BotIdentityService;
+  invites?: InviteService;
   memory?: MemoryService;
   dataRetention?: DataRetentionSettingsRepository;
   /**
@@ -275,6 +278,7 @@ export function buildApplication(
     options.workflow?.conversationContext,
     options.ai?.contextSettings,
     options.blueBubbles?.revisions,
+    options.invites,
   );
   const inboundAutomation =
     options.inboundAutomation !== undefined && options.workflow !== undefined
@@ -618,6 +622,7 @@ export function buildApplication(
           options.ai?.contextSettings?.repository.isReady() ??
             Promise.resolve(true),
           options.dataExport?.repository.isReady() ?? Promise.resolve(true),
+          options.invites?.repository.isReady() ?? Promise.resolve(true),
           options.blueBubbles?.settings.repository.isReady() ??
             Promise.resolve(true),
         ]);
@@ -661,7 +666,13 @@ export function buildApplication(
           activeTriggerCount: 0,
         } as AutomationResult;
         let automationOutcome = outcome.result.automationOutcome;
-        if (outcome.automationEnvelope !== null && background) {
+        if (outcome.inviteActivated) {
+          automationOutcome = await repository.recordAutomationOutcome(
+            "bluebubbles",
+            outcome.result.eventId,
+            "no-trigger-match",
+          );
+        } else if (outcome.automationEnvelope !== null && background) {
           await inboundAutomation.accept({
             provider: outcome.automationEnvelope.provider,
             eventId: outcome.result.eventId,
@@ -782,6 +793,7 @@ export function buildApplication(
     registerExportRoutes(routeContext);
     registerAiRoutes(routeContext);
     registerBotIdentityRoutes(routeContext);
+    registerInviteRoutes(routeContext);
     registerWorkflowRoutes(routeContext);
     registerExecutionRoutes(routeContext);
     done();
@@ -829,6 +841,7 @@ export function buildApplication(
     await Promise.all([
       repository.close(),
       options.botIdentity?.close() ?? Promise.resolve(),
+      options.invites?.repository.close() ?? Promise.resolve(),
       options.auth?.close() ?? Promise.resolve(),
       options.workflow?.repository.close() ?? Promise.resolve(),
       options.workflow?.contextState?.close() ?? Promise.resolve(),

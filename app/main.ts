@@ -27,6 +27,10 @@ import { PostgresMemeRepository } from "../modules/memes/postgres-meme-repositor
 import { LocalMemeFileStore } from "../modules/memes/file-store.js";
 import { MemeService } from "../modules/memes/meme-service.js";
 import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
+import {
+  InviteService,
+  PostgresInviteRepository,
+} from "../modules/invites/index.js";
 import { AgentSettingsService } from "../modules/ai/agent-settings-service.js";
 import { PostgresAgentSettingsRepository } from "../modules/ai/postgres-agent-settings-repository.js";
 import { MemoryRepository } from "../modules/memory/memory-repository.js";
@@ -388,6 +392,11 @@ const roleMemoryService = new RoleMemoryService(
   roleMemoryRepository,
   aiRouting,
 );
+const inviteService = new InviteService(
+  new PostgresInviteRepository(memoryService.repository.pool),
+  new SettingsCipher(config.settingsEncryptionKey),
+  replyGateway,
+);
 const roleMemoryScheduler = new RoleMemoryScheduler(
   roleMemoryRepository,
   roleMemoryService,
@@ -474,6 +483,7 @@ const application = buildApplication(config, repository, {
     memoryService.repository.pool,
   ),
   botIdentity,
+  invites: inviteService,
   ai: {
     repository: aiRepository,
     management: aiManagement,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InviteSettingsPanel from "../components/InviteSettingsPanel.vue";
 import NetworkSettingsPanel from "../components/NetworkSettingsPanel.vue";
 import DataRetentionPanel from "../components/DataRetentionPanel.vue";
 import SectionNavigation from "../components/SectionNavigation.vue";
@@ -6,6 +7,7 @@ import {
   Archive,
   Cable,
   CheckCircle2,
+  QrCode,
   RefreshCw,
   Save,
   Settings2,
@@ -135,6 +137,7 @@ onMounted(load);
       <SectionNavigation
         :items="[
           { id: 'bluebubbles', label: 'BlueBubbles', icon: Cable },
+          { id: 'invites', label: '邀请管理', icon: QrCode },
           { id: 'network', label: '外部网络', icon: ShieldCheck },
           { id: 'data-retention', label: '数据保留', icon: Archive },
         ]"
@@ -313,6 +316,7 @@ onMounted(load);
           </div>
         </form>
       </section>
+      <InviteSettingsPanel />
       <NetworkSettingsPanel />
       <DataRetentionPanel />
     </div>

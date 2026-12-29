@@ -15,6 +15,10 @@ const allowedPublicRoutes = new Set([
   "get /health/ready",
   "post /api/v1/webhooks/bluebubbles",
   "post /api/v1/auth/session",
+  "get /invite/{token}",
+  "get /invite/{token}/contact.vcf",
+  "get /invite/og-cover.png",
+  "post /api/v1/public/invites/{token}/claim",
 ]);
 
 /**

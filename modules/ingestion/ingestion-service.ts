@@ -11,10 +11,25 @@ import type { ContextSettingsService } from "../workflow/index.js";
 import { emptyLinkPreview } from "./link-preview.js";
 import type { MessageEnvelope } from "./message-envelope.js";
 
+export interface InviteActivationHook {
+  hasPendingActivationMessage(
+    body: string | null | undefined,
+  ): Promise<boolean>;
+  activateFromDirectMessage(input: {
+    provider: string;
+    providerChatId: string;
+    senderId: string | null;
+    messageId: string;
+    body: string | null | undefined;
+    correlationId: string;
+  }): Promise<{ activated: boolean; inviteId?: string }>;
+}
+
 export interface IngestionOutcome {
   result: IngestionResult;
   automationEnvelope: MessageEnvelope | null;
   contextTrigger?: ConversationContextTrigger;
+  inviteActivated?: boolean;
 }
 
 function scheduleImageSummary(operation: (() => Promise<void>) | undefined) {
@@ -36,6 +51,7 @@ export class IngestionService {
     private readonly conversationContext?: ConversationContextService,
     private readonly contextSettings?: ContextSettingsService,
     private readonly revisions?: RevisionIngestion,
+    private readonly inviteActivation?: InviteActivationHook,
   ) {}
 
   async ingest(
@@ -62,12 +78,36 @@ export class IngestionService {
     const providerChatId = normalized.envelope.chat.providerChatId;
     const persistedMonitoringState =
       await this.repository.getChatMonitoringState(providerChatId);
-    const archiveEnabled =
+    const baseArchiveEnabled =
       persistedMonitoringState ?? this.monitoredChatIds.has(providerChatId);
+    const directInboundInviteCandidate =
+      this.inviteActivation !== undefined &&
+      normalized.envelope.chat.type === "direct" &&
+      !normalized.envelope.message.isFromMe &&
+      (await this.inviteActivation.hasPendingActivationMessage(
+        normalized.envelope.message.text,
+      ));
+    const archiveEnabled = baseArchiveEnabled || directInboundInviteCandidate;
     const result = await this.repository.ingestMessage(
       normalized.envelope,
       archiveEnabled,
     );
+    let inviteActivated = false;
+    if (
+      directInboundInviteCandidate &&
+      this.inviteActivation !== undefined &&
+      result.messageId !== null
+    ) {
+      const activation = await this.inviteActivation.activateFromDirectMessage({
+        provider: normalized.envelope.provider,
+        providerChatId,
+        senderId: normalized.envelope.message.senderId,
+        messageId: result.messageId,
+        body: normalized.envelope.message.text,
+        correlationId,
+      });
+      inviteActivated = activation.activated;
+    }
     const imageSummary = this.imageSummary;
     if (result.messageId !== null && imageSummary !== undefined) {
       const messageId = result.messageId;
@@ -110,6 +150,7 @@ export class IngestionService {
       }
     }
     const automate =
+      !inviteActivated &&
       archiveEnabled &&
       (result.status === "archived" ||
         result.automationOutcome === "evaluation-pending");
@@ -123,6 +164,7 @@ export class IngestionService {
       result,
       automationEnvelope: automate ? automationEnvelope : null,
       ...(contextTrigger === undefined ? {} : { contextTrigger }),
+      ...(inviteActivated ? { inviteActivated: true } : {}),
     };
   }
 

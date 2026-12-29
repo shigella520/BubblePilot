@@ -17,6 +17,7 @@ const layer2 = new Set([
   "generated-images",
   "export",
   "identity",
+  "invites",
   "maintenance",
   "role-memory",
   "speech",
