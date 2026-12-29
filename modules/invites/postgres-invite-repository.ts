@@ -458,8 +458,8 @@ export class PostgresInviteRepository implements InviteRepository {
 
       if (invite.invitee_name && input.senderId) {
         await db.query(
-          `INSERT INTO chat_participant_identities(chat_id, sender_id, nickname, updated_at)
-           VALUES ($1, $2, $3, now())
+          `INSERT INTO chat_participant_identities(id, chat_id, sender_id, nickname, updated_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, now())
            ON CONFLICT (chat_id, sender_id)
            DO UPDATE SET
              nickname = COALESCE(chat_participant_identities.nickname, EXCLUDED.nickname),
