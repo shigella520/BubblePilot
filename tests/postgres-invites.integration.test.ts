@@ -34,8 +34,8 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
     );
     if (botNickname !== null) {
       await db.query(
-        `INSERT INTO workflow_bot_identities(workflow_id,nickname)
-         VALUES($1,$2)`,
+        `INSERT INTO workflow_bot_identities(workflow_id,nickname,first_nickname)
+         VALUES($1,$2,$2)`,
         [workflowId, botNickname],
       );
     }
