@@ -16,6 +16,16 @@ paths:
           content:
             image/png:
               schema: { type: string, format: binary }
+  /invite/brand-icon.png:
+    get:
+      operationId: getInviteBrandIcon
+      description: Public BubblePilot brand icon used on the standalone iMessage invite onboarding page.
+      responses:
+        "200":
+          description: PNG brand icon
+          content:
+            image/png:
+              schema: { type: string, format: binary }
   /invite/{token}:
     parameters:
       - in: path
@@ -120,6 +130,7 @@ paths:
                 publicBaseUrl: { type: [string, "null"], maxLength: 300 }
                 botImessageAddress: { type: [string, "null"], maxLength: 200 }
                 botDisplayName: { type: string, minLength: 1, maxLength: 80 }
+                vcardName: { type: [string, "null"], maxLength: 80 }
                 botTagline: { type: string, minLength: 1, maxLength: 200 }
                 botAvatarDataUrl: { type: [string, "null"] }
                 privacyNotice: { type: string, minLength: 1, maxLength: 1000 }

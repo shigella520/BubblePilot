@@ -18,6 +18,7 @@ const allowedPublicRoutes = new Set([
   "get /invite/{token}",
   "get /invite/{token}/contact.vcf",
   "get /invite/og-cover.png",
+  "get /invite/brand-icon.png",
   "post /api/v1/public/invites/{token}/claim",
 ]);
 

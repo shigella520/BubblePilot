@@ -526,6 +526,11 @@ export interface paths {
       response: Blob | string;
     };
   };
+  "/invite/brand-icon.png": {
+    get: {
+      response: Blob | string;
+    };
+  };
   "/invite/{token}": {
     get: {
       params: { token: string };
@@ -557,6 +562,7 @@ export interface paths {
         publicBaseUrl: string | null;
         botImessageAddress: string | null;
         botDisplayName: string;
+        vcardName?: string | null;
         botTagline: string;
         botAvatarDataUrl: string | null;
         privacyNotice: string;

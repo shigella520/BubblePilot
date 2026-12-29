@@ -6,11 +6,14 @@ import {
   buildInviteUrl,
   buildPrefillMessage,
   buildSmsLaunchUrl,
+  buildVCardFilenames,
   extractActivationCodeFromMessage,
   generateActivationCode,
   generatePageToken,
   hashInviteSecret,
   renderWelcomeMessage,
+  resolveInviteRoleName,
+  resolveInviteVCardName,
   type CreateInviteInput,
   type InviteActivationResult,
   type InviteRecordView,
@@ -94,6 +97,7 @@ export class InviteService {
       activationCodeHint: row.activationCodeHint,
       workflowId: row.workflowId,
       workflowName: row.workflowName,
+      workflowBotNickname: row.workflowBotNickname,
       triggerId: row.triggerId,
       triggerName: row.triggerName,
       enableLongTermMemory: row.enableLongTermMemory,
@@ -219,6 +223,7 @@ export class InviteService {
         readonly statusCode: 200;
         readonly pageToken: string;
         readonly botDisplayName: string;
+        readonly vcardFilename: string;
         readonly botTagline: string;
         readonly botAvatarDataUrl: string | null;
         readonly privacyNotice: string;
@@ -253,7 +258,10 @@ export class InviteService {
       return {
         active: false,
         statusCode: row ? 410 : 404,
-        botDisplayName: settings.botDisplayName,
+        botDisplayName: resolveInviteRoleName(
+          row?.workflowBotNickname,
+          settings.botDisplayName,
+        ),
         botAvatarDataUrl: settings.botAvatarDataUrl,
         brandFooterText: settings.brandFooterText,
         brandFooterUrl: settings.brandFooterUrl,
@@ -264,12 +272,22 @@ export class InviteService {
     const ogImageUrl = effectiveBase
       ? `${effectiveBase.replace(/\/+$/u, "")}/invite/og-cover.png`
       : "/invite/og-cover.png";
+    const resolvedRoleName = resolveInviteRoleName(
+      row.workflowBotNickname,
+      settings.botDisplayName,
+    );
+    const resolvedVCardName = resolveInviteVCardName(
+      settings.vcardName,
+      row.workflowBotNickname,
+      settings.botDisplayName,
+    );
 
     return {
       active: true,
       statusCode: 200,
       pageToken,
-      botDisplayName: settings.botDisplayName,
+      botDisplayName: resolvedRoleName,
+      vcardFilename: buildVCardFilenames(resolvedVCardName).filename,
       botTagline: settings.botTagline,
       botAvatarDataUrl: settings.botAvatarDataUrl,
       privacyNotice: settings.privacyNotice,
@@ -283,7 +301,7 @@ export class InviteService {
 
   async renderPublicVCard(
     pageToken: string,
-  ): Promise<{ filename: string; vcard: string }> {
+  ): Promise<{ filename: string; asciiFilename: string; vcard: string }> {
     const settings = await this.repository.getSettings();
     if (!settings.enabled || !settings.botImessageAddress) {
       throw new ApplicationError(
@@ -302,14 +320,21 @@ export class InviteService {
         404,
       );
     }
+    const vcardName = resolveInviteVCardName(
+      settings.vcardName,
+      row.workflowBotNickname,
+      settings.botDisplayName,
+    );
     const vcard = renderInviteVCard({
-      displayName: settings.botDisplayName,
+      displayName: vcardName,
       imessageAddress: settings.botImessageAddress,
       note: settings.botTagline,
       avatarDataUrl: settings.botAvatarDataUrl,
     });
+    const { filename, asciiFilename } = buildVCardFilenames(vcardName);
     return {
-      filename: "bubblepilot-assistant.vcf",
+      filename,
+      asciiFilename,
       vcard,
     };
   }
@@ -338,9 +363,13 @@ export class InviteService {
       );
     }
     const activationCode = this.cipher.decrypt(updated.encryptedActivationCode);
+    const resolvedRoleName = resolveInviteRoleName(
+      updated.workflowBotNickname,
+      settings.botDisplayName,
+    );
     const prefillText = buildPrefillMessage(
       inviteeName,
-      settings.botDisplayName,
+      resolvedRoleName,
       activationCode,
     );
     const smsUrl = buildSmsLaunchUrl(settings.botImessageAddress, prefillText);

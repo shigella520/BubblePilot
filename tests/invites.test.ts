@@ -8,12 +8,15 @@ import { encodeQrMatrix, renderQrSvg } from "../apps/web/src/utils/qr-svg.js";
 import {
   buildPrefillMessage,
   buildSmsLaunchUrl,
+  buildVCardFilenames,
   extractActivationCodeFromMessage,
   generateActivationCode,
   generatePageToken,
   inviteSettingsUpdateSchema,
   renderInviteVCard,
   renderWelcomeMessage,
+  resolveInviteRoleName,
+  resolveInviteVCardName,
 } from "../modules/invites/index.js";
 import { IngestionService } from "../modules/ingestion/ingestion-service.js";
 import { BlueBubblesWebhookAdapter } from "../modules/integrations/bluebubbles/webhook-adapter.js";
@@ -54,6 +57,28 @@ describe("invite types and helpers", () => {
     expect(
       renderWelcomeMessage("你好 {{name}}", { name: null, botName: "兰博" }),
     ).toBe("你好 朋友");
+
+    expect(resolveInviteRoleName("兰博", "BubblePilot 助理")).toBe("兰博");
+    expect(resolveInviteRoleName("  ", "BubblePilot 助理")).toBe(
+      "BubblePilot 助理",
+    );
+    expect(
+      resolveInviteVCardName("自定义名片", "兰博", "BubblePilot 助理"),
+    ).toBe("自定义名片");
+    expect(resolveInviteVCardName(null, "兰博", "BubblePilot 助理")).toBe(
+      "兰博",
+    );
+    expect(resolveInviteVCardName("", null, "BubblePilot 助理")).toBe(
+      "BubblePilot 助理",
+    );
+    expect(buildVCardFilenames("兰博/助理:1")).toEqual({
+      filename: "兰博助理1.vcf",
+      asciiFilename: "1.vcf",
+    });
+    expect(buildVCardFilenames("兰博")).toEqual({
+      filename: "兰博.vcf",
+      asciiFilename: "bubblepilot-assistant.vcf",
+    });
   });
 
   it("rejects unsafe URLs, oversized avatars, and control characters in invite settings", () => {
@@ -62,6 +87,7 @@ describe("invite types and helpers", () => {
       publicBaseUrl: "https://bp.example.test",
       botImessageAddress: "assistant@example.test",
       botDisplayName: "兰博",
+      vcardName: "兰博名片",
       botTagline: "你的私人 iMessage AI 助理",
       botAvatarDataUrl: null,
       privacyNotice: "仅自托管存储",
@@ -98,6 +124,7 @@ describe("invite public renderer and vCard", () => {
     const html = renderInviteLandingHtml({
       pageToken: "abcDEF1234567890_token",
       botDisplayName: "兰博<script>alert(1)</script>",
+      vcardFilename: "兰博.vcf",
       botTagline: "你的私人助理 & 伙伴",
       botAvatarDataUrl: null,
       privacyNotice: "数据保存在自托管实例",
@@ -111,7 +138,12 @@ describe("invite public renderer and vCard", () => {
     expect(html).toContain(
       'property="og:image" content="https://bp.example.test/invite/og-cover.png"',
     );
-    expect(html).toContain("兰博&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain('src="/invite/brand-icon.png"');
+    expect(html).toContain('href="/invite/brand-icon.png"');
+    expect(html).toContain(
+      "<h1>你好，我是兰博&lt;script&gt;alert(1)&lt;/script&gt;</h1>",
+    );
+    expect(html).toContain('download="兰博.vcf"');
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html.match(/class="demo-chat"/g)).toHaveLength(3);
     expect(html).toContain('datetime="2026-12-31T00:00:00.000Z"');

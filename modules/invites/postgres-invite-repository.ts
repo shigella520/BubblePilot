@@ -30,6 +30,7 @@ interface InviteRawRow {
   encrypted_activation_code: string;
   workflow_id: string;
   workflow_name: string | null;
+  workflow_bot_nickname: string | null;
   trigger_id: string | null;
   trigger_name: string | null;
   enable_long_term_memory: boolean;
@@ -69,6 +70,7 @@ function mapInviteRow(row: InviteRawRow): StoredInviteRow {
     encryptedActivationCode: row.encrypted_activation_code,
     workflowId: row.workflow_id,
     workflowName: row.workflow_name,
+    workflowBotNickname: row.workflow_bot_nickname,
     triggerId: row.trigger_id,
     triggerName: row.trigger_name,
     enableLongTermMemory: row.enable_long_term_memory,
@@ -103,6 +105,7 @@ const INVITE_SELECT_SQL = `
     i.encrypted_activation_code,
     i.workflow_id,
     w.name AS workflow_name,
+    wbi.nickname AS workflow_bot_nickname,
     i.trigger_id,
     t.name AS trigger_name,
     i.enable_long_term_memory,
@@ -125,6 +128,7 @@ const INVITE_SELECT_SQL = `
     i.created_at
   FROM chat_invites i
   LEFT JOIN workflows w ON w.id = i.workflow_id
+  LEFT JOIN workflow_bot_identities wbi ON wbi.workflow_id = i.workflow_id
   LEFT JOIN bot_triggers t ON t.id = i.trigger_id
   LEFT JOIN chats c ON c.id = i.activated_chat_id
 `;
@@ -181,6 +185,7 @@ export class PostgresInviteRepository implements InviteRepository {
       publicBaseUrl: row.public_base_url,
       botImessageAddress: row.bot_imessage_address,
       botDisplayName: row.bot_display_name,
+      vcardName: row.vcard_name,
       botTagline: row.bot_tagline,
       botAvatarDataUrl: row.bot_avatar_data_url,
       privacyNotice: row.privacy_notice,
@@ -202,6 +207,7 @@ export class PostgresInviteRepository implements InviteRepository {
         public_base_url: normalizedBase,
         bot_imessage_address: input.botImessageAddress,
         bot_display_name: input.botDisplayName,
+        vcard_name: input.vcardName ?? null,
         bot_tagline: input.botTagline,
         bot_avatar_data_url: input.botAvatarDataUrl,
         privacy_notice: input.privacyNotice,
@@ -230,6 +236,7 @@ export class PostgresInviteRepository implements InviteRepository {
       publicBaseUrl: updated.public_base_url,
       botImessageAddress: updated.bot_imessage_address,
       botDisplayName: updated.bot_display_name,
+      vcardName: updated.vcard_name,
       botTagline: updated.bot_tagline,
       botAvatarDataUrl: updated.bot_avatar_data_url,
       privacyNotice: updated.privacy_notice,
@@ -409,17 +416,25 @@ export class PostgresInviteRepository implements InviteRepository {
         await db.query<{
           id: string;
           workflow_id: string;
+          workflow_bot_nickname: string | null;
           trigger_id: string | null;
           enable_long_term_memory: boolean;
           invitee_name: string | null;
           welcome_temp_guid: string;
         }>(
-          `SELECT id, workflow_id, trigger_id, enable_long_term_memory, invitee_name, welcome_temp_guid
-           FROM chat_invites
-           WHERE activation_code_hash = $1
-             AND status = 'pending'
-             AND expires_at > now()
-           FOR UPDATE`,
+          `SELECT
+             i.id,
+             i.workflow_id,
+             (SELECT wbi.nickname FROM workflow_bot_identities wbi WHERE wbi.workflow_id = i.workflow_id) AS workflow_bot_nickname,
+             i.trigger_id,
+             i.enable_long_term_memory,
+             i.invitee_name,
+             i.welcome_temp_guid
+           FROM chat_invites i
+           WHERE i.activation_code_hash = $1
+             AND i.status = 'pending'
+             AND i.expires_at > now()
+           FOR UPDATE OF i`,
           [input.activationCodeHash],
         )
       ).rows[0];
@@ -566,7 +581,8 @@ export class PostgresInviteRepository implements InviteRepository {
         workflowId: invite.workflow_id,
         inviteeName: invite.invitee_name,
         welcomeTempGuid: invite.welcome_temp_guid,
-        botDisplayName: settings.bot_display_name,
+        botDisplayName:
+          invite.workflow_bot_nickname?.trim() || settings.bot_display_name,
         welcomeMessageTemplate: settings.welcome_message_template,
       };
     } catch (error) {
@@ -703,7 +719,15 @@ export class PostgresInviteRepository implements InviteRepository {
          i.activated_provider_chat_id,
          i.invitee_name,
          i.welcome_temp_guid,
-         s.bot_display_name,
+         COALESCE(
+           NULLIF(
+             btrim(
+               (SELECT wbi.nickname FROM workflow_bot_identities wbi WHERE wbi.workflow_id = i.workflow_id)
+             ),
+             ''
+           ),
+           s.bot_display_name
+         ) AS bot_display_name,
          s.welcome_message_template`,
       [id, allowedStatuses],
     );

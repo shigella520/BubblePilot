@@ -21,7 +21,10 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
     await repo.close();
   });
 
-  async function seedWorkflowAndTrigger(chatIds: string[] = []) {
+  async function seedWorkflowAndTrigger(
+    chatIds: string[] = [],
+    botNickname: string | null = "虚构工作流角色",
+  ) {
     const workflowId = randomUUID();
     const triggerId = randomUUID();
     await db.query(
@@ -29,6 +32,13 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
        VALUES($1,'Fictional Invite Role','active',1,'{}')`,
       [workflowId],
     );
+    if (botNickname !== null) {
+      await db.query(
+        `INSERT INTO workflow_bot_identities(workflow_id,nickname,first_nickname)
+         VALUES($1,$2,$2)`,
+        [workflowId, botNickname],
+      );
+    }
     await db.query(
       `INSERT INTO bot_triggers(id,name,workflow_id,conditions)
        VALUES($1,'Fictional Allowlist Trigger',$2,$3::jsonb)`,
@@ -95,7 +105,8 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
       enabled: true,
       publicBaseUrl: "https://bp.example.test",
       botImessageAddress: "bot@example.test",
-      botDisplayName: "虚构兰博",
+      botDisplayName: "虚构兜底名",
+      vcardName: null,
       botTagline: "你的私人 iMessage 助理",
       botAvatarDataUrl: null,
       privacyNotice: "消息仅保存在自托管实例。",
@@ -133,10 +144,33 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
     const pageToken = invite.inviteUrl!.split("/invite/")[1]!;
     const pageModel = await service.resolvePublicPage(pageToken, null);
     expect(pageModel.active).toBe(true);
+    if (pageModel.active) {
+      expect(pageModel.botDisplayName).toBe("虚构工作流角色");
+      expect(pageModel.vcardFilename).toBe("虚构工作流角色.vcf");
+    }
+
+    const defaultCard = await service.renderPublicVCard(pageToken);
+    expect(defaultCard.filename).toBe("虚构工作流角色.vcf");
+    expect(defaultCard.vcard).toContain("FN:虚构工作流角色\r\n");
+
+    const customVCardSettings = await service.saveSettings({
+      ...updatedSettings,
+      vcardName: "定制名片名",
+      expectedVersion: updatedSettings.version,
+    });
+    const customCard = await service.renderPublicVCard(pageToken);
+    expect(customCard.filename).toBe("定制名片名.vcf");
+    expect(customCard.vcard).toContain("FN:定制名片名\r\n");
+    await service.saveSettings({
+      ...customVCardSettings,
+      vcardName: null,
+      expectedVersion: customVCardSettings.version,
+    });
 
     // Claim invitee name on public page (does not enable chat yet)
     const claimed = await service.claimPublicInvite(pageToken, "虚构老张");
     expect(claimed.inviteeName).toBe("虚构老张");
+    expect(claimed.prefillText).toContain("你好 虚构工作流角色，我是虚构老张");
     expect(claimed.activationCode).toMatch(/^#BP-[0-9A-HJKMNP-TV-Z]{8}$/u);
     expect(claimed.smsUrl).toContain("sms:");
 
@@ -206,7 +240,7 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
     expect(sentReplies).toHaveLength(1);
     expect(sentReplies[0]).toMatchObject({
       providerChatId,
-      text: "你好 虚构老张，我是 虚构兰博，欢迎！",
+      text: "你好 虚构老张，我是 虚构工作流角色，欢迎！",
       idempotencyKey: `invite-welcome:${invite.id}`,
     });
 

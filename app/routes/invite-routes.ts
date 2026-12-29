@@ -38,15 +38,16 @@ function requestBaseUrl(request: {
   return `${proto}://${host}`;
 }
 
-async function readOgCoverPng(
+async function readBrandAssetPng(
   webRoot: string | false | undefined,
+  fileName: string,
 ): Promise<Buffer> {
   const candidates = [
     ...(webRoot && typeof webRoot === "string"
-      ? [resolve(webRoot, "invite-og-cover.png")]
+      ? [resolve(webRoot, fileName)]
       : []),
-    resolve(process.cwd(), "public/invite-og-cover.png"),
-    resolve(process.cwd(), "assets/brand/invite-og-cover.png"),
+    resolve(process.cwd(), "public", fileName),
+    resolve(process.cwd(), "assets/brand", fileName),
   ];
   for (const file of candidates) {
     if (existsSync(file)) {
@@ -82,10 +83,29 @@ export function registerInviteRoutes(ctx: AppRouteContext): void {
     url: "/invite/og-cover.png",
     access: "public",
     handler: async (_request, reply) => {
-      const bytes = await readOgCoverPng(ctx.options.webRoot);
+      const bytes = await readBrandAssetPng(
+        ctx.options.webRoot,
+        "invite-og-cover.png",
+      );
       return reply
         .header("content-type", "image/png")
         .header("cache-control", "public, max-age=3600")
+        .send(bytes);
+    },
+  });
+
+  ctx.kit.route({
+    method: "get",
+    url: "/invite/brand-icon.png",
+    access: "public",
+    handler: async (_request, reply) => {
+      const bytes = await readBrandAssetPng(
+        ctx.options.webRoot,
+        "bubblepilot-icon.png",
+      );
+      return reply
+        .header("content-type", "image/png")
+        .header("cache-control", "public, max-age=86400")
         .send(bytes);
     },
   });
@@ -125,7 +145,7 @@ export function registerInviteRoutes(ctx: AppRouteContext): void {
         .header("content-type", "text/vcard; charset=utf-8")
         .header(
           "content-disposition",
-          `attachment; filename="${card.filename}"`,
+          `attachment; filename="${card.asciiFilename}"; filename*=UTF-8''${encodeURIComponent(card.filename)}`,
         )
         .header("cache-control", "no-store")
         .header("x-robots-tag", "noindex, nofollow")

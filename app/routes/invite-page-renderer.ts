@@ -22,6 +22,7 @@ function safeHref(url: string | null): string | null {
 export interface InviteLandingRenderInput {
   readonly pageToken: string;
   readonly botDisplayName: string;
+  readonly vcardFilename: string;
   readonly botTagline: string;
   readonly botAvatarDataUrl: string | null;
   readonly privacyNotice: string;
@@ -45,27 +46,13 @@ function renderAvatarMarkup(
 ): string {
   const face = botAvatarDataUrl
     ? `<img class="avatar-img" src="${escapeHtml(botAvatarDataUrl)}" alt="${escapeHtml(botDisplayName)}" />`
-    : `<svg viewBox="0 0 104 92" class="assistant" aria-hidden="true">
-        <defs>
-          <linearGradient id="sky" x1="0" x2="0.28" y2="1">
-            <stop stop-color="#92deff"/><stop offset=".45" stop-color="#269aff"/><stop offset="1" stop-color="#1260ee"/>
-          </linearGradient>
-        </defs>
-        <path fill="url(#sky)" d="M52 4c27 0 49 17 49 39S79 82 52 82c-6 0-11-.7-16-2Q23 90 8 89q11-8 11-17C9 65 3 55 3 43 3 21 25 4 52 4Z"/>
-        <path d="M15 29Q34 2 72 12" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" opacity=".48"/>
-        <path d="M36 36v8m32-8v8m-25 9q9 9 18 0" fill="none" stroke="white" stroke-width="6" stroke-linecap="round"/>
-      </svg>`;
+    : `<img class="brand-icon" src="/invite/brand-icon.png" alt="${escapeHtml(botDisplayName)}" />`;
   return `<div class="portrait">
     <svg class="sparkles" viewBox="0 0 210 100" aria-hidden="true" fill="currentColor">
       <path d="M33 15Q34 26 44 27Q34 28 33 39Q32 28 22 27Q32 26 33 15M170 7Q171 15 178 16Q171 17 170 25Q169 17 162 16Q169 15 170 7"/>
       <circle cx="16" cy="60" r="3" opacity=".45"/><circle cx="191" cy="40" r="4" opacity=".6"/>
     </svg>
     ${face}
-    <svg class="reply" viewBox="0 0 60 54" aria-hidden="true">
-      <defs><linearGradient id="mint" x2="0" y2="1"><stop stop-color="#80f594"/><stop offset="1" stop-color="#0fbe52"/></linearGradient></defs>
-      <path fill="url(#mint)" stroke="var(--card)" stroke-width="3" stroke-linejoin="round" d="M30 3C14 3 2 13 2 25s12 22 28 22l8-1q6 5 17 5l-5-10Q58 34 58 25C58 13 46 3 30 3Z"/>
-      <g fill="white"><circle cx="20" cy="25" r="3"/><circle cx="30" cy="25" r="3"/><circle cx="40" cy="25" r="3"/></g>
-    </svg>
   </div>`;
 }
 
@@ -142,14 +129,13 @@ a { text-decoration: none; color: inherit; }
   box-shadow: 0 20px 56px #10346512, 0 2px 6px #10346506;
 }
 .hero-head { text-align: center; }
-.portrait { position: relative; margin: 0 auto 12px; width: 104px; height: 88px; }
-.sparkles { position: absolute; width: 210px; top: -6px; left: -53px; color: #59aaff; }
-.assistant, .avatar-img { position: relative; height: 88px; filter: drop-shadow(0 8px 9px #1469dc33); }
-.avatar-img { width: 88px; border: 3px solid var(--card); border-radius: 50%; object-fit: cover; }
-.reply { width: 49px; position: absolute; bottom: -1px; right: -8px; filter: drop-shadow(0 4px 5px #009c5226); }
+.portrait { position: relative; margin: 0 auto 12px; width: 104px; height: 96px; display: grid; place-items: center; }
+.sparkles { position: absolute; width: 210px; top: -4px; left: -53px; color: #59aaff; pointer-events: none; }
+.brand-icon, .avatar-img { position: relative; width: 92px; height: 92px; object-fit: contain; filter: drop-shadow(0 10px 14px #1469dc2e); }
+.avatar-img { width: 88px; height: 88px; border: 3px solid var(--card); border-radius: 50%; object-fit: cover; }
 @media (prefers-reduced-motion: no-preference) {
-  .reply { animation: arrive .45s ease-out; }
-  @keyframes arrive { from { opacity: 0; transform: translateY(6px) scale(.8); } }
+  .brand-icon, .avatar-img { animation: arrive .42s ease-out; }
+  @keyframes arrive { from { opacity: 0; transform: translateY(6px) scale(.92); } }
 }
 h1 { font-size: clamp(21px,6vw,26px); line-height: 1.3; letter-spacing: -.025em; }
 .tagline { margin-top: 6px; color: var(--muted); font-size: 14px; }
@@ -235,6 +221,8 @@ export function renderInviteLandingHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
   <title>${escapeHtml(title)}</title>
+  <link rel="icon" type="image/png" href="/invite/brand-icon.png" />
+  <link rel="apple-touch-icon" href="/invite/brand-icon.png" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(input.botTagline)}" />
@@ -248,7 +236,7 @@ export function renderInviteLandingHtml(
     <section class="hero-card">
       <div class="hero-head">
         ${renderAvatarMarkup(input.botDisplayName, input.botAvatarDataUrl)}
-        <h1>你好，我是 ${escapeHtml(input.botDisplayName)}</h1>
+        <h1>你好，我是${escapeHtml(input.botDisplayName)}</h1>
         <p class="tagline">${escapeHtml(input.botTagline)}</p>
       </div>
 
@@ -311,7 +299,7 @@ export function renderInviteLandingHtml(
         </div>
 
         <div class="utilities">
-          <a class="secondary-btn" href="${escapeHtml(vcardEndpoint)}" download="bubblepilot-assistant.vcf">
+          <a class="secondary-btn" href="${escapeHtml(vcardEndpoint)}" download="${escapeHtml(input.vcardFilename)}">
             ${icon("M15 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM3 21a8 7 0 0 1 13-5m4-3v8m-4-4h8")}保存联系人
           </a>
           <details>
@@ -460,6 +448,8 @@ export function renderInviteUnavailableHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
   <title>${escapeHtml(title)}</title>
+  <link rel="icon" type="image/png" href="/invite/brand-icon.png" />
+  <link rel="apple-touch-icon" href="/invite/brand-icon.png" />
   <style>${SHARED_STYLES}</style>
 </head>
 <body>
