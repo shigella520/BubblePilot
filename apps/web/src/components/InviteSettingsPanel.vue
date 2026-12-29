@@ -5,7 +5,11 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Plus,
+  Clock3,
+  History,
+  LockKeyhole,
+  Settings2,
+  UserRoundPlus,
   QrCode,
   RefreshCw,
   RotateCw,
@@ -18,7 +22,9 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useAsyncFeedback } from "../composables/useAsyncFeedback";
 import { apiRequest, errorMessage, jsonBody } from "../services/api";
 import { useSessionStore } from "../stores/session";
-import { encodeQrMatrix, renderQrSvg } from "../utils/qr-svg";
+import { confirmAction } from "../services/confirm";
+import ModalShell from "./ModalShell.vue";
+import { renderQrSvg } from "../utils/qr-svg";
 import DismissibleMessage from "./DismissibleMessage.vue";
 
 interface InviteSettingsView {
@@ -85,6 +91,11 @@ const actionBusyId = ref<string | null>(null);
 const loadError = ref("");
 const { message, messageIsError, clear, showError, run } = useAsyncFeedback();
 
+const configuring = ref(false);
+const listError = ref("");
+const optionsError = ref("");
+const listBusy = ref(false);
+let listRequest = 0;
 const settings = ref<InviteSettingsView | null>(null);
 const invites = ref<InviteRecordView[]>([]);
 const workflows = ref<WorkflowOption[]>([]);
@@ -127,31 +138,35 @@ watch(
   },
 );
 
+const ready = computed(() =>
+  Boolean(
+    settings.value?.enabled &&
+    settings.value.publicBaseUrl &&
+    settings.value.botImessageAddress,
+  ),
+);
 const canCreateInvite = computed(
   () =>
     session.sensitiveActive &&
-    Boolean(settings.value?.enabled) &&
-    Boolean(settings.value?.publicBaseUrl) &&
-    Boolean(settings.value?.botImessageAddress) &&
-    Boolean(createForm.workflowId),
+    ready.value &&
+    Boolean(createForm.workflowId) &&
+    !saveBusy.value &&
+    !busy.value,
+);
+const welcomePreview = computed(() =>
+  settingsForm.welcomeMessageTemplate
+    .replaceAll("{{name}}", "小禾")
+    .replaceAll("{{botName}}", settingsForm.botDisplayName.trim() || "助理")
+    .trim(),
 );
 
-const qrCells = computed(() => {
+const qrSrc = computed(() => {
   const url = qrInvite.value?.inviteUrl;
   if (!url) return null;
   try {
-    const matrix = encodeQrMatrix(url);
-    const quiet = 4;
-    const size = matrix.length;
-    const rects: Array<{ x: number; y: number }> = [];
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        if (matrix[r]?.[c]) {
-          rects.push({ x: c + quiet, y: r + quiet });
-        }
-      }
-    }
-    return { total: size + quiet * 2, rects };
+    return (
+      "data:image/svg+xml;charset=utf-8," + encodeURIComponent(renderQrSvg(url))
+    );
   } catch {
     return null;
   }
@@ -177,7 +192,32 @@ async function loadInvitesOnly() {
   const qs = statusFilter.value
     ? `?status=${statusFilter.value}&limit=50`
     : "?limit=50";
-  invites.value = await apiRequest<InviteRecordView[]>(`/api/v1/invites${qs}`);
+  const request = ++listRequest;
+  listBusy.value = true;
+  listError.value = "";
+  try {
+    const rows = await apiRequest<InviteRecordView[]>(`/api/v1/invites${qs}`);
+    if (request === listRequest) invites.value = rows;
+  } catch (cause) {
+    if (request === listRequest) listError.value = errorMessage(cause);
+  } finally {
+    if (request === listRequest) listBusy.value = false;
+  }
+}
+
+async function loadOptions() {
+  optionsError.value = "";
+  try {
+    const [loadedWorkflows, loadedTriggers] = await Promise.all([
+      apiRequest<WorkflowOption[]>("/api/v1/workflows"),
+      apiRequest<TriggerOption[]>("/api/v1/triggers"),
+    ]);
+    workflows.value = loadedWorkflows;
+    triggers.value = loadedTriggers;
+    createForm.workflowId = loadedWorkflows[0]?.id ?? "";
+  } catch (cause) {
+    optionsError.value = errorMessage(cause);
+  }
 }
 
 async function load() {
@@ -186,23 +226,13 @@ async function load() {
   clear();
   loadError.value = "";
   try {
-    const [loadedSettings, loadedWorkflows, loadedTriggers] = await Promise.all(
-      [
-        apiRequest<InviteSettingsView>("/api/v1/invites/settings"),
-        apiRequest<WorkflowOption[]>("/api/v1/workflows").catch(() => []),
-        apiRequest<TriggerOption[]>("/api/v1/triggers").catch(() => []),
-      ],
+    applySettings(
+      await apiRequest<InviteSettingsView>("/api/v1/invites/settings"),
     );
-    applySettings(loadedSettings);
-    workflows.value = loadedWorkflows;
-    triggers.value = loadedTriggers;
-    if (!createForm.workflowId && loadedWorkflows[0]) {
-      createForm.workflowId = loadedWorkflows[0].id;
-    }
-    await loadInvitesOnly();
+    configuring.value = !ready.value;
+    await Promise.all([loadOptions(), loadInvitesOnly()]);
   } catch (e) {
-    if (settings.value) showError(e);
-    else loadError.value = errorMessage(e);
+    loadError.value = errorMessage(e);
   } finally {
     busy.value = false;
   }
@@ -235,6 +265,7 @@ function saveSettings() {
         },
       );
       applySettings(updated);
+      configuring.value = !ready.value;
       await loadInvitesOnly();
     },
     { successMessage: "邀请引导配置已保存。" },
@@ -243,29 +274,39 @@ function saveSettings() {
 
 function createInvite() {
   if (!canCreateInvite.value) return;
-  return run(
-    createBusy,
-    async () => {
-      const created = await apiRequest<InviteRecordView>("/api/v1/invites", {
-        method: "POST",
-        body: jsonBody({
-          label: createForm.label.trim() || null,
-          workflowId: createForm.workflowId,
-          triggerId: createForm.triggerId || null,
-          enableLongTermMemory: createForm.enableLongTermMemory,
-          expiresInHours: Number(createForm.expiresInHours),
-        }),
-      });
-      createForm.label = "";
-      qrInvite.value = created;
-      await loadInvitesOnly();
-    },
-    { successMessage: "已生成单人专属邀请二维码。" },
-  );
+  return run(createBusy, async () => {
+    const created = await apiRequest<InviteRecordView>("/api/v1/invites", {
+      method: "POST",
+      body: jsonBody({
+        label: createForm.label.trim() || null,
+        workflowId: createForm.workflowId,
+        triggerId: createForm.triggerId || null,
+        enableLongTermMemory: createForm.enableLongTermMemory,
+        expiresInHours: Number(createForm.expiresInHours),
+      }),
+    });
+    createForm.label = "";
+    if (created.inviteUrl) qrInvite.value = created;
+    else showError("邀请已生成，但链接不可用。请检查公开访问域名。");
+    await loadInvitesOnly();
+  });
 }
 
 async function revokeInvite(item: InviteRecordView) {
-  if (!session.sensitiveActive) return;
+  if (!session.sensitiveActive || actionBusyId.value) return;
+  const active = item.status === "activated";
+  const confirmed = await confirmAction(
+    active
+      ? "将关闭该私聊的监听，并移除本次邀请添加的触发器白名单。此操作无法撤销。"
+      : "撤销后，已发出的链接和二维码将立即失效。",
+    {
+      title: `撤销「${item.label || "未命名邀请"}」？`,
+      confirmText: active ? "停用并撤销" : "撤销邀请",
+      danger: true,
+    },
+  );
+  if (!confirmed) return;
+  if (!session.sensitiveActive || actionBusyId.value) return;
   actionBusyId.value = item.id;
   clear();
   try {
@@ -282,7 +323,7 @@ async function revokeInvite(item: InviteRecordView) {
 }
 
 async function retryWelcome(item: InviteRecordView) {
-  if (!session.sensitiveActive) return;
+  if (!session.sensitiveActive || actionBusyId.value) return;
   actionBusyId.value = item.id;
   clear();
   try {
@@ -298,9 +339,16 @@ async function retryWelcome(item: InviteRecordView) {
   }
 }
 
-async function copyText(text: string, key: string) {
-  if (!navigator.clipboard?.writeText) return;
-  await navigator.clipboard.writeText(text);
+async function copyText(item: InviteRecordView) {
+  if (!item.inviteUrl) return;
+  try {
+    await navigator.clipboard.writeText(item.inviteUrl);
+  } catch {
+    qrInvite.value = item;
+    showError("浏览器无法自动复制，请选中二维码下方的链接手动复制。");
+    return;
+  }
+  const key = item.id;
   copiedKey.value = key;
   setTimeout(() => {
     if (copiedKey.value === key) copiedKey.value = null;
@@ -309,10 +357,7 @@ async function copyText(text: string, key: string) {
 
 function downloadQrPng() {
   const item = qrInvite.value;
-  if (!item?.inviteUrl) return;
-  const svg = renderQrSvg(item.inviteUrl, 4);
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  const blobUrl = URL.createObjectURL(blob);
+  if (!item || !qrSrc.value) return;
   const img = new Image();
   img.onload = () => {
     const canvas = document.createElement("canvas");
@@ -327,10 +372,10 @@ function downloadQrPng() {
       a.href = canvas.toDataURL("image/png");
       a.download = `bubblepilot-invite-${item.id.slice(0, 8)}.png`;
       a.click();
-    }
-    URL.revokeObjectURL(blobUrl);
+    } else showError("无法生成图片，请复制链接。");
   };
-  img.src = blobUrl;
+  img.onerror = () => showError("二维码加载失败，请复制链接。");
+  img.src = qrSrc.value;
 }
 
 function handleAvatarFile(event: Event) {
@@ -404,10 +449,18 @@ function formatTime(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", { hour12: false });
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 watch(statusFilter, () => {
+  invites.value = [];
   void loadInvitesOnly();
 });
 
@@ -418,19 +471,46 @@ onMounted(load);
   <section id="invites" class="admin-panel invite-panel">
     <div class="panel-head">
       <div>
-        <p class="card-kicker">用户引导</p>
-        <h2>iMessage 邀请管理</h2>
+        <div class="heading">
+          <h2>iMessage 邀请管理</h2>
+          <span
+            v-if="settings"
+            class="table-status"
+            :class="ready ? 'healthy' : 'warning'"
+            >{{ ready ? "已启用" : "未启用" }}</span
+          >
+        </div>
+        <p class="panel-description">
+          每份邀请仅限一人使用，受邀人通过 iMessage 发送口令后激活。
+        </p>
       </div>
-      <button class="button secondary" :disabled="busy" @click="load">
-        <RefreshCw :size="16" />{{ busy ? "刷新中…" : "刷新" }}
+      <div class="tools">
+        <button
+          class="button secondary settings-toggle"
+          :aria-expanded="configuring"
+          aria-controls="invite-config"
+          :disabled="!settings || saveBusy"
+          @click="configuring = !configuring"
+        >
+          <Settings2 :size="16" />{{ configuring ? "收起配置" : "邀请配置" }}
+        </button>
+        <button
+          class="button secondary"
+          aria-label="刷新邀请记录"
+          title="刷新邀请记录"
+          :disabled="busy || listBusy"
+          @click="settings ? loadInvitesOnly() : load()"
+        >
+          <RefreshCw :size="16" :class="{ spinning: busy || listBusy }" />
+        </button>
+      </div>
+    </div>
+    <div v-if="!session.sensitiveActive" class="notice">
+      <span>修改配置或管理邀请前，请先完成敏感操作验证。</span>
+      <button class="button secondary small" @click="session.requestUnlock()">
+        <LockKeyhole :size="14" />验证身份
       </button>
     </div>
-    <p class="panel-description">
-      面向单人的一次性扫码邀请：受邀人打开独立公开引导页填写称呼、一键拉起
-      iMessage
-      发送激活口令后，系统自动开启私聊监听、写入称呼、开启长期检索并发送固定欢迎语。
-    </p>
-
     <DismissibleMessage v-if="loadError" error inline @close="loadError = ''">
       {{ loadError }}
     </DismissibleMessage>
@@ -443,33 +523,42 @@ onMounted(load);
     </DismissibleMessage>
 
     <!-- Global Invite Settings -->
-    <form class="invite-block" @submit.prevent="saveSettings">
+    <form
+      v-show="configuring"
+      id="invite-config"
+      class="invite-block"
+      @submit.prevent="saveSettings"
+    >
       <div class="invite-subhead">
-        <h3>引导页与欢迎模板配置</h3>
+        <h3>邀请配置</h3>
         <label class="invite-switch">
           <input
             v-model="settingsForm.enabled"
             type="checkbox"
             :disabled="saveBusy || !settings || !session.sensitiveActive"
           />
-          <span>启用公开邀请激活</span>
+          <span>启用公开邀请</span>
         </label>
       </div>
 
       <div class="invite-grid">
         <label>
-          <span>公开访问域名（用于生成链接与富预览封面）</span>
+          <span>公开访问域名</span>
           <input
             v-model="settingsForm.publicBaseUrl"
+            :required="settingsForm.enabled"
+            maxlength="300"
             type="url"
             placeholder="https://bp.example.com"
             :disabled="saveBusy || !settings"
           />
         </label>
         <label>
-          <span>Bot 对外 iMessage 账号（Apple ID / 手机号）</span>
+          <span>iMessage 账号（Apple ID 或手机号）</span>
           <input
             v-model="settingsForm.botImessageAddress"
+            :required="settingsForm.enabled"
+            maxlength="200"
             type="text"
             placeholder="assistant@icloud.com"
             :disabled="saveBusy || !settings"
@@ -497,7 +586,7 @@ onMounted(load);
       </div>
 
       <label>
-        <span>一句话简介（展示在引导页与 iMessage 富链接预览）</span>
+        <span>一句话简介（引导页与链接预览）</span>
         <input
           v-model="settingsForm.botTagline"
           type="text"
@@ -518,8 +607,8 @@ onMounted(load);
           }}</span>
         </div>
         <div class="avatar-actions">
-          <label class="button secondary upload-btn">
-            <Upload :size="15" />上传角色头像（自动裁切 160×160）
+          <label class="button secondary">
+            <Upload :size="15" />上传头像
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
@@ -538,11 +627,12 @@ onMounted(load);
             清除头像
           </button>
         </div>
+        <small>自动裁切为 160 × 160 像素</small>
       </div>
 
       <label>
         <span
-          >激活后系统固定欢迎语模板（支持 &#123;&#123;name&#125;&#125; 和
+          >激活欢迎语（支持 &#123;&#123;name&#125;&#125; 和
           &#123;&#123;botName&#125;&#125;）</span
         >
         <textarea
@@ -551,10 +641,13 @@ onMounted(load);
           :disabled="saveBusy || !settings"
         />
         <small>
-          受邀人发送首条激活口令后直接由系统发送该欢迎语，不消耗 AI
-          Token；从下一条消息起进入工作流对话。
+          系统自动发送，不消耗 AI Token。下一条消息开始进入工作流。
         </small>
       </label>
+      <details class="preview">
+        <summary>预览欢迎语（以「小禾」为例）</summary>
+        <p>{{ welcomePreview }}</p>
+      </details>
 
       <label>
         <span>公开引导页隐私说明</span>
@@ -586,9 +679,6 @@ onMounted(load);
         </label>
       </div>
 
-      <p v-if="!session.sensitiveActive" class="panel-description">
-        保存配置、生成或撤销邀请需要先完成敏感操作验证。
-      </p>
       <div class="form-actions">
         <button
           class="button primary"
@@ -602,9 +692,14 @@ onMounted(load);
     </form>
 
     <!-- Create Single-Use Invite -->
-    <form class="invite-block" @submit.prevent="createInvite">
+    <form
+      v-if="ready"
+      class="invite-block create"
+      @submit.prevent="createInvite"
+    >
       <div class="invite-subhead">
-        <h3>发起单人一次性邀请</h3>
+        <h3><UserRoundPlus :size="19" />发起邀请</h3>
+        <span class="role-name">{{ settings?.botDisplayName }}</span>
       </div>
       <div class="invite-grid">
         <label>
@@ -613,7 +708,7 @@ onMounted(load);
             v-model="createForm.label"
             type="text"
             maxlength="120"
-            placeholder="例如：老张体验"
+            placeholder="可选，方便日后查找"
             :disabled="createBusy"
           />
         </label>
@@ -627,9 +722,9 @@ onMounted(load);
           </select>
         </label>
         <label>
-          <span>关联触发器（白名单模式时自动加入私聊）</span>
+          <span>关联触发器</span>
           <select v-model="createForm.triggerId" :disabled="createBusy">
-            <option value="">不指定（依赖工作流全局触发器）</option>
+            <option value="">使用全局触发器</option>
             <option v-for="t in filteredTriggers" :key="t.id" :value="t.id">
               {{ t.name }}
             </option>
@@ -641,50 +736,71 @@ onMounted(load);
             v-model.number="createForm.expiresInHours"
             :disabled="createBusy"
           >
+            <option
+              v-if="
+                settings &&
+                ![24, 72, 168, 720].includes(settings.defaultExpiryHours)
+              "
+              :value="settings.defaultExpiryHours"
+            >
+              {{ settings.defaultExpiryHours }} 小时
+            </option>
             <option :value="24">24 小时</option>
-            <option :value="72">3 天（72 小时）</option>
+            <option :value="72">3 天</option>
             <option :value="168">7 天</option>
             <option :value="720">30 天</option>
           </select>
         </label>
       </div>
 
-      <label class="invite-switch">
-        <input
-          v-model="createForm.enableLongTermMemory"
-          type="checkbox"
-          :disabled="createBusy"
-        />
-        <span>激活后自动为该私聊开启长期检索（RAG）</span>
-      </label>
+      <div class="create-actions">
+        <label class="invite-switch">
+          <input
+            v-model="createForm.enableLongTermMemory"
+            type="checkbox"
+            :disabled="createBusy"
+          />
+          <span>激活后开启私聊长期检索</span>
+        </label>
 
-      <div class="form-actions">
-        <button
-          class="button primary"
-          type="submit"
-          :disabled="!canCreateInvite || createBusy"
-          :aria-busy="createBusy"
-        >
-          <Plus :size="16" />生成邀请链接与二维码
-        </button>
-        <span
-          v-if="
-            settings &&
-            (!settings.enabled ||
-              !settings.publicBaseUrl ||
-              !settings.botImessageAddress)
-          "
-          class="panel-description"
-        >
-          请先在上方启用邀请并保存公开域名与 Bot iMessage 账号。
-        </span>
+        <div class="form-actions">
+          <button
+            class="button primary"
+            type="submit"
+            :disabled="!canCreateInvite || createBusy"
+            :aria-busy="createBusy"
+          >
+            <QrCode :size="17" />生成邀请
+          </button>
+        </div>
       </div>
+      <div v-if="optionsError" class="notice" role="alert">
+        {{ optionsError
+        }}<button
+          type="button"
+          class="button secondary small"
+          @click="loadOptions"
+        >
+          重新加载工作流和触发器
+        </button>
+      </div>
+      <small v-else-if="!busy && !workflows.length"
+        >暂无可用工作流，请先创建工作流或重新加载页面。</small
+      >
     </form>
+    <p v-else-if="settings" class="notice">
+      请先启用公开邀请，填写公开访问域名和 iMessage 账号并保存。
+    </p>
 
     <!-- Invite History -->
-    <div class="invite-block">
+    <div v-if="settings" class="history">
       <div class="invite-subhead">
-        <h3>邀请记录（{{ invites.length }}）</h3>
+        <h3>
+          <History :size="19" />邀请记录
+          <small v-if="!listBusy && !listError"
+            >最近 {{ invites.length }} 条</small
+          >
+        </h3>
         <select
           v-model="statusFilter"
           class="filter-select"
@@ -698,10 +814,26 @@ onMounted(load);
         </select>
       </div>
 
-      <p v-if="invites.length === 0" class="panel-description">
-        暂无邀请记录。
+      <div v-if="listError" class="notice" role="alert">
+        {{ listError
+        }}<button class="button secondary small" @click="loadInvitesOnly">
+          重试
+        </button>
+      </div>
+      <p
+        v-else-if="listBusy && !invites.length"
+        class="panel-description"
+        role="status"
+      >
+        正在加载邀请记录…
       </p>
-
+      <p v-else-if="!invites.length" class="panel-description">
+        {{
+          statusFilter
+            ? "该状态下暂无邀请。"
+            : "暂无邀请记录。生成邀请后，可在这里查看激活状态。"
+        }}
+      </p>
       <div v-else class="invite-list">
         <article v-for="item in invites" :key="item.id" class="invite-card">
           <header class="invite-card-head">
@@ -737,7 +869,7 @@ onMounted(load);
                 v-if="item.status === 'pending' && item.inviteUrl"
                 type="button"
                 class="button secondary small"
-                @click="copyText(item.inviteUrl, item.id)"
+                @click="copyText(item)"
               >
                 <Check v-if="copiedKey === item.id" :size="14" />
                 <Copy v-else :size="14" />
@@ -750,7 +882,7 @@ onMounted(load);
                 "
                 type="button"
                 class="button secondary small"
-                :disabled="!session.sensitiveActive || actionBusyId === item.id"
+                :disabled="!session.sensitiveActive || !!actionBusyId"
                 @click="retryWelcome(item)"
               >
                 <RotateCw :size="14" />重发欢迎语
@@ -758,8 +890,8 @@ onMounted(load);
               <button
                 v-if="item.status === 'pending' || item.status === 'activated'"
                 type="button"
-                class="button secondary small danger-text"
-                :disabled="!session.sensitiveActive || actionBusyId === item.id"
+                class="button small danger-ghost"
+                :disabled="!session.sensitiveActive || !!actionBusyId"
                 @click="revokeInvite(item)"
               >
                 <Ban :size="14" />{{
@@ -770,301 +902,412 @@ onMounted(load);
           </header>
 
           <div class="invite-meta">
-            <span>工作流：{{ item.workflowName || item.workflowId }}</span>
-            <span v-if="item.triggerName">触发器：{{ item.triggerName }}</span>
-            <span
-              >口令提示：<code>#{{ item.activationCodeHint }}</code></span
+            <span>{{ item.workflowName || item.workflowId }}</span>
+            <span v-if="item.inviteeName">称呼 · {{ item.inviteeName }}</span>
+            <span v-if="item.status === 'activated'"
+              >激活于 {{ formatTime(item.activatedAt) }}</span
             >
-            <span v-if="item.inviteeName"
-              >受邀称呼：{{ item.inviteeName }}</span
+            <span v-else-if="item.status === 'revoked'"
+              >撤销于 {{ formatTime(item.revokedAt) }}</span
             >
-            <span v-if="item.activatedChatName">
-              绑定私聊：{{ item.activatedChatName }}
-            </span>
-            <span>到期：{{ formatTime(item.expiresAt) }}</span>
-            <span v-if="item.activatedAt">
-              激活于：{{ formatTime(item.activatedAt) }}
-            </span>
+            <span v-else>{{ formatTime(item.expiresAt) }} 到期</span>
           </div>
+          <details>
+            <summary>邀请详情</summary>
+            <div class="invite-meta">
+              <span>触发器 · {{ item.triggerName || "全局触发器" }}</span>
+              <span
+                >口令提示 · <code>#{{ item.activationCodeHint }}</code></span
+              >
+              <span v-if="item.activatedChatName"
+                >绑定私聊 · {{ item.activatedChatName }}</span
+              >
+              <span>创建于 {{ formatTime(item.createdAt) }}</span>
+              <span>到期于 {{ formatTime(item.expiresAt) }}</span>
+              <span v-if="item.activatedAt"
+                >激活于 {{ formatTime(item.activatedAt) }}</span
+              >
+            </div>
+          </details>
         </article>
       </div>
     </div>
 
     <!-- QR Code Modal -->
-    <div
-      v-if="qrInvite && qrInvite.inviteUrl"
-      class="qr-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="专属邀请二维码"
-      @click.self="qrInvite = null"
+    <ModalShell
+      v-if="qrInvite?.inviteUrl"
+      labelledby="invite-qr-title"
+      @close="qrInvite = null"
     >
       <div class="qr-dialog">
-        <header class="qr-head">
-          <div>
-            <h3>{{ qrInvite.label || "单人专属邀请二维码" }}</h3>
-            <p class="panel-description">
-              把二维码给对方扫码，或复制下方链接直接转发到
-              iMessage（带富链接预览）。
-            </p>
-          </div>
-          <button
-            type="button"
-            class="button secondary small"
-            aria-label="关闭"
-            @click="qrInvite = null"
-          >
-            <X :size="16" />
-          </button>
-        </header>
-
-        <div class="qr-canvas-box">
-          <svg
-            v-if="qrCells"
-            class="qr-svg"
-            :viewBox="`0 0 ${qrCells.total} ${qrCells.total}`"
-            shape-rendering="crispEdges"
-            role="img"
-            aria-label="邀请二维码"
-          >
-            <rect
-              :width="qrCells.total"
-              :height="qrCells.total"
-              class="qr-bg"
-            />
-            <rect
-              v-for="(pt, idx) in qrCells.rects"
-              :key="idx"
-              :x="pt.x"
-              :y="pt.y"
-              width="1"
-              height="1"
-              class="qr-fg"
-            />
-          </svg>
-        </div>
-
+        <button
+          type="button"
+          class="button secondary close"
+          aria-label="关闭"
+          @click="qrInvite = null"
+        >
+          <X :size="17" />
+        </button>
+        <p class="card-kicker">iMessage · 单人邀请</p>
+        <h3 id="invite-qr-title">{{ qrInvite.label || "专属邀请二维码" }}</h3>
+        <p class="qr-expiry">
+          <Clock3 :size="14" />{{ formatTime(qrInvite.expiresAt) }} 前有效
+        </p>
+        <img v-if="qrSrc" :src="qrSrc" class="qr-svg" alt="邀请二维码" />
+        <p v-else class="notice">无法生成二维码，请直接分享下方链接。</p>
         <code class="qr-url">{{ qrInvite.inviteUrl }}</code>
-
-        <div class="form-actions qr-actions">
+        <div class="qr-actions">
           <button
             type="button"
             class="button primary"
-            @click="copyText(qrInvite.inviteUrl!, 'modal-url')"
+            @click="copyText(qrInvite)"
           >
-            <Check v-if="copiedKey === 'modal-url'" :size="16" />
+            <Check v-if="copiedKey === qrInvite.id" :size="16" />
             <Copy v-else :size="16" />
-            {{ copiedKey === "modal-url" ? "已复制链接" : "复制邀请链接" }}
+            {{ copiedKey === qrInvite.id ? "已复制" : "复制链接" }}
           </button>
-          <button type="button" class="button secondary" @click="downloadQrPng">
-            <Download :size="16" />下载二维码 PNG
-          </button>
-          <a
+          <button
+            type="button"
             class="button secondary"
-            :href="qrInvite.inviteUrl"
-            target="_blank"
-            rel="noopener noreferrer"
+            :disabled="!qrSrc"
+            @click="downloadQrPng"
           >
-            <ExternalLink :size="16" />预览引导页
-          </a>
+            <Download :size="16" />保存图片
+          </button>
         </div>
+        <a
+          class="preview-link"
+          :href="qrInvite.inviteUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          >预览引导页<ExternalLink :size="14"
+        /></a>
       </div>
-    </div>
+    </ModalShell>
   </section>
 </template>
 
 <style scoped>
-.invite-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--bubblepilot-space-3);
-  padding-top: var(--bubblepilot-space-4);
-  margin-top: var(--bubblepilot-space-4);
-  border-top: 1px solid var(--bubblepilot-line);
+.invite-panel {
+  container-type: inline-size;
+  font-size: var(--bubblepilot-text-md);
+  overflow-wrap: anywhere;
 }
-.invite-subhead {
+.panel-head,
+.heading,
+.tools,
+.invite-subhead,
+.invite-card-head,
+.invite-card-title,
+.invite-card-actions,
+.invite-meta,
+.avatar-row,
+.avatar-actions,
+.create-actions,
+.notice,
+h3 {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-3);
+  gap: var(--bubblepilot-space-2);
   flex-wrap: wrap;
 }
-.invite-subhead h3 {
-  font-size: var(--bubblepilot-text-lg);
+.panel-head,
+.invite-subhead,
+.invite-card-head,
+.create-actions,
+.notice {
+  justify-content: space-between;
+  flex-direction: row;
+  gap: var(--bubblepilot-space-3);
+}
+.panel-description {
+  margin: var(--bubblepilot-space-1) 0 0;
+}
+.settings-toggle[aria-expanded="true"] {
+  background: var(--bubblepilot-info-bg);
+  border-color: var(--bubblepilot-info-line);
+}
+.tools .button:last-child,
+.close {
+  width: 42px;
+  padding: 0;
+}
+.notice {
+  padding: var(--bubblepilot-space-3) var(--bubblepilot-space-4);
+  margin: var(--bubblepilot-space-4) 0 0;
+  border-radius: var(--bubblepilot-radius-sm);
+  color: var(--bubblepilot-warning);
+  background: var(--bubblepilot-warning-bg);
+}
+.invite-block,
+.history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--bubblepilot-space-4);
+  margin-top: var(--bubblepilot-space-5);
+}
+.invite-block {
+  border-radius: var(--bubblepilot-radius-md);
+  border: 1px solid var(--bubblepilot-line);
+  background: var(--bubblepilot-surface);
+  padding: var(--bubblepilot-space-5);
+}
+.create {
+  background:
+    linear-gradient(115deg, var(--bubblepilot-info-bg), transparent 80%),
+    var(--bubblepilot-surface);
+  border-color: var(--bubblepilot-info-line);
+}
+h3 {
   margin: 0;
+  font-size: var(--bubblepilot-text-lg);
+}
+h3 svg {
+  color: var(--bubblepilot-accent);
+}
+small,
+.role-name,
+.invite-meta,
+summary,
+.qr-expiry {
+  font-size: var(--bubblepilot-text-sm);
+  font-weight: 500;
+  color: var(--bubblepilot-muted);
+}
+.role-name {
+  overflow-wrap: anywhere;
 }
 .invite-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--bubblepilot-space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--bubblepilot-space-4);
+}
+.create .invite-grid {
+  grid-template-columns: 1.2fr 1fr 1fr 0.65fr;
+}
+.invite-block label > span {
+  font-size: var(--bubblepilot-text-sm);
+  color: var(--bubblepilot-neutral);
+}
+.invite-block input,
+.invite-block select,
+textarea {
+  border-color: var(--bubblepilot-line-strong);
+}
+textarea {
+  font: inherit;
+  line-height: 1.6;
 }
 .invite-switch {
   display: inline-flex;
   align-items: center;
-  gap: var(--bubblepilot-space-2);
-  font-size: var(--bubblepilot-text-md);
   cursor: pointer;
 }
-.avatar-row {
-  display: flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-3);
-  flex-wrap: wrap;
-}
 .avatar-preview {
-  width: 52px;
-  height: 52px;
-  border-radius: 999px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
   overflow: hidden;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
+  display: grid;
+  place-items: center;
+  background: var(--bubblepilot-info-bg);
   color: var(--bubblepilot-accent);
-  flex-shrink: 0;
+  font-weight: 700;
 }
 .avatar-preview img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.avatar-actions {
-  display: flex;
-  gap: var(--bubblepilot-space-2);
-  flex-wrap: wrap;
-}
-.upload-btn {
+summary {
   cursor: pointer;
+  width: fit-content;
+}
+summary:hover {
+  color: var(--bubblepilot-text);
+}
+.preview p {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  background: var(--bubblepilot-surface-subtle);
+  padding: var(--bubblepilot-space-3);
+  border-radius: var(--bubblepilot-radius-sm);
 }
 .filter-select {
   width: auto;
-  min-width: 120px;
+  min-height: 36px;
+  font-size: var(--bubblepilot-text-sm);
 }
 .invite-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--bubblepilot-space-3);
+  background: var(--bubblepilot-surface);
+  border-radius: var(--bubblepilot-radius-md);
+  border: 1px solid var(--bubblepilot-line);
 }
 .invite-card {
-  border: 1px solid var(--bubblepilot-line);
-  border-radius: var(--bubblepilot-radius-sm);
-  background: var(--bubblepilot-surface-subtle);
-  padding: var(--bubblepilot-space-3) var(--bubblepilot-space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--bubblepilot-space-2);
+  padding: var(--bubblepilot-space-4) var(--bubblepilot-space-5);
 }
-.invite-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-  flex-wrap: wrap;
+.invite-card + .invite-card {
+  border-top: 1px solid var(--bubblepilot-line);
 }
-.invite-card-title {
-  display: flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-  flex-wrap: wrap;
-}
-.invite-card-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-  flex-wrap: wrap;
+.invite-card-title strong {
+  font-size: var(--bubblepilot-text-lg);
 }
 .invite-meta {
+  display: inline-flex;
+  column-gap: var(--bubblepilot-space-4);
+  margin-top: var(--bubblepilot-space-1);
+}
+.invite-card details {
+  display: inline;
+  margin-left: var(--bubblepilot-space-4);
+}
+.invite-card summary {
+  display: inline-block;
+}
+.invite-card summary::after {
+  content: " ＋";
+}
+.invite-card details[open] summary::after {
+  content: " －";
+}
+.invite-card details .invite-meta {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--bubblepilot-space-2) var(--bubblepilot-space-4);
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
+  padding: var(--bubblepilot-space-3);
+  background: var(--bubblepilot-surface-subtle);
+  border-radius: var(--bubblepilot-radius-sm);
 }
 .button.small {
-  padding: var(--bubblepilot-space-1) var(--bubblepilot-space-3);
+  min-height: 34px;
+  padding: 0 var(--bubblepilot-space-3);
   font-size: var(--bubblepilot-text-sm);
-}
-.danger-text {
-  color: var(--bubblepilot-danger);
+  gap: var(--bubblepilot-space-1);
 }
 .table-status.info {
   background: var(--bubblepilot-info-bg);
-  color: var(--bubblepilot-info);
-  border-color: var(--bubblepilot-info-line);
-}
-.table-status.danger {
-  background: var(--bubblepilot-danger-bg);
-  color: var(--bubblepilot-danger);
-  border-color: var(--bubblepilot-danger-line);
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 72%,
+    var(--bubblepilot-text)
+  );
 }
 .table-status.muted {
   background: var(--bubblepilot-neutral-bg);
   color: var(--bubblepilot-neutral);
-  border-color: var(--bubblepilot-neutral-line);
-}
-.qr-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(24, 24, 24, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--bubblepilot-space-4);
 }
 .qr-dialog {
-  width: 100%;
-  max-width: 440px;
-  background: var(--bubblepilot-surface);
-  border: 1px solid var(--bubblepilot-line-strong);
-  border-radius: var(--bubblepilot-radius-md);
-  box-shadow: var(--bubblepilot-shadow);
+  position: relative;
+  width: min(408px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--bubblepilot-radius-lg);
+  color: var(--bubblepilot-text);
+  background:
+    linear-gradient(var(--bubblepilot-info-bg), transparent 160px),
+    var(--bubblepilot-surface);
+  text-align: center;
   padding: var(--bubblepilot-space-5);
-  display: flex;
-  flex-direction: column;
-  gap: var(--bubblepilot-space-4);
+  font-size: var(--bubblepilot-text-md);
+  box-shadow: var(--bubblepilot-shadow);
 }
-.qr-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-3);
+.close {
+  position: absolute;
+  top: var(--bubblepilot-space-4);
+  right: var(--bubblepilot-space-4);
 }
-.qr-head h3 {
-  margin: 0 0 var(--bubblepilot-space-1);
+.qr-dialog .card-kicker {
+  text-transform: none;
 }
-.qr-canvas-box {
+.qr-dialog h3 {
+  display: block;
+  font-size: var(--bubblepilot-text-xl);
+  margin: 0 var(--bubblepilot-space-6);
+  overflow-wrap: anywhere;
+}
+.qr-expiry,
+.preview-link {
   display: flex;
+  align-items: center;
+  gap: var(--bubblepilot-space-1);
   justify-content: center;
-  padding: var(--bubblepilot-space-3);
-  background: var(--bubblepilot-surface-subtle);
-  border: 1px solid var(--bubblepilot-line);
-  border-radius: var(--bubblepilot-radius-sm);
+  margin: var(--bubblepilot-space-2) 0 0;
 }
 .qr-svg {
-  width: 224px;
-  height: 224px;
-  border-radius: var(--bubblepilot-space-2);
-}
-.qr-bg {
-  fill: var(--bubblepilot-surface);
-}
-.qr-fg {
-  fill: var(--bubblepilot-text);
+  display: block;
+  width: min(244px, 100%);
+  margin: var(--bubblepilot-space-4) auto;
+  border: 1px solid var(--bubblepilot-line);
+  border-radius: var(--bubblepilot-radius-md);
 }
 .qr-url {
+  display: block;
   font-family: var(--bubblepilot-font-mono);
   font-size: var(--bubblepilot-text-sm);
-  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-3);
+  line-height: 1.5;
   background: var(--bubblepilot-surface-subtle);
-  border: 1px solid var(--bubblepilot-line);
-  border-radius: var(--bubblepilot-space-2);
+  padding: var(--bubblepilot-space-3);
+  border-radius: var(--bubblepilot-radius-sm);
   word-break: break-all;
+  user-select: all;
 }
 .qr-actions {
-  justify-content: flex-start;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--bubblepilot-space-2);
+  margin-top: var(--bubblepilot-space-4);
+}
+.qr-actions .button {
+  padding: 0 var(--bubblepilot-space-2);
+}
+.preview-link {
+  min-height: 36px;
+  margin-top: var(--bubblepilot-space-3);
+  color: var(--bubblepilot-muted);
+}
+.preview-link:hover {
+  text-decoration: underline;
+}
+@container (max-width: 760px) {
+  .create .invite-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 540px) {
+  .panel-head h2 {
+    font-size: var(--bubblepilot-text-xl);
+  }
+  .invite-grid,
+  .create .invite-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--bubblepilot-space-3);
+  }
+  .invite-block,
+  .invite-card {
+    padding: var(--bubblepilot-space-4);
+  }
+  .create-actions .form-actions,
+  .create-actions button {
+    width: 100%;
+  }
+  .invite-card details {
+    display: block;
+    margin: var(--bubblepilot-space-2) 0 0;
+  }
+  .invite-card .button {
+    min-height: 40px;
+  }
+  .invite-meta {
+    margin-top: var(--bubblepilot-space-2);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinning {
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
 }
 </style>

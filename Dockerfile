@@ -32,6 +32,7 @@ COPY plugins/moviepilot/server/package.json ./plugins/moviepilot/server/package.
 RUN pnpm install --prod --frozen-lockfile --filter bubblepilot --filter ./apps/web
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/apps/web/dist ./public
+COPY assets/brand ./assets/brand
 COPY migrations ./migrations
 COPY scripts/docker-entrypoint.sh ./scripts/docker-entrypoint.sh
 RUN apk add --no-cache git

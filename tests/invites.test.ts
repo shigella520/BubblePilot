@@ -113,6 +113,8 @@ describe("invite public renderer and vCard", () => {
     );
     expect(html).toContain("兰博&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html.match(/class="demo-chat"/g)).toHaveLength(3);
+    expect(html).toContain('datetime="2026-12-31T00:00:00.000Z"');
     expect(html).toContain("MicroMessenger");
     expect(html).toContain("/invite/abcDEF1234567890_token/contact.vcf");
     expect(html).toContain(
@@ -153,6 +155,38 @@ describe("invite public renderer and vCard", () => {
 });
 
 describe("QR code generator", () => {
+  it("places both copies of level M format information around the finders", () => {
+    // ISO/IEC 18004 format strings for mask patterns 0 through 7.
+    const formats = [
+      0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0,
+    ];
+    for (const length of [14, 26, 42, 62, 84, 106, 122, 152, 180, 213]) {
+      const matrix = encodeQrMatrix("a".repeat(length));
+      const size = matrix.length;
+      // Read MSB first, skipping timing patterns and the fixed dark module.
+      const first = [
+        ...matrix[8]!.slice(0, 6),
+        matrix[8]![7],
+        matrix[8]![8],
+        matrix[7]![8],
+        ...matrix
+          .slice(0, 6)
+          .reverse()
+          .map((row) => row[8]),
+      ];
+      const second = [
+        ...matrix
+          .slice(-7)
+          .reverse()
+          .map((row) => row[8]),
+        ...matrix[8]!.slice(-8),
+      ];
+      expect(formats).toContain(Number.parseInt(first.join(""), 2));
+      expect(second).toEqual(first);
+      expect(matrix[size - 8]![8]).toBe(1);
+    }
+  });
+
   it("encodes invite URLs into valid square QR matrices and SVG", () => {
     const url =
       "https://bp.example.test/invite/abcdefghijklmnopqrstuvwxyz123456";
