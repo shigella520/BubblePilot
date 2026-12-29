@@ -117,6 +117,13 @@ export const actionBlockDefinitions: readonly ActionBlockDefinition[] = [
           "开启后，含语音附件的消息可不满足文本匹配内容而触发（需在工作流中添加“语音转写”节点）。聊天、发送者等其他限制仍生效；每条命中的语音都会产生识别费用。",
       },
       {
+        name: "directSkipText",
+        label: "私聊免唤醒词",
+        type: "boolean",
+        description:
+          "开启后，私聊（一对一对话）中的消息无需满足文本匹配内容即可直接触发；群聊仍需满足文本匹配条件。聊天范围、发送者与时段等其他限制仍生效。",
+      },
+      {
         name: "textValue",
         label: "消息匹配内容",
         type: "text",

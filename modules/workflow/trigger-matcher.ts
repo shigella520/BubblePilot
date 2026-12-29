@@ -36,6 +36,13 @@ export const triggerConditionsSchema = z.object({
    * sender, content type, time window and self-message limits still apply.
    */
   voice: z.boolean().optional(),
+  /**
+   * Direct-chat wake-word bypass: when enabled, 1-on-1 direct chat messages
+   * satisfy the text condition automatically without needing a keyword/regex,
+   * while group chats still enforce `text`. Chat, sender, content type, time
+   * window, and self-message limits still apply.
+   */
+  directSkipText: z.boolean().optional(),
   timeWindow: z
     .object({
       timeZone: z.string().min(1).max(100),
@@ -219,7 +226,10 @@ export function matchTrigger(
     },
     {
       field: "text",
-      matched: textMatches(envelope.message.text, conditions.text),
+      matched:
+        (conditions.directSkipText === true &&
+          envelope.chat.type === "direct") ||
+        textMatches(envelope.message.text, conditions.text),
     },
     {
       field: "timeWindow",

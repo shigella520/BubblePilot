@@ -458,6 +458,8 @@ export interface components {
         value: string;
         caseSensitive?: boolean;
       };
+      voice?: boolean;
+      directSkipText?: boolean;
       timeWindow?: null | {
         timeZone: string;
         daysOfWeek: Array<

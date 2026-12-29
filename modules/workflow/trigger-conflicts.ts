@@ -95,7 +95,9 @@ export function triggersCouldOverlap(
       left.conditions.contentTypes,
       right.conditions.contentTypes,
     ) &&
-    textCouldOverlap(left.conditions.text, right.conditions.text) &&
+    (left.conditions.directSkipText === true ||
+      right.conditions.directSkipText === true ||
+      textCouldOverlap(left.conditions.text, right.conditions.text)) &&
     timeWindowsCouldOverlap(
       left.conditions.timeWindow,
       right.conditions.timeWindow,

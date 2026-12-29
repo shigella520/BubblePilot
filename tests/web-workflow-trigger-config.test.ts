@@ -31,12 +31,19 @@ describe("canvas trigger configuration persistence", () => {
       }).scheduled,
     ).toEqual({ ...scheduled, enabled: false });
   });
-  it("leaves reminders absent for legacy workflows and preserves idle settings", () => {
+  it("leaves reminders absent for legacy workflows and preserves idle and directSkipText settings", () => {
     const idle = { enabled: false, idleMinutes: 60 };
-    const saved = serializeTriggerConfig({ idle, enabled: true });
+    const saved = serializeTriggerConfig({
+      idle,
+      enabled: true,
+      directSkipText: true,
+      voice: true,
+    });
     expect(saved).not.toHaveProperty("scheduled");
     expect(saved.idle).toEqual(idle);
     expect(saved.enabled).toBe(true);
+    expect(saved.directSkipText).toBe(true);
+    expect(saved.voice).toBe(true);
     expect(saved.text).toBeNull();
   });
 });

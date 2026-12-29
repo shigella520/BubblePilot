@@ -286,6 +286,9 @@
                   "voice": {
                     "type": "boolean"
                   },
+                  "directSkipText": {
+                    "type": "boolean"
+                  },
                   "text": {
                     "default": null,
                     "anyOf": [
