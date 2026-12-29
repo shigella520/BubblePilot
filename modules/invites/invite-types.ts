@@ -56,6 +56,15 @@ export const inviteSettingsUpdateSchema = z
       .min(1)
       .max(80)
       .refine(noControlChars, "Display name contains invalid characters."),
+    vcardName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .refine(noControlChars, "vCard name contains invalid characters.")
+      .nullable()
+      .optional()
+      .default(null),
     botTagline: z
       .string()
       .trim()
@@ -160,6 +169,7 @@ export interface InviteSettingsView {
   readonly publicBaseUrl: string | null;
   readonly botImessageAddress: string | null;
   readonly botDisplayName: string;
+  readonly vcardName: string | null;
   readonly botTagline: string;
   readonly botAvatarDataUrl: string | null;
   readonly privacyNotice: string;
@@ -179,6 +189,7 @@ export interface InviteRecordView {
   readonly activationCodeHint: string;
   readonly workflowId: string;
   readonly workflowName: string | null;
+  readonly workflowBotNickname: string | null;
   readonly triggerId: string | null;
   readonly triggerName: string | null;
   readonly enableLongTermMemory: boolean;
@@ -284,4 +295,44 @@ export function renderWelcomeMessage(
     .replaceAll("{{name}}", displayName)
     .replaceAll("{{botName}}", vars.botName.trim() || "助理")
     .trim();
+}
+
+export function resolveInviteRoleName(
+  workflowBotNickname: string | null | undefined,
+  fallbackDisplayName: string,
+): string {
+  const role = workflowBotNickname?.trim();
+  if (role) return role;
+  return fallbackDisplayName.trim() || "助理";
+}
+
+export function resolveInviteVCardName(
+  configuredVCardName: string | null | undefined,
+  workflowBotNickname: string | null | undefined,
+  fallbackDisplayName: string,
+): string {
+  const configured = configuredVCardName?.trim();
+  if (configured) return configured;
+  return resolveInviteRoleName(workflowBotNickname, fallbackDisplayName);
+}
+
+export function buildVCardFilenames(displayName: string): {
+  readonly filename: string;
+  readonly asciiFilename: string;
+} {
+  const cleaned = displayName
+    .trim()
+    .replaceAll(/[/\\:*?"<>|\r\n]/gu, "")
+    .replaceAll(/\s+/gu, " ")
+    .slice(0, 64)
+    .trim();
+  const base = cleaned || "bubblepilot-assistant";
+  const asciiBase = base
+    .replaceAll(/[^A-Za-z0-9._ -]/gu, "")
+    .replaceAll(/\s+/gu, "-")
+    .replaceAll(/^-+|-+$/gu, "");
+  return {
+    filename: `${base}.vcf`,
+    asciiFilename: `${asciiBase || "bubblepilot-assistant"}.vcf`,
+  };
 }

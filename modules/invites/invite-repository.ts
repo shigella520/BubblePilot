@@ -14,6 +14,7 @@ export interface StoredInviteRow {
   readonly encryptedActivationCode: string;
   readonly workflowId: string;
   readonly workflowName: string | null;
+  readonly workflowBotNickname: string | null;
   readonly triggerId: string | null;
   readonly triggerName: string | null;
   readonly enableLongTermMemory: boolean;

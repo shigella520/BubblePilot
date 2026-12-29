@@ -32,6 +32,7 @@ interface InviteSettingsView {
   publicBaseUrl: string | null;
   botImessageAddress: string | null;
   botDisplayName: string;
+  vcardName: string | null;
   botTagline: string;
   botAvatarDataUrl: string | null;
   privacyNotice: string;
@@ -55,6 +56,7 @@ interface InviteRecordView {
   activationCodeHint: string;
   workflowId: string;
   workflowName: string | null;
+  workflowBotNickname: string | null;
   triggerId: string | null;
   triggerName: string | null;
   enableLongTermMemory: boolean;
@@ -75,6 +77,7 @@ interface WorkflowOption {
   id: string;
   name: string;
   status?: string;
+  botNickname?: string | null;
 }
 
 interface TriggerOption {
@@ -109,6 +112,7 @@ const settingsForm = reactive({
   publicBaseUrl: "",
   botImessageAddress: "",
   botDisplayName: "BubblePilot 助理",
+  vcardName: "",
   botTagline: "一个住在你 iMessage 里的私人助理",
   botAvatarDataUrl: null as string | null,
   privacyNotice: "",
@@ -128,6 +132,21 @@ const createForm = reactive({
 
 const filteredTriggers = computed(() =>
   triggers.value.filter((t) => t.workflowId === createForm.workflowId),
+);
+
+const selectedWorkflow = computed(() =>
+  workflows.value.find((w) => w.id === createForm.workflowId),
+);
+
+const selectedRoleName = computed(
+  () =>
+    selectedWorkflow.value?.botNickname?.trim() ||
+    settings.value?.botDisplayName ||
+    "助理",
+);
+
+const effectiveVCardPreviewName = computed(
+  () => settings.value?.vcardName?.trim() || selectedRoleName.value,
 );
 
 watch(
@@ -178,6 +197,7 @@ function applySettings(value: InviteSettingsView) {
   settingsForm.publicBaseUrl = value.publicBaseUrl ?? "";
   settingsForm.botImessageAddress = value.botImessageAddress ?? "";
   settingsForm.botDisplayName = value.botDisplayName;
+  settingsForm.vcardName = value.vcardName ?? "";
   settingsForm.botTagline = value.botTagline;
   settingsForm.botAvatarDataUrl = value.botAvatarDataUrl;
   settingsForm.privacyNotice = value.privacyNotice;
@@ -253,6 +273,7 @@ function saveSettings() {
             publicBaseUrl: settingsForm.publicBaseUrl.trim() || null,
             botImessageAddress: settingsForm.botImessageAddress.trim() || null,
             botDisplayName: settingsForm.botDisplayName.trim(),
+            vcardName: settingsForm.vcardName.trim() || null,
             botTagline: settingsForm.botTagline.trim(),
             botAvatarDataUrl: settingsForm.botAvatarDataUrl,
             privacyNotice: settingsForm.privacyNotice.trim(),
@@ -565,11 +586,21 @@ onMounted(load);
           />
         </label>
         <label>
-          <span>角色展示名</span>
+          <span>默认角色展示名（工作流未设置角色名时兜底）</span>
           <input
             v-model="settingsForm.botDisplayName"
             type="text"
             maxlength="80"
+            :disabled="saveBusy || !settings"
+          />
+        </label>
+        <label>
+          <span>通讯录名片（VCF）名称（留空默认取工作流角色名）</span>
+          <input
+            v-model="settingsForm.vcardName"
+            type="text"
+            maxlength="80"
+            placeholder="留空默认使用所选工作流的角色名"
             :disabled="saveBusy || !settings"
           />
         </label>
@@ -598,13 +629,9 @@ onMounted(load);
       <div class="avatar-row">
         <div class="avatar-preview">
           <img
-            v-if="settingsForm.botAvatarDataUrl"
-            :src="settingsForm.botAvatarDataUrl"
+            :src="settingsForm.botAvatarDataUrl || '/invite/brand-icon.png'"
             alt="角色头像预览"
           />
-          <span v-else>{{
-            (settingsForm.botDisplayName || "B").slice(0, 1).toUpperCase()
-          }}</span>
         </div>
         <div class="avatar-actions">
           <label class="button secondary">
@@ -624,10 +651,13 @@ onMounted(load);
             :disabled="saveBusy || !session.sensitiveActive"
             @click="settingsForm.botAvatarDataUrl = null"
           >
-            清除头像
+            恢复默认图标
           </button>
         </div>
-        <small>自动裁切为 160 × 160 像素</small>
+        <small
+          >未上传时默认使用 BubblePilot 官方图标；上传自动裁切为 160 × 160
+          像素</small
+        >
       </div>
 
       <label>
@@ -699,7 +729,10 @@ onMounted(load);
     >
       <div class="invite-subhead">
         <h3><UserRoundPlus :size="19" />发起邀请</h3>
-        <span class="role-name">{{ settings?.botDisplayName }}</span>
+        <span class="role-name">
+          角色 · {{ selectedRoleName }} · 名片
+          {{ effectiveVCardPreviewName }}.vcf
+        </span>
       </div>
       <div class="invite-grid">
         <label>
@@ -902,7 +935,12 @@ onMounted(load);
           </header>
 
           <div class="invite-meta">
-            <span>{{ item.workflowName || item.workflowId }}</span>
+            <span
+              >{{ item.workflowName || item.workflowId
+              }}{{
+                item.workflowBotNickname ? ` · ${item.workflowBotNickname}` : ""
+              }}</span
+            >
             <span v-if="item.inviteeName">称呼 · {{ item.inviteeName }}</span>
             <span v-if="item.status === 'activated'"
               >激活于 {{ formatTime(item.activatedAt) }}</span

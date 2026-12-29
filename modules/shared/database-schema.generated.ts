@@ -580,6 +580,7 @@ export interface Database {
     privacy_notice: Generated<string>;
     public_base_url: string | null;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    vcard_name: string | null;
     version: Generated<number>;
     welcome_message_template: Generated<string>;
   };

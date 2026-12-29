@@ -118,21 +118,21 @@ stateDiagram-v2
 
 当链接在 iMessage 中转发时，苹果服务端爬虫会抓取 `GET /invite/:token` 响应头部的 `<meta>` 标签：
 
-- `og:title`：`{botDisplayName} · 你的私人 iMessage AI 助理`
+- `og:title`：`{角色名} · 你的私人 iMessage AI 助理`（优先取所绑定工作流的角色昵称 `workflow_bot_identities.nickname`，未设置时兜底使用全局 `bot_display_name`）
 - `og:description`：`{botTagline}`（例如：“免安装、免注册，30 秒在信息里开始对话。”）
-- `og:image`：`{publicBaseUrl}/invite/og-cover.png`（使用 assets/brand 下的静态双气泡封面，固定 1200×630）
+- `og:image`：`{publicBaseUrl}/invite/og-cover.png`（使用 `assets/brand/invite-og-cover.png` 官方 BubblePilot 图标封面，固定 1200×630）
 - `og:type`：`website`
 
 ### 4.3 页面结构与交互细节
 
-1. **顶部品牌与头像区**：居中显示配置头像，未上传时使用双气泡插画，尊重系统减少动态效果设置、角色标题（如「你好，我是兰博」）、一句话副标题。
+1. **顶部品牌与头像区**：居中显示配置头像，未上传时默认展示 BubblePilot 官方图标（`/invite/brand-icon.png`，同时作为页面 favicon / apple-touch-icon），尊重系统减少动态效果设置、角色标题（「你好，我是{角色名}」）、一句话副标题。
 2. **仿原生 iMessage 场景演示**：点击「提醒」「摘要」「回忆」切换 3 组简洁对话气泡，直观展示核心能力（例如日程备忘、网页链接总结、长期历史检索），支持深色/浅色系统主题自适应（`prefers-color-scheme`）。
 3. **称呼录入与简明隐私须知**：
    - 必填输入框：「怎么称呼你？」（1–40 字符，过滤控制字符）；
    - 折叠或精简卡片明示：消息保存在管理员自托管的 BubblePilot 实例、当前消息保留期策略、以及消息会交由配置的 AI 模型处理。
 4. **主操作区**：
    - 主按钮：「在 iMessage 中开始对话」——先调用 `POST /api/v1/public/invites/:token/claim` 暂存称呼并拿到激活短码，再立即跳转 `sms:` URL Scheme；
-   - 次按钮：「保存联系人」——下载标准 vCard 3.0/4.0 文件，iOS Safari 点击可直接唤起系统「通讯录」一键存入头像、名称与 iMessage 地址。
+   - 次按钮：「保存联系人」——下载标准 vCard 3.0 文件，iOS Safari 点击可直接唤起系统「通讯录」一键存入头像、名称与 iMessage 地址。名片名称与文件名支持在全局配置中自定义 `vcardName`（迁移 `0105_invite_vcard_name.sql`），留空时默认取绑定工作流的角色昵称（兜底取全局 `botDisplayName`）。
 5. **页脚品牌署名**：按浏览器本地时间显示邀请有效期，展示可配置的开发者署名与产品主页链接（默认 `Powered by BubblePilot`）。
 
 ### 4.4 `sms:` URL Scheme 跨平台兼容与微信兜底
@@ -166,8 +166,9 @@ stateDiagram-v2
   - 在 `scripts/check-openapi-routes.mjs` 的 `allowedPublicRoutes` 与 `contracts/openapi.yaml` 中显式登记公开路由：
     1. `get /invite/{token}`（公开引导页 HTML + OG 预览）
     2. `get /invite/{token}/contact.vcf`（公开通讯录名片下载）
-    3. `get /invite/og-cover.png`（公开 OG 封面图，或内联/静态资源）
-    4. `post /api/v1/public/invites/{token}/claim`（提交称呼并获取激活短码与 `sms:` 链接，带独立限流）
+    3. `get /invite/og-cover.png`（公开 OG 封面图）
+    4. `get /invite/brand-icon.png`（公开 BubblePilot 官方品牌图标）
+    5. `post /api/v1/public/invites/{token}/claim`（提交称呼并获取激活短码与 `sms:` 链接，带独立限流）
   - 其余全部管理端接口均要求管理员会话认证；写操作（修改全局邀请设置、创建邀请、撤销/停用邀请）一律要求**敏感操作二次密码**并写入 `audit_events`。
 
 ---
