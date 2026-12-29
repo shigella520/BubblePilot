@@ -244,28 +244,19 @@ function drawFormatBits(modules: BitGrid, isFunc: BitGrid, mask: number): void {
   }
   const bits = ((data << 10) | rem) ^ 0x5412;
 
-  for (let i = 0; i <= 5; i++) {
-    modules.set(8, i, (bits >>> i) & 1);
-    isFunc.set(8, i, 1);
+  // BitGrid takes (row, column). Reserve both copies before placing data.
+  function put(row: number, column: number, index: number) {
+    modules.set(row, column, (bits >>> index) & 1);
+    isFunc.set(row, column, 1);
   }
-  modules.set(8, 7, (bits >>> 6) & 1);
-  isFunc.set(8, 7, 1);
-  modules.set(8, 8, (bits >>> 7) & 1);
-  isFunc.set(8, 8, 1);
-  modules.set(7, 8, (bits >>> 8) & 1);
-  isFunc.set(7, 8, 1);
-  for (let i = 9; i < 15; i++) {
-    modules.set(14 - i, 8, (bits >>> i) & 1);
-    isFunc.set(14 - i, 8, 1);
-  }
-  for (let i = 0; i < 8; i++) {
-    modules.set(size - 1 - i, 8, (bits >>> i) & 1);
-    isFunc.set(size - 1 - i, 8, 1);
-  }
-  for (let i = 8; i < 15; i++) {
-    modules.set(8, size - 15 + i, (bits >>> i) & 1);
-    isFunc.set(8, size - 15 + i, 1);
-  }
+  for (let i = 0; i <= 5; i++) put(i, 8, i);
+  put(7, 8, 6);
+  put(8, 8, 7);
+  put(8, 7, 8);
+  for (let i = 9; i < 15; i++) put(8, 14 - i, i);
+
+  for (let i = 0; i < 8; i++) put(8, size - 1 - i, i);
+  for (let i = 8; i < 15; i++) put(size - 15 + i, 8, i);
   modules.set(size - 8, 8, 1);
   isFunc.set(size - 8, 8, 1);
 }

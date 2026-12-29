@@ -46,7 +46,7 @@ async function readOgCoverPng(
       ? [resolve(webRoot, "invite-og-cover.png")]
       : []),
     resolve(process.cwd(), "public/invite-og-cover.png"),
-    resolve(process.cwd(), "apps/web/public/invite-og-cover.png"),
+    resolve(process.cwd(), "assets/brand/invite-og-cover.png"),
   ];
   for (const file of candidates) {
     if (existsSync(file)) {
