@@ -532,7 +532,7 @@ async function remove() {
             <p class="card-kicker">插件</p>
             <h2>已安装插件</h2>
           </div>
-          <div class="plugin-actions">
+          <div class="plugin-actions plugin-toolbar">
             <button
               class="button secondary"
               :disabled="busy"
@@ -546,7 +546,7 @@ async function remove() {
             >
               <SlidersHorizontal :size="16" />插件工具预算</button
             ><RouterLink
-              class="button secondary"
+              class="button secondary authorization-shortcut"
               :to="{ path: '/permissions', query: { tab: 'plugins' } }"
             >
               <ShieldCheck :size="16" />外部插件授权</RouterLink
@@ -557,8 +557,7 @@ async function remove() {
         </div>
         <p class="panel-description">
           按需扩展外部能力，支持声明式 Skill 与 HTTP
-          MCP；插件工具授权、沙箱附件与回图能力统一在「能力授权 →
-          外部插件授权」管理。
+          MCP。在「外部插件授权」中设置各角色可用的工具、沙箱附件与回图权限。
         </p>
         <DismissibleMessage v-if="notice" @close="notice = ''">{{
           notice
@@ -946,6 +945,35 @@ async function remove() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.plugin-toolbar {
+  gap: var(--bubblepilot-space-2);
+  justify-content: flex-start;
+  max-width: 100%;
+}
+.plugin-toolbar .button {
+  font-size: var(--bubblepilot-text-md);
+  padding-inline: var(--bubblepilot-space-3);
+}
+.plugin-toolbar .authorization-shortcut {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 75%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-info-bg);
+  border-color: var(--bubblepilot-info-line);
+}
+@media (max-width: 620px) {
+  .plugin-toolbar {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .plugin-toolbar .button {
+    padding-inline: var(--bubblepilot-space-1);
+    font-size: var(--bubblepilot-text-sm);
+  }
 }
 .plugin-test-required {
   flex-basis: 100%;

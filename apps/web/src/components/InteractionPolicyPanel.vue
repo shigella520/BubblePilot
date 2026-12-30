@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import {
+  ArrowRight,
   Brain,
+  Check,
+  ChevronDown,
+  CornerDownRight,
+  Minus,
+  X,
   Clock,
-  Grid2x2,
-  Lock,
   MessageSquare,
   Plus,
-  RefreshCw,
   RotateCcw,
   Save,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "@lucide/vue";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
+import AuthorizationToolbar from "./AuthorizationToolbar.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
@@ -65,9 +68,7 @@ interface InteractionPolicyRule {
 interface CapabilityMeta {
   key: InteractionCapability;
   label: string;
-  shortLabel: string;
   description: string;
-  hint: string;
   icon: typeof MessageSquare;
 }
 
@@ -87,37 +88,28 @@ const CAPABILITIES: readonly CapabilityMeta[] = [
   {
     key: "message",
     label: "消息响应",
-    shortLabel: "消息响应",
     description:
-      "控制该角色在哪些群聊与私聊中响应消息触发。保存后立即生效，无需重新发布工作流。",
-    hint: "唤醒词、私聊免唤醒、回复唤醒与语音入口仍在工作流画布「收到消息」节点中配置。",
+      "允许角色响应群聊和私聊消息。唤醒词与语音入口在画布的「收到消息」节点设置。",
     icon: MessageSquare,
   },
   {
     key: "scheduled",
     label: "定时提醒",
-    shortLabel: "定时提醒",
     description:
-      "控制该角色允许在哪些聊天中创建与执行定时提醒。取消授权后，对应聊天中的待执行任务将自动撤销。",
-    hint: "默认时区与每成员待执行任务上限在下方统一配置，覆盖该工作流全部授权聊天。",
+      "允许在聊天中创建和执行提醒。撤销授权会自动取消该聊天的待执行任务。",
     icon: Clock,
   },
   {
     key: "role-memory",
     label: "角色记忆",
-    shortLabel: "角色记忆",
     description:
-      "控制该角色在哪些聊天中自动注入角色记忆并执行后台闲置反思，各聊天记忆天然隔离。",
-    hint: "反思专用 AI 路由、字数上限、版本回滚与记忆编辑在「AI 服务 → 角色记忆」管理。",
+      "允许在对话中注入角色记忆并进行闲置反思。各聊天的记忆独立保存。",
     icon: Brain,
   },
   {
     key: "idle",
     label: "主动发言",
-    shortLabel: "主动发言",
-    description:
-      "控制该角色在哪些聊天中可于群聊闲置时主动发起或跟进话题。开启前请确保已合理设置免打扰时段。",
-    hint: "闲置时长、免打扰时段、每日上限与主动发言指引在下方统一配置。",
+    description: "允许角色在聊天闲置时发起或跟进话题。开启前请检查免打扰时段。",
     icon: Sparkles,
   },
 ];
@@ -146,6 +138,7 @@ const notice = ref("");
 const policies = ref<InteractionPolicyRule[]>([]);
 const workflows = ref<WorkflowSummary[]>([]);
 const chats = ref<ChatSummary[]>([]);
+const chatsUnavailable = ref(false);
 
 const selectedWorkflowId = ref(props.workflowId ?? "");
 const selectedCapability = ref<InteractionCapability>("message");
@@ -213,19 +206,28 @@ const workflowPolicies = computed(() =>
   ),
 );
 
+const policyIndex = computed(() => {
+  const index = new Map<string, InteractionPolicyRule>();
+  for (const rule of workflowPolicies.value) {
+    index.set(policyKey(rule.capability, rule.chatScope, rule.chatId), rule);
+  }
+  return index;
+});
+
+function policyKey(
+  capability: InteractionCapability,
+  scope: ChatScope,
+  chatId: string | null,
+) {
+  return [capability, scope, chatId].join(":");
+}
+
 function findPolicy(
   capability: InteractionCapability,
   scope: ChatScope,
   chatId: string | null = null,
-): InteractionPolicyRule | null {
-  return (
-    workflowPolicies.value.find(
-      (item) =>
-        item.capability === capability &&
-        item.chatScope === scope &&
-        (scope === "all" ? item.chatId === null : item.chatId === chatId),
-    ) ?? null
-  );
+) {
+  return policyIndex.value.get(policyKey(capability, scope, chatId));
 }
 
 function capabilityChatOverrides(capability: InteractionCapability) {
@@ -286,62 +288,40 @@ const matrixChats = computed(() => {
   );
 });
 
-function defaultSummary(capability: InteractionCapability): {
-  label: string;
-  tone: "allow" | "off";
-} {
-  const rule = findPolicy(capability, "all");
-  if (rule?.enabled) {
-    return { label: "默认允许", tone: "allow" };
-  }
-  return { label: "默认关闭", tone: "off" };
-}
+const capabilityOptions = computed(() =>
+  CAPABILITIES.map((cap) => ({
+    ...cap,
+    allowed: Boolean(findPolicy(cap.key, "all")?.enabled),
+    count: workflowPolicies.value.filter(
+      (rule) => rule.capability === cap.key && rule.chatScope === "chat",
+    ).length,
+  })),
+);
 
-function matrixCellState(
-  capability: InteractionCapability,
-  chatId: string | null,
-) {
-  if (chatId === null) {
-    const allRule = findPolicy(capability, "all");
-    const enabled = Boolean(allRule?.enabled);
-    return {
-      enabled,
-      isOverride: false,
-      isInherited: false,
-      label: enabled ? "默认允许" : "默认关闭",
-      subLabel: "",
-      tone: enabled ? ("allow" as const) : ("off" as const),
-      tooltip: enabled
-        ? "默认策略：全部未覆盖聊天均允许"
-        : "默认策略：全部未覆盖聊天均关闭",
-    };
-  }
-  const chatRule = findPolicy(capability, "chat", chatId);
-  if (chatRule) {
-    return {
-      enabled: chatRule.enabled,
-      isOverride: true,
-      isInherited: false,
-      label: chatRule.enabled ? "允许" : "明确拒绝",
-      subLabel: "覆盖",
-      tone: chatRule.enabled ? ("allow" as const) : ("deny" as const),
-      tooltip: chatRule.enabled
-        ? "指定聊天覆盖：允许"
-        : "指定聊天覆盖：明确拒绝",
-    };
-  }
-  const allRule = findPolicy(capability, "all");
-  const enabled = Boolean(allRule?.enabled);
-  return {
-    enabled,
-    isOverride: false,
-    isInherited: enabled,
-    label: enabled ? "允许" : "关闭",
-    subLabel: "继承",
-    tone: enabled ? ("allow" as const) : ("off" as const),
-    tooltip: enabled ? "继承默认策略：允许" : "继承默认策略：关闭",
-  };
-}
+const matrixLabels = {
+  default: ["默认关闭", "默认允许"],
+  override: ["明确拒绝", "覆盖允许"],
+  inherited: ["继承关闭", "继承允许"],
+};
+
+const matrixRows = computed(() =>
+  [null, ...matrixChats.value].map((chat) => ({
+    chat,
+    name: chat ? chatLabel(chat) : "默认策略",
+    cells: capabilityOptions.value.map(({ key, label, allowed }) => {
+      const rule = chat && findPolicy(key, "chat", chat.id);
+      const enabled = rule?.enabled ?? allowed;
+      const source = !chat ? "default" : rule ? "override" : "inherited";
+      return {
+        key,
+        label,
+        inherited: source === "inherited",
+        tone: enabled ? "allow" : rule ? "deny" : "off",
+        text: matrixLabels[source][enabled ? 1 : 0],
+      };
+    }),
+  })),
+);
 
 function syncConfigForms() {
   const sched = findPolicy("scheduled", "all")?.config ?? {};
@@ -372,7 +352,7 @@ function syncConfigForms() {
     typeof idle.taskInstruction === "string" && idle.taskInstruction.trim()
       ? idle.taskInstruction
       : DEFAULT_IDLE_INSTRUCTION;
-  if (Array.isArray(idle.quietPeriods) && idle.quietPeriods.length > 0) {
+  if (Array.isArray(idle.quietPeriods)) {
     idleForm.quietPeriods = idle.quietPeriods.map((period) => {
       const p = period as Partial<QuietPeriod>;
       return {
@@ -395,11 +375,12 @@ async function loadAll() {
     const [policyList, workflowList, chatList] = await Promise.all([
       apiRequest<InteractionPolicyRule[]>("/api/v1/interaction-policies"),
       apiRequest<WorkflowSummary[]>("/api/v1/workflows"),
-      apiAllPages<ChatSummary>("/api/v1/chats?limit=100").catch(() => []),
+      apiAllPages<ChatSummary>("/api/v1/chats?limit=100").catch(() => null),
     ]);
     policies.value = policyList;
     workflows.value = workflowList;
-    chats.value = chatList;
+    chatsUnavailable.value = chatList === null;
+    chats.value = chatList ?? [];
 
     if (props.workflowId) {
       selectedWorkflowId.value = props.workflowId;
@@ -438,6 +419,7 @@ watch(
 
 watch(selectedWorkflowId, () => {
   newOverrideChatId.value = "";
+  cellDialogOpen.value = false;
   syncConfigForms();
 });
 
@@ -590,7 +572,7 @@ function toggleQuietDay(period: QuietPeriod, day: number) {
 }
 
 async function addChatOverride() {
-  if (!newOverrideChatId.value) return;
+  if (!newOverrideChatId.value || !ensureUnlocked()) return;
   const targetChatId = newOverrideChatId.value;
   await applyPolicy(
     selectedCapability.value,
@@ -699,64 +681,19 @@ onMounted(() => void loadAll());
 </script>
 
 <template>
-  <section id="interaction-policies" class="admin-panel">
-    <div class="panel-head">
-      <div>
-        <p class="card-kicker">互动边界</p>
-        <h2>互动能力授权</h2>
-      </div>
-      <div class="policy-head-actions">
-        <div class="view-switcher" role="tablist" aria-label="互动授权视图切换">
-          <button
-            type="button"
-            role="tab"
-            class="view-tab"
-            :class="{ active: viewMode === 'by-capability' }"
-            :aria-selected="viewMode === 'by-capability'"
-            @click="viewMode = 'by-capability'"
-          >
-            <SlidersHorizontal :size="15" />按能力配置
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="view-tab"
-            :class="{ active: viewMode === 'matrix' }"
-            :aria-selected="viewMode === 'matrix'"
-            @click="viewMode = 'matrix'"
-          >
-            <Grid2x2 :size="15" />聊天生效矩阵
-          </button>
-        </div>
-        <button
-          type="button"
-          class="button secondary"
-          :disabled="busy"
-          @click="loadAll"
-        >
-          <RefreshCw :size="16" />刷新
-        </button>
-      </div>
-    </div>
-
-    <p class="panel-description">
-      统一管理角色在各聊天中的「消息响应」「定时提醒」「角色记忆」「主动发言」范围与默认策略。支持「全部聊天默认
-      + 指定聊天覆盖」，修改后立即生效，无需重新发布工作流。
-    </p>
-
-    <div v-if="!session.sensitiveActive" class="unlock-banner">
-      <span class="unlock-text">
-        <Lock :size="15" aria-hidden="true" />
-        当前为只读浏览模式；修改互动能力授权前需先验证敏感操作密码。
-      </span>
-      <button
-        type="button"
-        class="button secondary tiny"
-        @click="session.requestUnlock()"
-      >
-        立即解锁
-      </button>
-    </div>
+  <section
+    id="interaction-policies"
+    :class="{ 'admin-panel': !props.workflowId }"
+    aria-label="互动能力授权"
+  >
+    <div v-if="!props.workflowId" class="panel-head"><h2>互动能力授权</h2></div>
+    <AuthorizationToolbar
+      label="按能力配置"
+      :matrix="viewMode === 'matrix'"
+      :busy="busy"
+      @switch-view="viewMode = $event ? 'matrix' : 'by-capability'"
+      @refresh="loadAll"
+    />
 
     <DismissibleMessage v-if="notice" @close="notice = ''">{{
       notice
@@ -787,7 +724,13 @@ onMounted(() => void loadAll());
       </div>
     </div>
 
-    <p v-if="!workflows.length && !busy" class="empty-cell">
+    <p v-if="busy && !workflows.length" role="status" class="empty-cell">
+      正在加载授权…
+    </p>
+    <p v-else-if="!workflows.length && error" class="empty-cell">
+      授权加载失败，请刷新重试。
+    </p>
+    <p v-else-if="!workflows.length" class="empty-cell">
       暂无工作流，请先创建并保存工作流后再配置互动能力授权。
     </p>
 
@@ -795,102 +738,90 @@ onMounted(() => void loadAll());
     <div v-else-if="viewMode === 'by-capability'" class="workbench">
       <aside class="capability-rail" aria-label="互动能力列表">
         <button
-          v-for="cap in CAPABILITIES"
+          v-for="cap in capabilityOptions"
           :key="cap.key"
           type="button"
           class="rail-item"
-          :class="{ active: cap.key === selectedCapability }"
+          :aria-pressed="cap.key === selectedCapability"
           @click="selectedCapability = cap.key"
         >
-          <span class="rail-item-top">
-            <strong class="rail-name">
-              <component :is="cap.icon" :size="15" aria-hidden="true" />
-              {{ cap.label }}
-            </strong>
-            <span
-              class="mini-badge"
-              :class="`tone-${defaultSummary(cap.key).tone}`"
-            >
-              {{ defaultSummary(cap.key).label }}
-            </span>
-          </span>
-          <span class="rail-item-sub">
-            <span
-              v-if="capabilityChatOverrides(cap.key).length"
-              class="override-count"
-            >
-              +{{ capabilityChatOverrides(cap.key).length }} 聊天覆盖
-            </span>
-            <span v-else>全部继承默认</span>
+          <strong
+            ><component :is="cap.icon" :size="17" />{{ cap.label }}</strong
+          >
+          <span class="rail-status">
+            <span class="badge" :class="{ 'tone-allow': cap.allowed }">{{
+              cap.allowed ? "默认允许" : "默认关闭"
+            }}</span>
+            <span>{{ cap.count ? cap.count + " 个覆盖" : "无覆盖" }}</span>
           </span>
         </button>
       </aside>
 
       <div class="capability-stage">
         <header class="stage-head">
-          <div class="stage-title-row">
-            <component
-              :is="currentCapabilityMeta.icon"
-              :size="18"
-              aria-hidden="true"
-            />
-            <h3>{{ currentCapabilityMeta.label }}</h3>
-          </div>
-          <p class="stage-sub">{{ currentCapabilityMeta.description }}</p>
-          <p class="stage-hint">{{ currentCapabilityMeta.hint }}</p>
+          <h3>{{ currentCapabilityMeta.label }}</h3>
+          <RouterLink
+            v-if="selectedCapability === 'role-memory'"
+            :to="{
+              path: '/automation',
+              query: { workflowId: selectedWorkflowId },
+              hash: '#role-memory',
+            }"
+            >管理角色记忆 <ArrowRight :size="14"
+          /></RouterLink>
+          <p>{{ currentCapabilityMeta.description }}</p>
         </header>
 
-        <!-- Default Policy Card -->
-        <section class="scope-card">
-          <div class="scope-card-head">
-            <div>
-              <h4>默认策略（全部聊天）</h4>
-              <small
-                >未单独配置覆盖规则的已监听聊天（含未来新加入的私聊/群聊）均继承此设置。</small
-              >
-            </div>
+        <section class="scope-card default-policy">
+          <div>
+            <h4>默认策略</h4>
+            <p>未单独设置的聊天（含新增聊天）继承此策略。</p>
           </div>
-
-          <div class="preset-row">
-            <div class="preset-group" role="group" aria-label="默认授权开关">
-              <button
-                type="button"
-                class="preset-btn tone-off"
-                :class="{ active: !selectedDefaultPolicy?.enabled }"
-                :disabled="Boolean(savingKey)"
-                @click="applyPolicy(selectedCapability, 'all', null, false)"
-              >
-                默认关闭
-              </button>
-              <button
-                type="button"
-                class="preset-btn tone-allow"
-                :class="{ active: Boolean(selectedDefaultPolicy?.enabled) }"
-                :disabled="Boolean(savingKey)"
-                @click="applyPolicy(selectedCapability, 'all', null, true)"
-              >
-                默认允许
-              </button>
-            </div>
-            <span
-              v-if="savingKey === `${selectedCapability}:all:all`"
-              class="saving-hint"
-              >保存中…</span
-            >
+          <div class="switch-control">
+            <strong>{{
+              savingKey === selectedCapability + ":all:all"
+                ? "保存中…"
+                : selectedDefaultPolicy?.enabled
+                  ? "默认允许"
+                  : "默认关闭"
+            }}</strong>
+            <ToggleSwitch
+              :model-value="Boolean(selectedDefaultPolicy?.enabled)"
+              :label="currentCapabilityMeta.label + '默认允许'"
+              :disabled="Boolean(savingKey) || configSaving"
+              @update:model-value="
+                applyPolicy(selectedCapability, 'all', null, $event)
+              "
+            />
           </div>
         </section>
 
-        <!-- Scheduled capability parameters -->
-        <section v-if="selectedCapability === 'scheduled'" class="scope-card">
-          <div class="scope-card-head">
-            <div>
-              <h4>定时提醒执行参数</h4>
-              <small
-                >适用于该角色下所有已授权定时提醒的聊天，修改后即时生效。</small
-              >
-            </div>
-          </div>
+        <details
+          v-if="
+            selectedCapability === 'scheduled' || selectedCapability === 'idle'
+          "
+          :key="selectedCapability"
+          class="scope-card parameters"
+        >
+          <summary>
+            <strong>{{
+              selectedCapability === "scheduled"
+                ? "定时提醒参数"
+                : "主动发言节律与指引"
+            }}</strong>
+            <span v-if="selectedCapability === 'scheduled'"
+              >{{ scheduledForm.timeZone }} · 每人最多
+              {{ scheduledForm.memberPendingLimit }} 项待执行</span
+            >
+            <span v-else
+              >闲置 {{ idleForm.idleMinutes }} 分钟 · 每聊每天最多
+              {{ idleForm.dailyLimit }} 次 ·
+              {{ idleForm.quietPeriods.length }} 个免打扰时段</span
+            >
+            <ChevronDown :size="16" />
+          </summary>
           <form
+            v-if="selectedCapability === 'scheduled'"
             class="param-form"
             @submit.prevent="saveCapabilityConfig('scheduled')"
           >
@@ -916,10 +847,11 @@ onMounted(() => void loadAll());
               </label>
             </div>
             <div class="param-actions">
+              <small>保存后应用于本角色所有已授权聊天。</small>
               <button
                 type="submit"
                 class="button secondary tiny"
-                :disabled="configSaving"
+                :disabled="configSaving || Boolean(savingKey)"
               >
                 <Save :size="14" />{{
                   configSaving ? "保存中…" : "保存提醒参数"
@@ -927,19 +859,8 @@ onMounted(() => void loadAll());
               </button>
             </div>
           </form>
-        </section>
-
-        <!-- Idle capability parameters -->
-        <section v-if="selectedCapability === 'idle'" class="scope-card">
-          <div class="scope-card-head">
-            <div>
-              <h4>主动发言节律与指引</h4>
-              <small
-                >控制闲置触发时长、时区、免打扰时段、每日次数上限及提示词指引。</small
-              >
-            </div>
-          </div>
           <form
+            v-else
             class="param-form"
             @submit.prevent="saveCapabilityConfig('idle')"
           >
@@ -981,6 +902,7 @@ onMounted(() => void loadAll());
                 <button
                   type="button"
                   class="button secondary tiny"
+                  :disabled="idleForm.quietPeriods.length >= 20"
                   @click="addQuietPeriod"
                 >
                   <Plus :size="13" />添加时段
@@ -991,22 +913,41 @@ onMounted(() => void loadAll());
                 :key="index"
                 class="quiet-row"
               >
-                <div class="weekday-pills">
+                <div
+                  class="weekday-pills"
+                  role="group"
+                  :aria-label="'时段 ' + (index + 1) + ' 的免打扰星期'"
+                >
                   <button
                     v-for="day in WEEKDAYS"
                     :key="day.value"
                     type="button"
                     class="weekday-pill"
-                    :class="{ active: period.days.includes(day.value) }"
+                    :aria-pressed="period.days.includes(day.value)"
+                    :aria-label="'星期' + day.label"
+                    :disabled="
+                      period.days.length === 1 &&
+                      period.days.includes(day.value)
+                    "
                     @click="toggleQuietDay(period, day.value)"
                   >
                     {{ day.label }}
                   </button>
                 </div>
                 <div class="quiet-times">
-                  <input v-model="period.start" type="time" required />
+                  <input
+                    v-model="period.start"
+                    aria-label="免打扰开始时间"
+                    type="time"
+                    required
+                  />
                   <span>至</span>
-                  <input v-model="period.end" type="time" required />
+                  <input
+                    v-model="period.end"
+                    aria-label="免打扰结束时间"
+                    type="time"
+                    required
+                  />
                   <button
                     type="button"
                     class="button danger-ghost tiny"
@@ -1026,17 +967,18 @@ onMounted(() => void loadAll());
               <span>主动发言判断指引</span>
               <textarea
                 v-model="idleForm.taskInstruction"
-                rows="3"
+                rows="4"
                 maxlength="4000"
                 required
               ></textarea>
             </label>
 
             <div class="param-actions">
+              <small>保存后应用于本角色所有已授权聊天。</small>
               <button
                 type="submit"
                 class="button secondary tiny"
-                :disabled="configSaving"
+                :disabled="configSaving || Boolean(savingKey)"
               >
                 <Save :size="14" />{{
                   configSaving ? "保存中…" : "保存主动发言参数"
@@ -1044,19 +986,16 @@ onMounted(() => void loadAll());
               </button>
             </div>
           </form>
-        </section>
+        </details>
 
         <!-- Chat Overrides Card -->
         <section class="scope-card">
-          <div class="scope-card-head">
-            <div>
-              <h4>指定聊天覆盖</h4>
-              <small
-                >为特定群聊或私聊单独开启或明确拒绝（覆盖上方默认策略）。</small
-              >
-            </div>
+          <div>
+            <h4>
+              指定聊天覆盖 <span>{{ selectedChatOverrides.length }}</span>
+            </h4>
+            <p>单独允许或明确拒绝，优先于默认策略。</p>
           </div>
-
           <div v-if="availableChatsForOverride.length" class="add-override-bar">
             <select
               v-model="newOverrideChatId"
@@ -1099,7 +1038,9 @@ onMounted(() => void loadAll());
             <button
               type="button"
               class="button primary tiny"
-              :disabled="!newOverrideChatId || Boolean(savingKey)"
+              :disabled="
+                !newOverrideChatId || Boolean(savingKey) || configSaving
+              "
               @click="addChatOverride"
             >
               <Plus :size="14" />添加覆盖
@@ -1112,155 +1053,162 @@ onMounted(() => void loadAll());
               :key="rule.id"
               class="override-row"
             >
-              <div class="override-row-info">
-                <strong>{{
-                  chatNameById(rule.chatId, rule.chatDisplayName)
-                }}</strong>
-              </div>
-              <div class="override-row-controls">
-                <div class="preset-group compact">
-                  <button
-                    type="button"
-                    class="preset-btn tone-deny"
-                    :class="{ active: !rule.enabled }"
-                    :disabled="Boolean(savingKey)"
-                    @click="
+              <strong class="chat-name">
+                {{ chatNameById(rule.chatId, rule.chatDisplayName) }}
+                <small
+                  v-if="
+                    rule.chatId && chatMap.get(rule.chatId)?.enabled === false
+                  "
+                  >未监听</small
+                >
+              </strong>
+              <div class="override-controls">
+                <div class="switch-control">
+                  <span
+                    class="badge"
+                    :class="rule.enabled ? 'tone-allow' : 'tone-deny'"
+                    >{{ rule.enabled ? "允许" : "明确拒绝" }}</span
+                  >
+                  <ToggleSwitch
+                    :model-value="rule.enabled"
+                    :label="
+                      chatNameById(rule.chatId, rule.chatDisplayName) +
+                      '允许' +
+                      currentCapabilityMeta.label
+                    "
+                    :disabled="Boolean(savingKey) || configSaving"
+                    @update:model-value="
                       applyPolicy(
                         selectedCapability,
                         'chat',
                         rule.chatId,
-                        false,
+                        $event,
                       )
                     "
-                  >
-                    明确拒绝
-                  </button>
-                  <button
-                    type="button"
-                    class="preset-btn tone-allow"
-                    :class="{ active: rule.enabled }"
-                    :disabled="Boolean(savingKey)"
-                    @click="
-                      applyPolicy(selectedCapability, 'chat', rule.chatId, true)
-                    "
-                  >
-                    允许
-                  </button>
+                  />
                 </div>
                 <button
                   type="button"
-                  class="button danger-ghost tiny"
-                  :disabled="Boolean(savingKey)"
-                  title="删除覆盖并恢复继承默认策略"
+                  class="restore"
+                  :disabled="Boolean(savingKey) || configSaving"
+                  :title="
+                    selectedDefaultPolicy?.enabled
+                      ? '恢复为默认允许'
+                      : '恢复为默认关闭'
+                  "
+                  :aria-label="
+                    chatNameById(rule.chatId, rule.chatDisplayName) + '恢复继承'
+                  "
                   @click="revertChatOverride(rule)"
                 >
-                  <RotateCcw :size="13" />恢复继承
+                  <RotateCcw :size="14" />恢复继承
                 </button>
               </div>
             </div>
           </div>
-
           <p class="inherit-footnote">
-            <template v-if="inheritedMonitoredCount > 0">
-              其余
-              {{ inheritedMonitoredCount }} 个已监听聊天自动继承默认策略（{{
-                defaultSummary(selectedCapability).label
-              }}）。
+            <CornerDownRight :size="15" />
+            <template v-if="chatsUnavailable"
+              >聊天列表加载失败，请刷新重试。</template
+            >
+            <template v-else-if="inheritedMonitoredCount">
+              {{ inheritedMonitoredCount }} 个已监听聊天继承默认策略（{{
+                selectedDefaultPolicy?.enabled ? "允许" : "关闭"
+              }}）
             </template>
-            <template v-else-if="!selectedChatOverrides.length">
-              尚未添加指定聊天覆盖，所有聊天均按上方默认策略执行。
-            </template>
+            <template v-else-if="chats.some((chat) => chat.enabled)"
+              >所有已监听聊天均已单独设置。</template
+            >
+            <template v-else
+              >暂无已监听聊天。开启监听后，授权才会生效。</template
+            >
           </p>
         </section>
       </div>
     </div>
 
-    <!-- VIEW 2: Chat × Capability Effective Matrix -->
     <div v-else class="matrix-view">
       <div class="matrix-toolbar">
-        <span class="matrix-legend">
-          <span class="legend-chip is-override">实框 = 指定聊天覆盖</span>
-          <span class="legend-chip is-inherited">虚框 = 继承默认</span>
-          <span class="matrix-tip">点击单元格直接修改</span>
-        </span>
-        <label class="matrix-toggle">
-          <input v-model="showAllChatsInMatrix" type="checkbox" />
-          <span>显示未监听聊天</span>
-        </label>
+        <p>
+          {{ matrixChats.length }} 个聊天 ·
+          点击单元格修改策略，未监听时授权暂不生效。
+        </p>
+        <label
+          ><input
+            v-model="showAllChatsInMatrix"
+            type="checkbox"
+          />显示全部聊天</label
+        >
       </div>
-
-      <div class="matrix-scroll">
-        <table class="matrix-table">
+      <div
+        class="matrix-scroll"
+        tabindex="0"
+        role="region"
+        aria-label="聊天生效矩阵，可滚动"
+      >
+        <table>
           <thead>
             <tr>
-              <th class="sticky-col">聊天范围 \ 互动能力</th>
-              <th v-for="cap in CAPABILITIES" :key="cap.key">
-                <div class="matrix-col-head">
-                  <strong>{{ cap.shortLabel }}</strong>
-                </div>
+              <th scope="col">聊天范围</th>
+              <th v-for="cap in CAPABILITIES" :key="cap.key" scope="col">
+                <span class="column-title"
+                  ><component :is="cap.icon" :size="15" />{{ cap.label }}</span
+                >
               </th>
             </tr>
           </thead>
           <tbody>
-            <tr class="matrix-default-row">
-              <th class="sticky-col">
-                <strong>全部聊天（默认）</strong>
-                <small>未覆盖聊天继承此行</small>
+            <tr
+              v-for="row in matrixRows"
+              :key="row.chat?.id ?? 'default'"
+              :class="{ 'default-row': !row.chat }"
+            >
+              <th scope="row">
+                <strong :title="row.name">{{ row.name }}</strong>
+                <small>{{
+                  !row.chat
+                    ? "全部聊天"
+                    : row.chat.enabled
+                      ? "已监听"
+                      : "未监听"
+                }}</small>
               </th>
-              <td v-for="cap in CAPABILITIES" :key="cap.key">
-                <button
-                  type="button"
-                  class="matrix-cell is-default"
-                  :class="`tone-${matrixCellState(cap.key, null).tone}`"
-                  :title="matrixCellState(cap.key, null).tooltip"
-                  @click="openCellDialog(cap.key, 'all', null)"
-                >
-                  <span class="matrix-cell-label">{{
-                    matrixCellState(cap.key, null).label
-                  }}</span>
-                </button>
-              </td>
-            </tr>
-
-            <tr v-for="chat in matrixChats" :key="chat.id">
-              <th class="sticky-col">
-                <strong>{{ chatLabel(chat) }}</strong>
-                <small>{{ chat.enabled ? "已监听" : "未监听" }}</small>
-              </th>
-              <td v-for="cap in CAPABILITIES" :key="cap.key">
+              <td v-for="cell in row.cells" :key="cell.key">
                 <button
                   type="button"
                   class="matrix-cell"
-                  :class="[
-                    `tone-${matrixCellState(cap.key, chat.id).tone}`,
-                    {
-                      'is-override': matrixCellState(cap.key, chat.id)
-                        .isOverride,
-                      'is-inherited': !matrixCellState(cap.key, chat.id)
-                        .isOverride,
-                    },
-                  ]"
-                  :title="matrixCellState(cap.key, chat.id).tooltip"
-                  @click="openCellDialog(cap.key, 'chat', chat.id)"
+                  :disabled="Boolean(savingKey) || configSaving"
+                  :class="['tone-' + cell.tone, { inherited: cell.inherited }]"
+                  :aria-label="[row.name, cell.label, cell.text].join(' · ')"
+                  @click="
+                    openCellDialog(
+                      cell.key,
+                      row.chat ? 'chat' : 'all',
+                      row.chat?.id ?? null,
+                    )
+                  "
                 >
-                  <span class="matrix-cell-label">{{
-                    matrixCellState(cap.key, chat.id).label
-                  }}</span>
-                  <small
-                    class="matrix-sub"
-                    :class="{
-                      'is-override': matrixCellState(cap.key, chat.id)
-                        .isOverride,
-                    }"
-                  >
-                    {{ matrixCellState(cap.key, chat.id).subLabel }}
-                  </small>
+                  <CornerDownRight v-if="cell.inherited" :size="14" />
+                  <Check v-else-if="cell.tone === 'allow'" :size="15" />
+                  <X v-else-if="cell.tone === 'deny'" :size="15" />
+                  <Minus v-else :size="15" />
+                  {{ cell.text }}
                 </button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p v-if="chatsUnavailable" class="empty-cell">
+        聊天列表加载失败，请刷新重试。
+      </p>
+      <p v-else-if="!matrixChats.length" class="empty-cell">
+        {{
+          chats.length
+            ? "暂无已监听或单独设置的聊天。勾选「显示全部聊天」查看未监听聊天。"
+            : "尚无聊天，可以先设置默认策略。"
+        }}
+      </p>
     </div>
 
     <!-- Matrix Cell Editor Dialog -->
@@ -1303,7 +1251,7 @@ onMounted(() => void loadAll());
             cellDialogForm.hasExistingRule
           "
           type="button"
-          class="button danger-ghost"
+          class="button secondary"
           :disabled="cellDialogBusy"
           @click="deleteCellDialogRule"
         >
@@ -1323,59 +1271,6 @@ onMounted(() => void loadAll());
 </template>
 
 <style scoped>
-.policy-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.view-switcher {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-  gap: 2px;
-}
-.view-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--bubblepilot-muted);
-  font: inherit;
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 9px;
-  cursor: pointer;
-}
-.view-tab.active {
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  box-shadow: var(--bubblepilot-shadow-soft);
-}
-.unlock-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-  padding: var(--bubblepilot-space-3) var(--bubblepilot-space-4);
-  border-radius: var(--bubblepilot-radius-sm);
-  border: 1px solid var(--bubblepilot-warning-line);
-  background: var(--bubblepilot-warning-bg);
-  color: var(--bubblepilot-warning);
-  margin-bottom: var(--bubblepilot-space-4);
-}
-.unlock-text {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 500;
-}
 .workflow-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1424,436 +1319,505 @@ onMounted(() => void loadAll());
 .workbench {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
-  gap: var(--bubblepilot-space-4);
+  gap: var(--bubblepilot-space-5);
   align-items: start;
 }
-.capability-rail {
+.capability-rail,
+.capability-stage,
+.scope-card,
+.param-form,
+.quiet-periods-box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--bubblepilot-space-3);
+  min-width: 0;
+}
+.capability-rail {
   gap: var(--bubblepilot-space-2);
+}
+.rail-item,
+.scope-card,
+.matrix-scroll {
+  border: 1px solid var(--bubblepilot-line);
+  background: var(--bubblepilot-surface);
+  border-radius: var(--bubblepilot-radius-sm);
+  padding: var(--bubblepilot-space-4);
 }
 .rail-item {
   display: grid;
-  gap: 6px;
+  gap: var(--bubblepilot-space-2);
+  padding: var(--bubblepilot-space-3);
   text-align: left;
-  padding: var(--bubblepilot-space-3);
-  border-radius: var(--bubblepilot-radius-sm);
-  border: 1px solid var(--bubblepilot-line);
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  font: inherit;
   cursor: pointer;
+  color: var(--bubblepilot-text);
+  font-size: var(--bubblepilot-text-md);
 }
-.rail-item.active {
-  border-color: var(--bubblepilot-accent);
+.rail-item:hover {
+  border-color: var(--bubblepilot-info-line);
+}
+.rail-item[aria-pressed="true"] {
   background: var(--bubblepilot-info-bg);
-}
-.rail-item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-}
-.rail-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--bubblepilot-text-md);
-}
-.rail-item-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.override-count {
-  color: var(--bubblepilot-accent);
-  font-weight: 600;
-}
-.capability-stage {
-  display: grid;
-  gap: var(--bubblepilot-space-4);
-}
-.stage-head {
-  display: grid;
-  gap: 4px;
-}
-.stage-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.stage-title-row h3 {
-  margin: 0;
-  font-size: var(--bubblepilot-text-lg);
-}
-.stage-sub {
-  margin: 0;
-  font-size: var(--bubblepilot-text-md);
-  color: var(--bubblepilot-text);
-}
-.stage-hint {
-  margin: 0;
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
-}
-.scope-card {
-  display: grid;
-  gap: var(--bubblepilot-space-3);
-  padding: var(--bubblepilot-space-4);
-  border-radius: var(--bubblepilot-radius-sm);
-  border: 1px solid var(--bubblepilot-line);
-  background: var(--bubblepilot-surface-subtle);
-}
-.scope-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-3);
-}
-.scope-card-head h4 {
-  margin: 0 0 2px;
-  font-size: var(--bubblepilot-text-md);
-}
-.scope-card-head small {
-  color: var(--bubblepilot-muted);
-  font-size: var(--bubblepilot-text-sm);
-}
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-3);
-}
-.preset-group {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface);
-  gap: 3px;
-}
-.preset-group.compact {
-  padding: 2px;
-  border-radius: 10px;
-}
-.preset-btn {
-  border: 0;
-  background: transparent;
-  color: var(--bubblepilot-muted);
-  font: inherit;
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 9px;
-  cursor: pointer;
-}
-.preset-group.compact .preset-btn {
-  padding: 4px 10px;
-  font-size: var(--bubblepilot-text-xs);
-}
-.preset-btn.active.tone-allow {
-  background: var(--bubblepilot-success-bg);
-  color: var(--bubblepilot-success);
-}
-.preset-btn.active.tone-off {
-  background: var(--bubblepilot-neutral-bg);
-  color: var(--bubblepilot-text);
-}
-.preset-btn.active.tone-deny {
-  background: var(--bubblepilot-danger-bg);
-  color: var(--bubblepilot-danger);
-}
-.saving-hint {
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.mini-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 600;
-}
-.mini-badge.tone-allow {
-  background: var(--bubblepilot-success-bg);
-  color: var(--bubblepilot-success);
-}
-.mini-badge.tone-off {
-  background: var(--bubblepilot-neutral-bg);
-  color: var(--bubblepilot-neutral);
-}
-.add-override-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.inline-select {
-  min-width: 220px;
-  flex: 1 1 220px;
-}
-.inline-select.narrow {
-  min-width: 120px;
-  flex: 0 0 auto;
-}
-.override-rows {
-  display: grid;
-  gap: var(--bubblepilot-space-2);
-}
-.override-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-3);
-  padding: var(--bubblepilot-space-3);
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-line);
-  background: var(--bubblepilot-surface);
-}
-.override-row-info {
-  display: flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.override-row-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.inherit-footnote {
-  margin: 0;
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
-}
-.param-form {
-  display: grid;
-  gap: var(--bubblepilot-space-3);
-}
-.param-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--bubblepilot-space-3);
-}
-.param-grid.three-col {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.param-grid label,
-.instruction-field {
-  display: grid;
-  gap: 6px;
-  font-size: var(--bubblepilot-text-sm);
-}
-.param-grid span,
-.instruction-field span {
-  font-weight: 600;
-  color: var(--bubblepilot-muted);
-}
-.quiet-periods-box {
-  display: grid;
-  gap: var(--bubblepilot-space-2);
-  padding: var(--bubblepilot-space-3);
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-line);
-  background: var(--bubblepilot-surface);
-}
-.quiet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
-  color: var(--bubblepilot-muted);
-}
-.quiet-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-}
-.weekday-pills {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.weekday-pill {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-  color: var(--bubblepilot-muted);
-  font: inherit;
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-.weekday-pill.active {
   border-color: var(--bubblepilot-accent);
-  background: var(--bubblepilot-info-bg);
+}
+.rail-item[aria-pressed="true"] svg {
   color: var(--bubblepilot-accent);
 }
-.quiet-times {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.quiet-times input {
-  width: auto;
-}
-.muted-note {
-  margin: 0;
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.param-actions {
-  display: flex;
-  justify-content: flex-end;
-}
-.matrix-view {
-  display: grid;
-  gap: var(--bubblepilot-space-3);
-}
-.matrix-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-}
-.matrix-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.legend-chip {
-  padding: 2px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--bubblepilot-line-strong);
-}
-.legend-chip.is-inherited {
-  border-style: dashed;
-}
-.matrix-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
-}
-.matrix-toggle input {
-  width: auto;
-}
-.matrix-scroll {
-  overflow-x: auto;
-  border: 1px solid var(--bubblepilot-line);
-  border-radius: var(--bubblepilot-radius-sm);
-  background: var(--bubblepilot-surface);
-}
-.matrix-table {
-  width: 100%;
-  border-collapse: collapse;
-  min-width: 600px;
-}
-.matrix-table th,
-.matrix-table td {
-  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-3);
-  border-bottom: 1px solid var(--bubblepilot-line);
-  text-align: center;
-}
-.matrix-table th.sticky-col {
-  text-align: left;
-  min-width: 200px;
-  background: var(--bubblepilot-surface);
-}
-.matrix-table th.sticky-col strong {
-  display: block;
-  font-size: var(--bubblepilot-text-sm);
-}
-.matrix-table th.sticky-col small {
-  color: var(--bubblepilot-muted);
-  font-size: var(--bubblepilot-text-xs);
-}
-.matrix-default-row th,
-.matrix-default-row td {
-  background: var(--bubblepilot-surface-subtle);
-}
-.matrix-cell {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-width: 96px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  font: inherit;
-  cursor: pointer;
-}
-.matrix-cell.is-inherited {
-  border-style: dashed;
-}
-.matrix-cell.tone-allow {
-  border-color: var(--bubblepilot-success-line);
-  background: var(--bubblepilot-success-bg);
-  color: var(--bubblepilot-success);
-}
-.matrix-cell.tone-deny {
-  border-color: var(--bubblepilot-danger-line);
-  background: var(--bubblepilot-danger-bg);
-  color: var(--bubblepilot-danger);
-}
-.matrix-cell.tone-off {
-  color: var(--bubblepilot-muted);
-}
-.matrix-cell-label {
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 600;
-}
-.matrix-sub {
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.matrix-sub.is-override {
-  color: inherit;
-  font-weight: 600;
-}
-.cell-editor {
-  display: grid;
-  gap: var(--bubblepilot-space-4);
-}
+.rail-item strong,
+.rail-status,
+.stage-head,
+.stage-head a,
+.switch-control,
+.restore,
+.inherit-footnote,
+.matrix-toolbar,
+.matrix-toolbar label,
+.column-title,
+.matrix-cell,
+.default-policy,
+.override-row,
+.override-controls,
+.quiet-head,
+.quiet-row,
+.param-actions,
 .switch-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  gap: var(--bubblepilot-space-2);
+}
+.rail-status,
+.stage-head,
+.default-policy,
+.override-row,
+.quiet-head,
+.quiet-row,
+.param-actions,
+.matrix-toolbar,
+.switch-row {
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+.rail-status,
+.stage-head a,
+p,
+.switch-control,
+.restore,
+.param-actions small,
+.switch-row small,
+.matrix-toolbar label {
+  font-size: var(--bubblepilot-text-sm);
+  color: var(--bubblepilot-muted);
+}
+.badge,
+h4 span {
+  color: var(--bubblepilot-neutral);
+  font-size: var(--bubblepilot-text-xs);
+  font-weight: 600;
+  border-radius: 999px;
+  padding: var(--bubblepilot-space-1) var(--bubblepilot-space-2);
+  background: var(--bubblepilot-neutral-bg);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.tone-allow {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-success) 65%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-success-bg);
+  border-color: var(--bubblepilot-success-line);
+}
+.tone-deny {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-danger) 74%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-danger-bg);
+  border-color: var(--bubblepilot-danger-line);
+}
+h3,
+h4,
+p {
+  margin: 0;
+}
+h3 {
+  font-size: var(--bubblepilot-text-lg);
+}
+h4,
+.scope-card,
+.chat-name {
+  font-size: var(--bubblepilot-text-md);
+}
+p {
+  line-height: 1.6;
+}
+h4 + p {
+  margin-top: var(--bubblepilot-space-1);
+}
+.stage-head {
+  gap: var(--bubblepilot-space-1);
+}
+.stage-head p {
+  flex-basis: 100%;
+}
+.stage-head a,
+.restore:hover {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 75%,
+    var(--bubblepilot-text)
+  );
+}
+.stage-head a:hover {
+  text-decoration: underline;
+}
+.switch-control {
+  color: var(--bubblepilot-text);
+}
+.add-override-bar,
+.param-grid,
+.quiet-times,
+.weekday-pills,
+.parameters summary {
+  display: grid;
+  gap: var(--bubblepilot-space-2);
+  align-items: center;
+  min-width: 0;
+}
+.add-override-bar {
+  grid-template-columns: minmax(0, 1fr) 130px auto;
+}
+.add-override-bar .button,
+.param-actions .button {
+  min-height: 42px;
+  font-size: var(--bubblepilot-text-sm);
+  padding-inline: var(--bubblepilot-space-4);
+  box-shadow: none;
+}
+.inline-select {
+  text-overflow: ellipsis;
+}
+.override-row {
+  border-bottom: 1px solid var(--bubblepilot-line);
+  padding-block: var(--bubblepilot-space-2);
+}
+.chat-name {
+  overflow-wrap: anywhere;
+}
+.chat-name small,
+.matrix-scroll small {
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-xs);
+  font-weight: 500;
+}
+.override-controls {
   gap: var(--bubblepilot-space-4);
+}
+.restore {
+  min-height: 36px;
+  background: transparent;
+  padding: var(--bubblepilot-space-1);
+  cursor: pointer;
+}
+.restore:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.inherit-footnote svg {
+  flex-shrink: 0;
+}
+.parameters {
+  display: block;
+  padding-block: 0;
+}
+.parameters summary {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--bubblepilot-space-3);
+  list-style: none;
+  padding-block: var(--bubblepilot-space-4);
+  cursor: pointer;
+}
+.parameters summary::-webkit-details-marker {
+  display: none;
+}
+.parameters summary span {
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-sm);
+  overflow-wrap: anywhere;
+}
+.parameters[open] summary svg {
+  transform: rotate(180deg);
+}
+.param-form {
+  border-top: 1px solid var(--bubblepilot-line);
+  padding-block: var(--bubblepilot-space-4);
+  gap: var(--bubblepilot-space-4);
+}
+.param-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.param-form label span {
+  font-size: var(--bubblepilot-text-sm);
+}
+.param-form textarea {
+  font: inherit;
+  line-height: 1.6;
+}
+.quiet-periods-box {
+  gap: var(--bubblepilot-space-2);
+}
+.quiet-head {
+  font-weight: 600;
+  font-size: var(--bubblepilot-text-sm);
+}
+.quiet-row {
+  border-top: 1px solid var(--bubblepilot-line);
+  padding-top: var(--bubblepilot-space-2);
+}
+.weekday-pills {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--bubblepilot-space-1);
+  flex: 1 1 275px;
+  max-width: 350px;
+}
+.weekday-pill {
+  min-height: 36px;
+  background: var(--bubblepilot-surface-subtle);
+  border-radius: 10px;
+  color: var(--bubblepilot-muted);
+  cursor: pointer;
+  padding: 0;
+  border: 1px solid var(--bubblepilot-line);
+}
+.weekday-pill[aria-pressed="true"] {
+  background: var(--bubblepilot-info-bg);
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 75%,
+    var(--bubblepilot-text)
+  );
+  border-color: var(--bubblepilot-info-line);
+  font-weight: 600;
+}
+.weekday-pill:disabled {
+  cursor: default;
+}
+.quiet-times {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  flex: 1 1 300px;
+  max-width: 360px;
+}
+.quiet-times input {
+  padding-inline: var(--bubblepilot-space-1);
+}
+.quiet-times .button {
+  padding: 0;
+  width: 36px;
+  height: 36px;
+}
+.matrix-toolbar {
+  margin-bottom: var(--bubblepilot-space-3);
+}
+.matrix-toolbar label {
+  cursor: pointer;
+}
+.matrix-scroll {
+  padding: 0;
+  max-height: 62vh;
+  overflow: auto;
+  scroll-padding: 54px 0 0 clamp(110px, 26vw, 240px);
+}
+.matrix-scroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  min-width: 660px;
+}
+.matrix-scroll th,
+.matrix-scroll td {
+  padding: var(--bubblepilot-space-2);
+  text-align: center;
+  font-size: var(--bubblepilot-text-sm);
+  text-transform: none;
+}
+.matrix-scroll th {
+  position: sticky;
+  background: var(--bubblepilot-surface);
+  color: var(--bubblepilot-text);
+}
+.matrix-scroll thead th {
+  top: 0;
+  z-index: 2;
+  background: var(--bubblepilot-surface-subtle);
+  padding-block: var(--bubblepilot-space-4);
+}
+.matrix-scroll tr > th:first-child {
+  left: 0;
+  width: clamp(110px, 26vw, 240px);
+  text-align: left;
+  padding-inline: var(--bubblepilot-space-3);
+  overflow-wrap: anywhere;
+  border-right: 1px solid var(--bubblepilot-line);
+}
+.matrix-scroll thead th:first-child {
+  z-index: 3;
+}
+.matrix-scroll tbody th {
+  z-index: 1;
+}
+.matrix-scroll th strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.matrix-scroll small {
+  display: block;
+  margin-top: var(--bubblepilot-space-1);
+}
+.matrix-scroll .default-row > * {
+  background: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 4%,
+    var(--bubblepilot-surface)
+  );
+}
+.column-title,
+.matrix-cell {
+  justify-content: center;
+}
+.matrix-cell {
+  border-width: 1px;
+  border-style: solid;
+  width: 100%;
+  min-height: 40px;
+  border-radius: 11px;
+  font-size: var(--bubblepilot-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  gap: var(--bubblepilot-space-1);
+}
+.tone-off {
+  color: var(--bubblepilot-neutral);
+  background: var(--bubblepilot-neutral-bg);
+  border-color: var(--bubblepilot-neutral-line);
+}
+.inherited {
+  background: transparent;
+  border-style: dashed;
+  font-weight: 500;
+}
+.matrix-cell:hover {
+  border-color: var(--bubblepilot-accent);
+  border-style: solid;
+}
+.switch-row {
+  flex-wrap: nowrap;
 }
 .switch-row strong {
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: var(--bubblepilot-space-1);
 }
-.switch-row small {
-  color: var(--bubblepilot-muted);
-  font-size: var(--bubblepilot-text-sm);
+button:focus-visible,
+summary:focus-visible,
+.matrix-scroll:focus-visible {
+  outline: 2px solid var(--bubblepilot-accent);
+  outline-offset: 2px;
 }
-
-@media (max-width: 900px) {
+@media (max-width: 860px) {
   .workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--bubblepilot-space-4);
   }
-  .param-grid,
-  .param-grid.three-col {
-    grid-template-columns: 1fr;
+  .capability-rail {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .rail-item {
+    padding: var(--bubblepilot-space-2);
+  }
+}
+@media (max-width: 680px) {
+  .capability-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rail-status {
+    gap: var(--bubblepilot-space-1);
+    font-size: var(--bubblepilot-text-xs);
+  }
+  .scope-card {
+    padding: var(--bubblepilot-space-3);
+  }
+  .parameters {
+    padding-block: 0;
+  }
+  .parameters summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--bubblepilot-space-1);
+  }
+  .parameters summary span {
+    grid-row: 2;
+  }
+  .parameters summary svg {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+  .param-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .param-form textarea {
+    font-size: var(--bubblepilot-text-lg);
+  }
+  .add-override-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .add-override-bar select:first-child {
+    grid-column: 1/-1;
+  }
+  .override-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .weekday-pills,
+  .quiet-times {
+    max-width: none;
+  }
+  .matrix-scroll table {
+    min-width: 554px;
+  }
+
+  .default-policy {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .default-policy > div:first-child {
+    display: contents;
+  }
+  .default-policy p {
+    grid-row: 2;
+    grid-column: 1/-1;
+    margin: 0;
+  }
+  .default-policy .switch-control {
+    justify-self: end;
+  }
+  .three-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .three-col label:nth-child(2) {
+    grid-column: 1/-1;
+    grid-row: 1;
+  }
+  .override-controls {
+    gap: var(--bubblepilot-space-2);
+  }
+  .matrix-scroll th,
+  .matrix-scroll td {
+    padding-inline: var(--bubblepilot-space-1);
   }
 }
 </style>

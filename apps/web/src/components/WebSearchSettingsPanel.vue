@@ -92,7 +92,7 @@ onMounted(load);
     }}</DismissibleMessage>
     <p class="panel-description">
       统一控制所有工作流的 SearXNG HTTP
-      重试、超时、结果数量和失败兜底；保存后立即生效，无需重新部署容器。
+      重试、超时、结果数量、失败处理与引用来源样式。保存后立即生效。
     </p>
     <p class="keyline">
       搜索后端：{{ status.backend }} ·
@@ -116,7 +116,7 @@ onMounted(load);
       @submit.prevent="save"
     >
       <h3><Search :size="18" />工具执行参数</h3>
-      <div class="field-grid">
+      <div class="field-grid search-limits">
         <label
           ><span>单个查询尝试次数</span
           ><input
@@ -155,6 +155,8 @@ onMounted(load);
             step="50"
             required
         /></label>
+      </div>
+      <div class="field-grid search-output">
         <label
           ><span>搜索失败处理</span
           ><select v-model="form.failurePolicy">
@@ -174,7 +176,7 @@ onMounted(load);
           </select></label
         >
       </div>
-      <p class="panel-description">
+      <p class="panel-description search-note">
         内部 HTTP 重试不占用 Agent 工具调用次数。只重试超时、连接失败和 HTTP
         429/502/503/504。每次 HTTP 尝试都独立使用上述单次超时。
       </p>
@@ -186,3 +188,25 @@ onMounted(load);
     </form>
   </section>
 </template>
+
+<style scoped>
+.search-limits {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.search-output {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.search-note {
+  margin: 0;
+}
+@media (min-width: 1140px) {
+  .search-limits {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .boxed-form {
+    padding: var(--bubblepilot-space-3);
+  }
+}
+</style>

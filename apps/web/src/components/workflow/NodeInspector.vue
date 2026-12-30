@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, vue/no-mutating-props */
+import { ArrowRight, Puzzle, ShieldCheck } from "@lucide/vue";
 import TriggerPreview from "./TriggerPreview.vue";
 import { executionPolicy } from "../../../../../modules/ai/execution-policy";
 import ContextTemplateEditor from "./ContextTemplateEditor.vue";
@@ -154,12 +155,8 @@ function configVisible(item: any): boolean {
       v-if="node.data.block.type === 'message-trigger'"
       class="capability-redirect-card"
     >
-      <h4>互动能力与聊天范围</h4>
-      <p>
-        消息响应聊天范围、定时提醒与主动发言权限已统一迁移至「能力授权 →
-        互动能力授权」，修改后实时生效，无需重新发布工作流。此处仅保留唤醒条件配置。
-      </p>
       <RouterLink
+        class="authorization-link"
         :to="{
           path: '/permissions',
           query: {
@@ -167,31 +164,32 @@ function configVisible(item: any): boolean {
             ...(props.workflowId ? { workflowId: props.workflowId } : {}),
           },
         }"
-        >前往互动能力授权 →</RouterLink
       >
+        <ShieldCheck :size="16" />互动能力授权<ArrowRight :size="15" />
+      </RouterLink>
+      <p>调整消息响应、定时提醒和主动发言的聊天范围。保存后即时生效。</p>
     </section>
     <section
-      v-if="node.data.block.type === 'ai-chat'"
+      v-else-if="node.data.block.type === 'ai-chat'"
       class="capability-redirect-card"
     >
-      <h4>能力与外部插件授权</h4>
-      <p>
-        表情包与联网搜索已作为对话节点默认基础能力全局启用；外部插件、沙箱附件读取、沙箱回图与独立生图均由「能力授权
-        → 外部插件授权」统一接管。
-      </p>
+      <RouterLink
+        class="authorization-link"
+        :to="{
+          path: '/permissions',
+          query: {
+            tab: 'plugins',
+            ...(props.workflowId ? { workflowId: props.workflowId } : {}),
+          },
+        }"
+      >
+        <Puzzle :size="16" />外部插件授权<ArrowRight :size="15" />
+      </RouterLink>
+      <p>管理插件、沙箱附件、回图与生图权限。</p>
       <div class="capability-redirect-links">
-        <RouterLink
-          :to="{
-            path: '/permissions',
-            query: {
-              tab: 'plugins',
-              ...(props.workflowId ? { workflowId: props.workflowId } : {}),
-            },
-          }"
-          >前往外部插件授权 →</RouterLink
-        >
-        <RouterLink to="/ai">配置联网搜索来源</RouterLink>
-        <RouterLink to="/memes">管理表情包库</RouterLink>
+        内置能力
+        <RouterLink to="/ai#search-settings">联网搜索</RouterLink>
+        <RouterLink to="/memes">表情包库</RouterLink>
       </div>
     </section>
     <label
@@ -356,26 +354,43 @@ function configVisible(item: any): boolean {
 <style scoped>
 .capability-redirect-card {
   display: grid;
-  gap: var(--bubblepilot-space-2);
-  padding: var(--bubblepilot-space-3);
-  margin-bottom: var(--bubblepilot-space-4);
+  gap: var(--bubblepilot-space-1);
+  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-3);
+  margin-bottom: var(--bubblepilot-space-3);
   border-radius: var(--bubblepilot-radius-sm);
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-}
-.capability-redirect-card h4 {
-  margin: 0;
-  font-size: var(--bubblepilot-text-md);
+  background: var(--bubblepilot-info-bg);
+  font-size: var(--bubblepilot-text-sm);
+  color: var(--bubblepilot-neutral);
+  line-height: 1.55;
 }
 .capability-redirect-card p {
   margin: 0;
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
 }
+.capability-redirect-card a {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 73%,
+    var(--bubblepilot-text)
+  );
+  font-weight: 600;
+}
+.capability-redirect-card a:hover {
+  text-decoration: underline;
+}
+.authorization-link,
 .capability-redirect-links {
   display: flex;
+  align-items: center;
+  gap: var(--bubblepilot-space-2);
+  min-height: 26px;
+}
+.authorization-link {
+  font-size: var(--bubblepilot-text-md);
+}
+.authorization-link svg:last-child {
+  margin-left: auto;
+}
+.capability-redirect-links {
   flex-wrap: wrap;
-  gap: var(--bubblepilot-space-3);
-  font-size: var(--bubblepilot-text-sm);
 }
 </style>
