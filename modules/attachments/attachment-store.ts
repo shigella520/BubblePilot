@@ -131,4 +131,41 @@ export class AttachmentStore {
       throw error;
     }
   }
+  async stageBuffer(data: Buffer, maximum: number, signal: AbortSignal) {
+    if (data.length > maximum)
+      throw new AttachmentError("ATTACHMENT_TOO_LARGE");
+    if (!data.length) throw new AttachmentError("ATTACHMENT_EMPTY");
+    if (this.reserved + maximum > this.maximumBytes)
+      throw new AttachmentError("ATTACHMENT_CAPACITY_BUSY");
+    this.reserved += maximum;
+    let directory: string | undefined;
+    let released = false;
+    const dispose = async () => {
+      if (released) return;
+      if (directory) await rm(directory, { recursive: true, force: true });
+      released = true;
+      this.reserved -= maximum;
+    };
+    try {
+      signal.throwIfAborted();
+      directory = await mkdtemp(join(resolve(this.root), "transfer-"));
+      const file = join(directory, randomUUID());
+      const fd = await open(file, "wx", 0o600);
+      try {
+        let offset = 0;
+        while (offset < data.byteLength) {
+          signal.throwIfAborted();
+          offset += (await fd.write(data, offset, data.byteLength - offset))
+            .bytesWritten;
+        }
+      } finally {
+        await fd.close();
+      }
+      const sha256 = createHash("sha256").update(data).digest("hex");
+      return { file, size: data.byteLength, sha256, dispose };
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+  }
 }

@@ -316,9 +316,12 @@ export class AgentRunner {
       );
       await attachments?.validate();
       if (generated && result.status !== "failed") {
-        await generated.validate();
+        const selectedAttachment = generated.selection();
+        if (selectedAttachment) {
+          await generated.validate();
+        }
         result =
-          result.selectedMeme && generated.selection()
+          result.selectedMeme && selectedAttachment
             ? {
                 status: "failed",
                 code: "REPLY_MEDIA_CONFLICT",
@@ -326,7 +329,7 @@ export class AgentRunner {
                 retryable: false,
                 attemptCount: result.attemptCount,
               }
-            : { ...result, generatedImage: generated.selection() };
+            : { ...result, generatedImage: selectedAttachment };
       }
     } catch {
       result = {

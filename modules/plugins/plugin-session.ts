@@ -42,6 +42,7 @@ import {
 } from "./plugin-guidance.js";
 import type { AgentToolRegistry, MultimodalToolResult } from "../ai/index.js";
 import type { AgentToolContext } from "../ai/index.js";
+import { ApplicationError } from "../shared/errors.js";
 import type { PluginService } from "./plugin-service.js";
 import { PluginMcp } from "./plugin-mcp.js";
 import { digest } from "./plugin-package.js";
@@ -53,6 +54,20 @@ import {
   type InstalledPlugin,
   type ApprovedTool,
 } from "./plugin-types.js";
+/**
+ * Remote attachment rejections that leave the MCP session and workspace state
+ * untouched (see PluginMcp.attachmentFailure). All other transfer errors fail
+ * closed by invalidating the session so unknown uploads are never replayed.
+ */
+const nonInvalidatingAttachmentTransferErrors = new Set([
+  "PLUGIN_ATTACHMENT_TYPE_UNSUPPORTED",
+  "PLUGIN_ATTACHMENT_QUOTA_EXCEEDED",
+  "PLUGIN_ARCHIVE_QUOTA_EXCEEDED",
+  "PLUGIN_IMPORT_ID_CONFLICT",
+  "PLUGIN_IMPORT_LIMITS_CHANGED",
+  "PLUGIN_SANDBOX_BUSY",
+  "PLUGIN_CAPACITY_BUSY",
+]);
 export class PluginSession {
   private closed = false;
   private readonly reviewBlocked = new Set<string>();
@@ -386,7 +401,11 @@ export class PluginSession {
           signal.throwIfAborted();
           return result;
         } catch (error) {
-          await this.close();
+          const keepSession =
+            !signal.aborted &&
+            error instanceof ApplicationError &&
+            nonInvalidatingAttachmentTransferErrors.has(error.code);
+          if (!keepSession) await this.close();
           throw error;
         }
       },

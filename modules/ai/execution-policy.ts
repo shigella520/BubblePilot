@@ -9,7 +9,13 @@ export const executionPolicy = {
   image: {
     targetCharacters: 500,
     maxTokens: 2_048,
-    maxInputPixels: 40_000_000,
+    /** Hard decompression-bomb guard (covers 48MP–64MP camera/phone photos). */
+    maxInputPixels: 80_000_000,
+    /** Photos above this pixel count or edge length are downsampled before model/generator use. */
+    maxWorkingPixels: 16_000_000,
+    maxWorkingEdge: 8_192,
+    downsampleTargetPixels: 4_000_000,
+    downsampleMaxEdge: 4_096,
   },
   search: { limit: 8, maxLimit: 20, candidates: 40 },
   excerpt: { surrounding: 8, maxSurrounding: 20 },

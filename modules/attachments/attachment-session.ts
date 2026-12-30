@@ -5,6 +5,7 @@ import {
 } from "./attachment-catalogue.js";
 import { ApplicationError } from "../shared/errors.js";
 import type { AiToolDefinition } from "../ai/index.js";
+import { ImageInputError, normalizeGeneratorImageFile } from "../ai/index.js";
 import { randomUUID } from "node:crypto";
 import type { MessageAttachment } from "../ingestion/index.js";
 import type {
@@ -452,12 +453,14 @@ export class AttachmentSession {
               guidance:
                 code === "ATTACHMENT_ARGUMENTS_INVALID"
                   ? `Provide one non-empty attachment_ref supplied in this run${this.channels.size > 1 ? ` and optionally target (${this.targetNames().join(" or ")})` : ""}.`
-                  : code === "ATTACHMENT_TYPE_UNSUPPORTED_FOR_TARGET" ||
-                      code === "PLUGIN_ATTACHMENT_TYPE_UNSUPPORTED"
-                    ? "The image generator accepts only PNG, JPEG, WebP or HEIC photos. Do not rename files; explain the limitation or use the sandbox target for other files."
-                    : code === "ATTACHMENT_REFERENCE_UNAVAILABLE"
-                      ? "No download or import was started. Query the attachment again with query_chat_messages or read_chat_excerpt and use the exact attachment_ref returned in THIS run. Context display IDs, message IDs and references from earlier runs are not import references. If no valid reference is returned, explain the limitation; do not guess a reference or assume the user must resend the file."
-                      : "Do not claim the file was read. Explain the limitation; do not replay unknown imports or commands.",
+                  : code === "ATTACHMENT_IMAGE_PIXELS_EXCEEDED"
+                    ? "The image exceeds the maximum supported pixel limit (~80 megapixels) for the image generator. Explain the limitation or use the sandbox target to inspect or resize it."
+                    : code === "ATTACHMENT_TYPE_UNSUPPORTED_FOR_TARGET" ||
+                        code === "PLUGIN_ATTACHMENT_TYPE_UNSUPPORTED"
+                      ? "The image generator accepts only PNG, JPEG, WebP or HEIC photos. Do not rename files; explain the limitation or use the sandbox target for other files."
+                      : code === "ATTACHMENT_REFERENCE_UNAVAILABLE"
+                        ? "No download or import was started. Query the attachment again with query_chat_messages or read_chat_excerpt and use the exact attachment_ref returned in THIS run. Context display IDs, message IDs and references from earlier runs are not import references. If no valid reference is returned, explain the limitation; do not guess a reference or assume the user must resend the file."
+                        : "Do not claim the file was read. Explain the limitation; do not replay unknown imports or commands.",
             }),
             diagnostics: {
               ...(requested
@@ -551,6 +554,41 @@ export class AttachmentSession {
       const downloadMs = Date.now() - downloadStarted;
       const validationStarted = Date.now();
       await validateAttachmentFile(stage.file, extension, signal);
+      let downsampled:
+        | {
+            from: [number, number];
+            to: [number, number];
+          }
+        | undefined;
+      if (target === "image_generator") {
+        let resized;
+        try {
+          resized = await normalizeGeneratorImageFile(
+            stage.file,
+            extension,
+            maximum,
+            signal,
+          );
+        } catch (error) {
+          if (error instanceof ImageInputError) {
+            if (error.code === "AI_IMAGE_PIXELS_EXCEEDED")
+              throw new AttachmentError("ATTACHMENT_IMAGE_PIXELS_EXCEEDED");
+            if (error.code === "AI_IMAGE_TOO_LARGE")
+              throw new AttachmentError("ATTACHMENT_TOO_LARGE");
+            throw new AttachmentError("ATTACHMENT_TYPE_MISMATCH");
+          }
+          throw error;
+        }
+        if (resized) {
+          await stage.dispose();
+          stage = undefined;
+          stage = await this.storage.stageBuffer(resized.body, maximum, signal);
+          downsampled = {
+            from: [resized.originalWidth, resized.originalHeight],
+            to: [resized.width, resized.height],
+          };
+        }
+      }
       const validationMs = Date.now() - validationStarted;
       await this.check(candidate, true);
       signal.throwIfAborted();
@@ -590,6 +628,7 @@ export class AttachmentSession {
         originalFilename: candidate.attachment.fileName,
         filename,
         ...(plan.original ? {} : { converted: "gateway-jpeg" }),
+        ...(downsampled ? { downsampled } : {}),
         remainingFiles: limits.files - this.imported.size - 1,
         remainingBytes: limits.totalMiB * 1024 * 1024 - this.bytes,
       };

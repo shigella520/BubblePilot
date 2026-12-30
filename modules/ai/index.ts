@@ -41,6 +41,10 @@ export {
   resolveGenerationPolicy,
 } from "./execution-policy.js";
 export {
+  ImageInputError,
+  normalizeGeneratorImageFile,
+} from "./image-input-processing.js";
+export {
   attachmentImageReference,
   isImageAttachment,
   linkPreviewImageReference,
