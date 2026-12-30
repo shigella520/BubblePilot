@@ -56,30 +56,48 @@ function renderAvatarMarkup(
   </div>`;
 }
 
-function icon(path: string): string {
-  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+function icon(path: string, size = 18): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
 }
 
-const examples = [
-  [
-    "提醒",
-    "M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8M10 21h4",
-    "明天下午三点提醒我回电话",
-    "记好了，明天 15:00 提醒你。",
-  ],
-  [
-    "摘要",
-    "M6 3h9l4 4v14H5V3h1M9 11h6m-6 5h4",
-    "这篇游记推荐了哪些地方？",
-    "苏堤看日出，龙井村喝茶。",
-  ],
-  [
-    "回忆",
-    "M3 12a9 9 0 1 1 3 7M3 5v7h7m2-5v6l3 2",
-    "上次说的书店叫什么？",
-    "是「山间书屋」，在湖边。",
-  ],
-] as const;
+interface DemoExample {
+  readonly label: string;
+  readonly iconPath: string;
+  readonly userHtml: string;
+  readonly botHtml: string;
+}
+
+const examples: readonly DemoExample[] = [
+  {
+    label: "懂你",
+    iconPath:
+      "M12 3c1.6 3.5 3.5 5.4 7 7-3.5 1.6-5.4 3.5-7 7-1.6-3.5-3.5-5.4-7-7 3.5-1.6 5.4-3.5 7-7Z",
+    userHtml: "周末带朋友喝咖啡，上次我夸好喝那家叫啥？",
+    botHtml:
+      "是湖边的「山间书屋」☕<br>记得你不喝冰的，他们家热澳白和肉桂卷你上次赞过，周六下午人少。",
+  },
+  {
+    label: "读链",
+    iconPath:
+      "M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11.2 4.7M14 11a5 5 0 0 0-7.1 0L4.1 13.8a5 5 0 0 0 7.1 7.1l1.6-1.6",
+    userHtml: `<span class="demo-link"><span class="demo-link-icon">${icon("M6 3h9l4 4v14H5V3h1M9 11h6m-6 5h4", 15)}</span><span class="demo-link-meta"><strong>杭州三天两夜小众避坑攻略</strong><small>mp.weixin · 游记长文</small></span></span><span>帮我看值不值得去？</span>`,
+    botHtml:
+      "重点帮你提炼好了：<br>• 必去：龙井村清晨徒步、茅家埠<br>• 避坑：河坊街偏贵，灵隐寺需提前约",
+  },
+  {
+    label: "创作",
+    iconPath:
+      "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm3 10 3.5-4 2.5 3 2-2.5 3 3.5M9.5 9.5h.01",
+    userHtml: `<span class="demo-voice"><span class="demo-play" aria-hidden="true"></span><span class="demo-wave" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:16px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:17px"></i><i style="height:10px"></i><i style="height:15px"></i><i style="height:8px"></i><i style="height:12px"></i><i style="height:6px"></i></span><span class="demo-dur">0:06</span></span><span class="demo-sub">“帮我画张暖光咖啡馆手账配图”</span>`,
+    botHtml: `<span class="demo-art"><svg class="demo-thumb" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="cafe" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffd59e"/><stop offset=".55" stop-color="#d98952"/><stop offset="1" stop-color="#5d3625"/></linearGradient></defs><rect width="48" height="48" rx="10" fill="url(#cafe)"/><circle cx="24" cy="14" r="7" fill="#fff3d6" opacity=".88"/><path d="M15 28h14v5a5 5 0 0 1-5 5h-4a5 5 0 0 1-5-5v-5Zm14 1h2a3 3 0 0 1 0 6h-2" fill="none" stroke="#fff7e8" stroke-width="2.2" stroke-linecap="round"/><path d="M19 24q1-3 0-5m5 5q1-3 0-5" fill="none" stroke="#fff7e8" stroke-width="1.6" stroke-linecap="round" opacity=".8"/></svg><span class="demo-art-meta"><strong>暖光手账配图.jpg</strong><small>已生成 · 1024×1024</small></span></span><span>画好啦！暖黄台灯配手冲咖啡，想换风格或改比例直接说。</span>`,
+  },
+  {
+    label: "提醒",
+    iconPath: "M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8M10 21h4",
+    userHtml: "明早八点出门前提醒我带伞和充电宝",
+    botHtml: `<span class="demo-chip">${icon("M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z", 14)}<span>明天 08:00 · 定时提醒已登记</span></span><span>记好了！明早 8 点准时发消息叫你，顺便帮你看一眼实时降雨。</span>`,
+  },
+];
 
 function renderFooterMarkup(text: string, url: string | null): string {
   const safeUrl = safeHref(url);
@@ -140,17 +158,17 @@ a { text-decoration: none; color: inherit; }
 h1 { font-size: clamp(21px,6vw,26px); line-height: 1.3; letter-spacing: -.025em; }
 .tagline { margin-top: 6px; color: var(--muted); font-size: 14px; }
 .examples {
-  margin: 22px auto 0; display: grid; grid-template-columns: repeat(3,1fr);
+  margin: 22px auto 0; display: grid; grid-template-columns: repeat(4,1fr);
   padding: 3px; background: var(--field); border-radius: 13px;
 }
 .examples button, .secondary-btn, summary, .primary-btn, .copy-chip {
-  display: flex; align-items: center; justify-content: center; gap: 6px;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
   font-size: 14px; font-weight: 550; color: var(--muted); min-height: 44px;
 }
-.examples button { min-height: 36px; border-radius: 10px; }
+.examples button { min-height: 36px; border-radius: 10px; font-size: 13.5px; }
 .examples [aria-pressed="true"] { color: var(--blue); background: var(--card); box-shadow: 0 1px 4px #142b5026; }
-.demo-chat { display: grid; gap: 10px; padding: 18px 5px 21px; }
-.bubble { max-width: 90%; position: relative; padding: 8px 14px; border-radius: 21px; line-height: 1.45; }
+.demo-chat { display: grid; gap: 10px; align-content: center; min-height: 172px; padding: 16px 5px 18px; }
+.bubble { max-width: 92%; position: relative; padding: 9px 14px; border-radius: 20px; line-height: 1.48; font-size: 14.5px; display: grid; gap: 7px; }
 .user { justify-self: end; background: var(--bubble); color: white; }
 .bot { justify-self: start; background: var(--reply); }
 .bubble::after {
@@ -158,6 +176,41 @@ h1 { font-size: clamp(21px,6vw,26px); line-height: 1.3; letter-spacing: -.025em;
   background: inherit; clip-path: path("M0 0H10Q10 11 16 15Q4 14 0 7Z");
 }
 .bot::after { right: auto; left: -5px; transform: scaleX(-1); }
+.demo-link {
+  display: flex; align-items: center; gap: 9px; padding: 7px 10px;
+  border-radius: 12px; background: rgba(255, 255, 255, .17);
+}
+.demo-link-icon {
+  width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+  display: grid; place-items: center; background: rgba(255, 255, 255, .22);
+}
+.demo-link-meta, .demo-art-meta { display: grid; gap: 1px; min-width: 0; text-align: left; }
+.demo-link-meta strong, .demo-art-meta strong { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.demo-link-meta small { font-size: 11.5px; opacity: .82; line-height: 1.25; }
+.demo-voice { display: flex; align-items: center; gap: 8px; }
+.demo-play {
+  width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+  background: rgba(255, 255, 255, .24); position: relative;
+}
+.demo-play::after {
+  content: ""; position: absolute; left: 9px; top: 6px;
+  border: 5px solid transparent; border-left: 7px solid #fff; border-right: 0;
+}
+.demo-wave { display: flex; align-items: center; gap: 3px; height: 18px; }
+.demo-wave i { display: block; width: 2.5px; border-radius: 2px; background: rgba(255, 255, 255, .92); }
+.demo-dur { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .88; margin-left: 2px; }
+.demo-sub { font-size: 13px; opacity: .9; }
+.demo-art {
+  display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px;
+  border-radius: 13px; background: var(--card); border: 1px solid var(--line);
+}
+.demo-thumb { width: 42px; height: 42px; flex-shrink: 0; border-radius: 9px; display: block; }
+.demo-art-meta small { font-size: 11.5px; color: var(--muted); line-height: 1.25; }
+.demo-chip {
+  display: inline-flex; align-items: center; gap: 5px; width: fit-content;
+  padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--ok); background: var(--ok-bg);
+}
 .form-section { border-top: 1px solid var(--line); padding-top: 19px; }
 .field-label { display: block; font-weight: 600; margin-bottom: 8px; }
 .name-field { position: relative; }
@@ -200,7 +253,9 @@ details p { font-size: 14px; color: var(--muted); white-space: pre-wrap; padding
   .hero-card { padding: 16px 14px 8px; border-radius: 24px; }
   .portrait { transform: scale(.78); margin: -8px auto 0; }
   .examples { margin-top: 14px; }
-  .demo-chat { padding-block: 12px; font-size: 14px; }
+  .examples button { gap: 3px; font-size: 12.5px; }
+  .demo-chat { min-height: 156px; padding-block: 12px; }
+  .bubble { font-size: 13.5px; }
   .form-section { padding-top: 12px; }
 }
 `;
@@ -242,16 +297,16 @@ export function renderInviteLandingHtml(
 
       <section id="demo" aria-label="iMessage 对话示例">
         <div class="examples" role="group" aria-label="切换对话示例">
-          ${examples.map(([label, path], i) => `<button type="button" aria-pressed="${i === 0}" aria-controls="example-${i}">${icon(path)}${label}</button>`).join("")}
+          ${examples.map((item, i) => `<button type="button" aria-pressed="${i === 0}" aria-controls="example-${i}">${icon(item.iconPath, 16)}${item.label}</button>`).join("")}
         </div>
         ${examples
           .map(
             (
-              [, , question, answer],
+              item,
               i,
             ) => `<div class="demo-chat" id="example-${i}"${i ? " hidden" : ""}>
-          <div class="bubble user">${question}</div>
-          <div class="bubble bot">${answer}</div>
+          <div class="bubble user">${item.userHtml}</div>
+          <div class="bubble bot">${item.botHtml}</div>
         </div>`,
           )
           .join("")}

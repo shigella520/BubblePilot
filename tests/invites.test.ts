@@ -155,7 +155,11 @@ describe("invite public renderer and vCard", () => {
     );
     expect(html).toContain('download="兰博.vcf"');
     expect(html).not.toContain("<script>alert(1)</script>");
-    expect(html.match(/class="demo-chat"/g)).toHaveLength(3);
+    expect(html.match(/class="demo-chat"/g)).toHaveLength(4);
+    expect(html).toContain("懂你");
+    expect(html).toContain("读链");
+    expect(html).toContain("创作");
+    expect(html).toContain("提醒");
     expect(html).toContain('datetime="2026-12-31T00:00:00.000Z"');
     expect(html).toContain("MicroMessenger");
     expect(html).toContain("/invite/abcDEF1234567890_token/contact.vcf");
