@@ -169,7 +169,7 @@ describe("fixed XML prompt projections", () => {
       `<image_summary_request contract="image-summary-v1">请将这张图片概括为不超过 ${executionPolicy.image.targetCharacters} 个字符的历史上下文摘要。</image_summary_request>`,
     );
     expect(imageSummaryStrategyFingerprint("high")).toBe(
-      "sha256:02a3585e16b023ffc759943991bd2c32e9225b55bd4a308cdc5ddd414cc70c3b",
+      "sha256:80347cc02b6ae3c62cbda297babd6fc0fa91354aadf39834f01b32757d6537fe",
     );
   });
   it("trims complete serialized evidence, never XML fragments", () => {

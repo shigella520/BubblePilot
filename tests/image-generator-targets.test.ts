@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import sharp from "sharp";
 import {
   AttachmentSession,
   attachmentGuidanceFor,
@@ -21,7 +22,13 @@ import type {
   ImageArtifact,
 } from "../modules/generated-images/image-store.js";
 import { AgentToolRegistry } from "../modules/ai/agent-tool-registry.js";
-import type { PluginSession } from "../modules/plugins/plugin-session.js";
+import { PluginSession } from "../modules/plugins/plugin-session.js";
+import { PluginMcp } from "../modules/plugins/plugin-mcp.js";
+import type { PluginService } from "../modules/plugins/plugin-service.js";
+import type { InstalledPlugin } from "../modules/plugins/plugin-types.js";
+import { ApplicationError } from "../modules/shared/errors.js";
+import { AgentRunner } from "../modules/ai/agent-runner.js";
+import type { AiRoutingService } from "../modules/ai/ai-routing-service.js";
 import { parseWorkflowDefinition } from "../modules/workflow/workflow-definition.js";
 
 const roots: string[] = [];
@@ -537,5 +544,364 @@ describe("imageGeneration workflow configuration", () => {
         ),
       ),
     ).toThrow("Image reply requires exactly one connected Reply node.");
+  });
+});
+
+describe("oversized image downsampling and session resilience", () => {
+  it("downsamples >16MP photos for image_generator while keeping sandbox originals untouched", async () => {
+    const hugeJpeg = await sharp({
+      create: {
+        width: 8568,
+        height: 5712,
+        channels: 3,
+        background: { r: 80, g: 130, b: 190 },
+      },
+    })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+    const extremeJpeg = await sharp({
+      create: {
+        width: 10000,
+        height: 9000,
+        channels: 3,
+        background: { r: 10, g: 20, b: 30 },
+      },
+    })
+      .jpeg({ quality: 20 })
+      .toBuffer();
+    const root = await mkdtemp(join(tmpdir(), "bp-gen-downsample-"));
+    roots.push(root);
+    const storage = new AttachmentStore(root);
+    await storage.init();
+    const attachments = [
+      {
+        providerAttachmentId: "huge",
+        fileName: "IMG_6435.JPEG",
+        mimeType: "image/jpeg",
+        sizeBytes: hugeJpeg.length,
+      },
+      {
+        providerAttachmentId: "extreme",
+        fileName: "HUGE_90MP.JPEG",
+        mimeType: "image/jpeg",
+        sizeBytes: extremeJpeg.length,
+      },
+    ];
+    const transferred: Record<
+      string,
+      { bytes: Buffer; input: Record<string, unknown> }
+    > = {};
+    const makeChannel = (server: string, prefix: string) => ({
+      metadata: { pluginId: randomUUID(), server },
+      check: vi.fn(async () => {}),
+      invalidate: vi.fn(async () => {}),
+      transfer: vi.fn(async (input: Record<string, unknown>, file: string) => {
+        transferred[server] = { bytes: await readFile(file), input };
+        return {
+          status: "imported",
+          sandbox_path: `${prefix}attachments/${String(input.id)}/${String(input.filename)}`,
+          size: input.size,
+          sha256: input.sha256,
+        };
+      }),
+    });
+    const sandbox = makeChannel("sandbox", "/workspace/");
+    const generator = makeChannel("image", "/workspace/image-gen/");
+    const plugins = {
+      attachmentChannel: () => sandbox,
+      generatorChannels: () => ({
+        workspacePrefix: "/workspace/image-gen/",
+        mimeTypes: ["image/png", "image/jpeg", "image/webp"],
+        attachment: generator,
+        export: {
+          check: vi.fn(),
+          export: vi.fn(),
+          workspacePrefix: "/workspace/image-gen/",
+        },
+      }),
+      addGuard: vi.fn(),
+    } as unknown as PluginSession;
+    const session = new AttachmentSession(
+      {
+        config: {
+          enabled: true,
+          pluginId: sandbox.metadata.pluginId,
+          server: "sandbox",
+          limits: attachmentLimitsSchema.parse({}),
+        },
+        generator: { pluginId: generator.metadata.pluginId, server: "image" },
+        scope: {
+          provider: "bluebubbles",
+          providerChatId: "fictional-chat",
+          triggerMessageId: "current",
+        },
+        current: { providerMessageId: "current", attachments },
+      },
+      plugins,
+      {
+        authorized: () => Promise.resolve(true),
+        resolve: (_scope, _message, index) =>
+          Promise.resolve({
+            messageId: "archive-message",
+            providerMessageId: "current",
+            attachment: attachments[index]!,
+            attachmentIndex: index,
+          }),
+      },
+      {
+        download: (id: string) =>
+          Promise.resolve(
+            new Response(
+              new Uint8Array(id === "huge" ? hugeJpeg : extremeJpeg),
+            ),
+          ),
+      },
+      storage,
+    );
+    const refs = session
+      .currentCatalogue()
+      .entries.map((e) => e.attachment_ref!);
+    const registry = new AgentToolRegistry();
+    session.register(registry);
+    const tool = registry.get("import_chat_attachment")!;
+    const invoke = async (args: Record<string, unknown>) =>
+      JSON.parse(
+        ((await tool.execute(JSON.stringify(args), ctx())) as { text: string })
+          .text,
+      ) as Record<string, unknown>;
+
+    const genImport = await invoke({
+      attachment_ref: refs[0],
+      target: "image_generator",
+    });
+    expect(genImport).toMatchObject({
+      status: "imported",
+      target: "image_generator",
+      downsampled: { from: [8568, 5712] },
+    });
+    const genTransferred = transferred.image!;
+    const genMeta = await sharp(genTransferred.bytes).metadata();
+    expect((genMeta.width ?? 0) * (genMeta.height ?? 0)).toBeLessThanOrEqual(
+      4_100_000,
+    );
+    expect(genTransferred.input.size).toBe(genTransferred.bytes.length);
+    expect(genTransferred.input.sha256).toBe(
+      createHash("sha256").update(genTransferred.bytes).digest("hex"),
+    );
+
+    // Sandbox receives the unmodified original bytes.
+    const sbImport = await invoke({
+      attachment_ref: refs[0],
+      target: "sandbox",
+    });
+    expect(sbImport).toMatchObject({ status: "imported", target: "sandbox" });
+    expect(sbImport.downsampled).toBeUndefined();
+    expect(transferred.sandbox!.bytes).toEqual(hugeJpeg);
+
+    // >80MP fails cleanly with ATTACHMENT_IMAGE_PIXELS_EXCEEDED without closing session.
+    const rejected = await invoke({
+      attachment_ref: refs[1],
+      target: "image_generator",
+    });
+    expect(rejected).toMatchObject({
+      status: "unavailable",
+      errorCode: "ATTACHMENT_IMAGE_PIXELS_EXCEEDED",
+    });
+    expect(generator.invalidate).not.toHaveBeenCalled();
+  });
+
+  it("keeps PluginSession open on non-invalidating attachment rejection and closes on transport failure", async () => {
+    const genId = randomUUID();
+    const plugin: InstalledPlugin = {
+      id: genId,
+      name: "fictional-image-gen",
+      enabled: true,
+      version: 1,
+      revision: "rev-1",
+      package: {
+        name: "fictional-image-gen",
+        version: "0.1.0",
+        description: "",
+        format: "portable-1",
+        skills: [],
+        servers: [],
+        files: {},
+        hash: "h",
+      },
+      config: {
+        connections: {
+          image: {
+            url: "http://image-gen.example.test/mcp",
+            auth: "none",
+            allowPrivate: false,
+          } as never,
+        },
+        tools: [
+          {
+            server: "image",
+            definition: {
+              name: "generate_image",
+              description: "fictional",
+              parameters: { type: "object", properties: {} },
+            },
+            hash: "h-gen",
+            riskTier: "write",
+            riskSource: "default",
+            fileExportVersion: 1,
+            attachmentTransferVersion: 1,
+            transportKind: "generator",
+            transportWorkspacePrefix: "/workspace/image-gen/",
+            transportExportRequiredTools: ["generate_image"],
+            transportAttachmentRequiredTools: ["generate_image"],
+            attachmentMimeTypes: ["image/png", "image/jpeg", "image/webp"],
+            exportFileTypes: ["png"],
+          },
+        ],
+        disabledSkills: [],
+        disabledTools: [],
+      },
+    };
+    const service = {
+      get: vi.fn(() => Promise.resolve(plugin)),
+      trustedHosts: () => Promise.resolve([]),
+    } as unknown as PluginService;
+    const connectSpy = vi
+      .spyOn(PluginMcp.prototype, "connect")
+      .mockResolvedValue(undefined);
+    const discoverSpy = vi
+      .spyOn(PluginMcp.prototype, "discover")
+      .mockResolvedValue(plugin.config.tools);
+    const transferSpy = vi
+      .spyOn(PluginMcp.prototype, "transferAttachment")
+      .mockRejectedValueOnce(
+        new ApplicationError(
+          "PLUGIN_ATTACHMENT_TYPE_UNSUPPORTED",
+          "unsupported",
+          400,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ApplicationError(
+          "PLUGIN_ATTACHMENT_TRANSFER_FAILED",
+          "transfer failed",
+          502,
+        ),
+      );
+    const closeSpy = vi
+      .spyOn(PluginMcp.prototype, "close")
+      .mockResolvedValue(undefined);
+    try {
+      const session = new PluginSession(service, [plugin]);
+      const channels = session.generatorChannels({
+        pluginId: genId,
+        server: "image",
+      });
+      await expect(
+        channels.attachment.transfer(
+          { id: "1", filename: "a.jpg", size: 8, sha256: "0".repeat(64) },
+          "/tmp/unused",
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toMatchObject({ code: "PLUGIN_ATTACHMENT_TYPE_UNSUPPORTED" });
+      // Session remains usable after non-invalidating rejection.
+      await expect(channels.export.check()).resolves.toBeUndefined();
+
+      // Unknown / transport failure still fails closed and invalidates the session.
+      await expect(
+        channels.attachment.transfer(
+          { id: "2", filename: "a.jpg", size: 8, sha256: "0".repeat(64) },
+          "/tmp/unused",
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toMatchObject({ code: "PLUGIN_ATTACHMENT_TRANSFER_FAILED" });
+      await expect(channels.export.check()).rejects.toMatchObject({
+        code: "PLUGIN_SESSION_INVALIDATED",
+      });
+    } finally {
+      connectSpy.mockRestore();
+      discoverSpy.mockRestore();
+      transferSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
+
+  it("does not fail a plain-text reply in AgentRunner when no generated attachment was selected", async () => {
+    const validate = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValue(
+        new ApplicationError("PLUGIN_SESSION_INVALIDATED", "invalidated", 400),
+      );
+    const routing = {
+      supportsImageTools: vi.fn(() => Promise.resolve(false)),
+      execute: vi.fn(() =>
+        Promise.resolve({
+          status: "succeeded" as const,
+          text: "无法处理该图片，请重试。",
+          toolCalls: [],
+          providerId: "p1",
+          providerName: "Fictional",
+          model: "fictional",
+          attemptCount: 1,
+        }),
+      ),
+    } as unknown as AiRoutingService;
+    const runner = new AgentRunner(
+      routing,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        plugins: {
+          create: vi.fn(() =>
+            Promise.resolve({
+              raw: {},
+              guidance: "fictional plugins",
+              snapshot: () => [
+                { id: "p", name: "p", version: "1", revision: "r" },
+              ],
+              catalogue: () => [],
+              register: vi.fn(),
+              close: vi.fn(() => Promise.resolve()),
+            }),
+          ),
+        },
+        generatedImages: {
+          create: vi.fn(() => ({
+            guidance: "fictional generated",
+            register: vi.fn(),
+            validate,
+            selection: () => null,
+            close: vi.fn(() => Promise.resolve()),
+            boundTargets: () => ({ sandbox: false, generator: true }),
+          })),
+        },
+      },
+    );
+    const result = await runner.run({
+      executionId: "exec-1",
+      nodeId: "ai",
+      routeId: "route-1",
+      messages: [{ role: "user", content: "帮我 P 图" }],
+      maxOutputTokens: 256,
+      temperature: null,
+      maxOutputCharacters: 4000,
+      outputFormat: "text",
+      protectedPrompt: null,
+      webSearch: "disabled",
+      pluginIds: ["p"],
+      imageReplyInput: {
+        generator: { pluginId: "p", server: "image" },
+        executionId: "exec-1",
+        nodeId: "ai",
+        chatId: "fictional-chat",
+      },
+    });
+    expect(result.status).toBe("succeeded");
+    if (result.status === "succeeded") {
+      expect(result.text).toBe("无法处理该图片，请重试。");
+    }
+    expect(validate).not.toHaveBeenCalled();
   });
 });

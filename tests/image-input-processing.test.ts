@@ -1,6 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { normalizeImageInput } from "../modules/ai/image-input-processing.js";
+import {
+  normalizeGeneratorImageFile,
+  normalizeImageInput,
+} from "../modules/ai/image-input-processing.js";
 import { exifImage, tileValues } from "./support/exif-image.js";
 
 describe("EXIF image input normalization", () => {
@@ -96,5 +102,89 @@ describe("EXIF image input normalization", () => {
     await expect(
       normalizeImageInput(input, 100_000, undefined, AbortSignal.abort()),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("downsamples oversized 48.9MP camera photos cleanly while keeping tall screenshots intact", async () => {
+    // 8568x5712 (~48.94MP) solid-color JPEG compresses to a small fixture while
+    // exercising the exact pixel-limit and shrink-on-load path.
+    const hugeJpeg = await sharp({
+      create: {
+        width: 8568,
+        height: 5712,
+        channels: 3,
+        background: { r: 60, g: 120, b: 180 },
+      },
+    })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+
+    const normalized = await normalizeImageInput(hugeJpeg, 10 * 1024 * 1024);
+    expect(normalized.mimeType).toBe("image/jpeg");
+    expect(normalized.width).toBeLessThanOrEqual(2500);
+    expect(normalized.height).toBeLessThanOrEqual(1700);
+    expect(
+      (normalized.width ?? 0) * (normalized.height ?? 0),
+    ).toBeLessThanOrEqual(4_100_000);
+
+    const dir = await mkdtemp(join(tmpdir(), "bp-img-downsample-"));
+    try {
+      const file = join(dir, "huge.jpeg");
+      await writeFile(file, hugeJpeg);
+      const gen = await normalizeGeneratorImageFile(
+        file,
+        "jpeg",
+        10 * 1024 * 1024,
+      );
+      expect(gen).not.toBeNull();
+      expect(gen!.originalWidth).toBe(8568);
+      expect(gen!.originalHeight).toBe(5712);
+      expect(gen!.width).toBeLessThanOrEqual(2500);
+      expect(gen!.height).toBeLessThanOrEqual(1700);
+      const genMeta = await sharp(gen!.body).metadata();
+      expect(genMeta.format).toBe("jpeg");
+      expect(genMeta.width).toBe(gen!.width);
+      expect(genMeta.height).toBe(gen!.height);
+
+      // Tall screenshot within working pixel/edge limits (1100x8038 = 8.84MP) stays untouched.
+      const tallPng = await sharp({
+        create: {
+          width: 1100,
+          height: 8038,
+          channels: 3,
+          background: { r: 240, g: 240, b: 240 },
+        },
+      })
+        .png({ compressionLevel: 9 })
+        .toBuffer();
+      const tallNorm = await normalizeImageInput(tallPng, 10 * 1024 * 1024);
+      expect(tallNorm.body).toEqual(tallPng);
+      const tallFile = join(dir, "tall.png");
+      await writeFile(tallFile, tallPng);
+      expect(
+        await normalizeGeneratorImageFile(tallFile, "png", 10 * 1024 * 1024),
+      ).toBeNull();
+
+      // Beyond the 80MP safety guard (10000x9000 = 90MP) is rejected before decoding.
+      const extreme = await sharp({
+        create: {
+          width: 10000,
+          height: 9000,
+          channels: 3,
+          background: { r: 0, g: 0, b: 0 },
+        },
+      })
+        .jpeg({ quality: 20 })
+        .toBuffer();
+      await expect(
+        normalizeImageInput(extreme, 10 * 1024 * 1024),
+      ).rejects.toMatchObject({ code: "AI_IMAGE_INVALID_CONTENT" });
+      const extremeFile = join(dir, "extreme.jpeg");
+      await writeFile(extremeFile, extreme);
+      await expect(
+        normalizeGeneratorImageFile(extremeFile, "jpeg", 10 * 1024 * 1024),
+      ).rejects.toMatchObject({ code: "AI_IMAGE_PIXELS_EXCEEDED" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
