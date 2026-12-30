@@ -139,27 +139,11 @@ jobs:
             write_out run_docker false
           fi
 
-  verify:
+  checks:
     needs: [changes]
     if: needs.changes.outputs.run_verify == 'true'
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:0.8.0-pg16
-        env:
-          POSTGRES_DB: bubblepilot_test
-          POSTGRES_USER: bubblepilot
-          POSTGRES_PASSWORD: bubblepilot_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U bubblepilot -d bubblepilot_test"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 20
     env:
-      DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
-      TEST_DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
       POSTGRES_PASSWORD: bubblepilot_ci
       API_ACCESS_TOKEN: ci-api-access-token-with-32-characters
       APP_LOGIN_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktbG9naW4tc2FsdC0wMQ$cjoTa-eh4qqcTaDtBQl8ieVped-f3uxa_Z5sbTw6sUvhZuCdb3fSgLabQcWAl9RroMuq9Se5NIlhY7AoqVuEng"
@@ -190,40 +174,101 @@ jobs:
       - name: Audit production dependencies
         run: pnpm security:check
 
-      - name: Apply database migrations
+      - name: Static checks, contracts, docs, and build
         run: |
-          pnpm db:migrate
-          pnpm db:prepare-memory
-
-      - name: Verify application
-        run: pnpm verify
-
-      - name: Verify memory database upgrade
-        run: sh scripts/test-memory-upgrade.sh
+          pnpm format
+          pnpm lint
+          pnpm typecheck
+          pnpm ops:check
+          pnpm contracts:check
+          pnpm docs:check
+          pnpm build
 
       - name: Validate Docker Compose
         run: |
-          docker compose config
+          docker compose config --quiet
           docker compose --env-file plugins/opensandbox/deploy/.env.example -f plugins/opensandbox/deploy/compose.yaml config --quiet
           docker compose --env-file plugins/image-gen/deploy/.env.example -f plugins/image-gen/deploy/compose.yaml config --quiet
           docker compose --env-file plugins/home-assistant/deploy/.env.example -f plugins/home-assistant/deploy/compose.yaml config --quiet
           docker compose --env-file plugins/moviepilot/deploy/.env.example -f plugins/moviepilot/deploy/compose.yaml config --quiet
 
-      - name: Build sandbox adapter image
+      - name: Verify and build OpenSandbox adapter
         if: needs.changes.outputs.build_opensandbox_mcp == 'true'
-        run: docker build -f plugins/opensandbox/server/Dockerfile -t bubblepilot-opensandbox-mcp:ci .
+        run: |
+          pnpm sandbox:verify
+          docker build -f plugins/opensandbox/server/Dockerfile -t bubblepilot-opensandbox-mcp:ci .
 
-      - name: Build image generation adapter image
+      - name: Verify and build Image Generation adapter
         if: needs.changes.outputs.build_image_gen_mcp == 'true'
-        run: docker build -f plugins/image-gen/server/Dockerfile -t bubblepilot-image-gen-mcp:ci .
+        run: |
+          pnpm imagegen:verify
+          docker build -f plugins/image-gen/server/Dockerfile -t bubblepilot-image-gen-mcp:ci .
 
-      - name: Build Home Assistant read-only adapter image
+      - name: Verify and build Home Assistant adapter
         if: needs.changes.outputs.build_home_assistant_mcp == 'true'
-        run: docker build -f plugins/home-assistant/server/Dockerfile -t bubblepilot-home-assistant-mcp:ci .
+        run: |
+          pnpm ha:verify
+          docker build -f plugins/home-assistant/server/Dockerfile -t bubblepilot-home-assistant-mcp:ci .
 
-      - name: Build MoviePilot adapter image
+      - name: Verify and build MoviePilot adapter
         if: needs.changes.outputs.build_moviepilot_mcp == 'true'
-        run: docker build -f plugins/moviepilot/server/Dockerfile -t bubblepilot-moviepilot-mcp:ci .
+        run: |
+          pnpm mp:verify
+          docker build -f plugins/moviepilot/server/Dockerfile -t bubblepilot-moviepilot-mcp:ci .
+
+  tests:
+    needs: [changes]
+    if: needs.changes.outputs.run_verify == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16
+        env:
+          POSTGRES_DB: bubblepilot_test
+          POSTGRES_USER: bubblepilot
+          POSTGRES_PASSWORD: bubblepilot_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bubblepilot -d bubblepilot_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
+      TEST_DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
+      POSTGRES_PASSWORD: bubblepilot_ci
+      API_ACCESS_TOKEN: ci-api-access-token-with-32-characters
+      APP_LOGIN_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktbG9naW4tc2FsdC0wMQ$cjoTa-eh4qqcTaDtBQl8ieVped-f3uxa_Z5sbTw6sUvhZuCdb3fSgLabQcWAl9RroMuq9Se5NIlhY7AoqVuEng"
+      SENSITIVE_OPERATION_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktc3RlcHVwLXNhbHQtMQ$R1rQq4sKbp_2AHvvZvn3H6drMRvn4lio1lvpc0fAU6Zvg66OjhzgdvmtYaOT_nFYElg5xkD2J9dxpI2q2WtBtw"
+      BLUEBUBBLES_WEBHOOK_SECRET: ci-webhook-secret-with-32-characters
+      BLUEBUBBLES_SERVER_URL: https://bluebubbles.example.test
+      BLUEBUBBLES_ACCESS_TOKEN: fictional-ci-bluebubbles-token
+      SEARXNG_SECRET: ci-searxng-secret-with-32-characters
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply database migrations and check schema types
+        run: |
+          pnpm db:migrate
+          pnpm db:prepare-memory
+          pnpm db:types:check
+
+      - name: Run unit and integration tests
+        run: pnpm test
+
+      - name: Verify memory database upgrade
+        run: sh scripts/test-memory-upgrade.sh
 
   sandbox-runtime:
     needs: [changes]
@@ -241,7 +286,7 @@ jobs:
           image-ref: bubblepilot-sandbox-python:test
           scanners: vuln
           severity: HIGH,CRITICAL
-          exit-code: '0'
+          exit-code: "0"
           format: json
           output: runtime-vulnerabilities.json
       - name: Enforce reviewed runtime risk baseline
@@ -253,13 +298,35 @@ jobs:
           name: runtime-vulnerabilities
           path: runtime-vulnerabilities.json
 
+  docker-pr:
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.run_docker == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Dry-run Docker build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=bubblepilot
+          cache-to: type=gha,mode=max,scope=bubblepilot
+
   docker:
     runs-on: ubuntu-latest
-    needs: [changes, verify, sandbox-runtime]
+    needs: [changes, checks, tests, sandbox-runtime]
     if: >-
       always() &&
+      github.event_name != 'pull_request' &&
       needs.changes.outputs.run_docker == 'true' &&
-      needs.verify.result == 'success' &&
+      needs.checks.result == 'success' &&
+      needs.tests.result == 'success' &&
       (needs.sandbox-runtime.result == 'success' || needs.sandbox-runtime.result == 'skipped')
     permissions:
       contents: read
@@ -277,24 +344,40 @@ jobs:
           images: ${{ env.REGISTRY }}/shigella520/bubblepilot
           tags: |
             type=sha
+            type=raw,value=dev,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Log in to GHCR
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build Docker image
+      - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
-          push: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=bubblepilot
           cache-to: type=gha,mode=max,scope=bubblepilot
+
+      - name: Publish image summary
+        if: steps.build.outputs.digest != ''
+        shell: bash
+        run: |
+          {
+            echo "### Published Image"
+            echo "- Digest: \`${{ env.REGISTRY }}/shigella520/bubblepilot@${{ steps.build.outputs.digest }}\`"
+            echo "- Tags:"
+            while IFS= read -r tag; do
+              [ -n "$tag" ] && echo "  - \`$tag\`"
+            done <<< "${{ steps.meta.outputs.tags }}"
+          } >> "$GITHUB_STEP_SUMMARY"
