@@ -227,23 +227,34 @@ export class AgentRunner {
       const authorizedPluginIds = new Set(
         plugins?.snapshot().map((p) => p.id) ?? [],
       );
+      const derivedTransports =
+        request.pluginScope &&
+        request.outputFormat === "text" &&
+        !request.idleDecision
+          ? plugins?.deriveTransportBindings?.()
+          : undefined;
       if (request.attachmentInput) {
         const {
           config: attConfig,
           generator: attGenerator,
           ...attRest
         } = request.attachmentInput;
-        const scopedAttachment = request.pluginScope
-          ? {
-              ...attRest,
-              ...(attConfig && authorizedPluginIds.has(attConfig.pluginId)
-                ? { config: attConfig }
-                : {}),
-              ...(attGenerator && authorizedPluginIds.has(attGenerator.pluginId)
-                ? { generator: attGenerator }
-                : {}),
-            }
-          : request.attachmentInput;
+        const resolvedAttConfig =
+          attConfig &&
+          (!request.pluginScope || authorizedPluginIds.has(attConfig.pluginId))
+            ? attConfig
+            : derivedTransports?.attachmentHandling;
+        const resolvedAttGenerator =
+          attGenerator &&
+          (!request.pluginScope ||
+            authorizedPluginIds.has(attGenerator.pluginId))
+            ? attGenerator
+            : derivedTransports?.generator;
+        const scopedAttachment = {
+          ...attRest,
+          ...(resolvedAttConfig ? { config: resolvedAttConfig } : {}),
+          ...(resolvedAttGenerator ? { generator: resolvedAttGenerator } : {}),
+        };
         if (scopedAttachment.config || scopedAttachment.generator) {
           if (
             !plugins ||
@@ -264,17 +275,22 @@ export class AgentRunner {
           generator: imgGenerator,
           ...imgRest
         } = request.imageReplyInput;
-        const scopedImageReply = request.pluginScope
-          ? {
-              ...imgRest,
-              ...(imgConfig && authorizedPluginIds.has(imgConfig.pluginId)
-                ? { config: imgConfig }
-                : {}),
-              ...(imgGenerator && authorizedPluginIds.has(imgGenerator.pluginId)
-                ? { generator: imgGenerator }
-                : {}),
-            }
-          : request.imageReplyInput;
+        const resolvedImgConfig =
+          imgConfig &&
+          (!request.pluginScope || authorizedPluginIds.has(imgConfig.pluginId))
+            ? imgConfig
+            : derivedTransports?.imageReply;
+        const resolvedImgGenerator =
+          imgGenerator &&
+          (!request.pluginScope ||
+            authorizedPluginIds.has(imgGenerator.pluginId))
+            ? imgGenerator
+            : derivedTransports?.generator;
+        const scopedImageReply = {
+          ...imgRest,
+          ...(resolvedImgConfig ? { config: resolvedImgConfig } : {}),
+          ...(resolvedImgGenerator ? { generator: resolvedImgGenerator } : {}),
+        };
         if (scopedImageReply.config || scopedImageReply.generator) {
           if (
             !plugins ||
@@ -344,8 +360,15 @@ export class AgentRunner {
       new RunImageSession(request.preparedImageInput),
     generated?: AgentGeneratedImageSession,
   ): Promise<AiRouteResult> {
-    const policy = normalizeWebSearchPolicy(request.webSearch);
-    const sourceDisplay = request.webSearchSources ?? "full";
+    const requestedPolicy = normalizeWebSearchPolicy(request.webSearch);
+    // Web search is default-enabled at the node layer; gracefully degrade to disabled
+    // when the instance has not configured a search backend (WEB_SEARCH_ENABLED=false).
+    const policy = this.searchTool ? requestedPolicy : "disabled";
+    const globalSearchRuntime = this.searchSettings
+      ? await this.searchSettings.resolve()
+      : null;
+    const sourceDisplay =
+      request.webSearchSources ?? globalSearchRuntime?.sourceDisplay ?? "full";
     const memory =
       request.memoryEvent && request.executionId && this.capabilities.memory
         ? await this.capabilities.memory.createSession(
@@ -503,7 +526,10 @@ export class AgentRunner {
         };
       commitCatalogue?.();
       budget.snapshot.modelTurns = 1;
-      return this.routing.execute(request);
+      return this.routing.execute({
+        ...request,
+        webSearch: policy,
+      });
     }
     const executionId = request.executionId;
     if (executionId === null) {

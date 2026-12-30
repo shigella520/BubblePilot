@@ -9,6 +9,7 @@ const baselinePath = "scripts/architecture-invariants-baseline.json";
 const layer0 = new Set(["shared", "reliability"]);
 const layer1 = new Set(["ai", "archive", "ingestion", "auth"]);
 const layer2 = new Set([
+  "capabilities",
   "memes",
   "memory",
   "plugins",

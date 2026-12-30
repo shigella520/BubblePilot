@@ -9,6 +9,7 @@ function wrapSession(session: PluginSession): AgentPluginSession {
     raw: session,
     snapshot: () => session.snapshot(),
     catalogue: () => session.catalogue(),
+    deriveTransportBindings: () => session.deriveTransportBindings(),
     register: (registry, visual, supportsImageTools) =>
       session.register(registry, visual, supportsImageTools),
     close: () => session.close(),

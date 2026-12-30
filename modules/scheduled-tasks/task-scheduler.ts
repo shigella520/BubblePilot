@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import type { WorkflowEngine } from "../workflow/index.js";
 import type { ScheduledTaskEvent } from "../workflow/index.js";
 import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
-import { type TaskService, taskConfig, type TaskRow } from "./task-service.js";
+import type { TaskService, TaskRow } from "./task-service.js";
 
 import { nextScheduledTime } from "./task-schedule.js";
 
@@ -263,14 +263,15 @@ export class TaskScheduler {
         [task.chat_id],
       )
     ).rows[0];
-    let binding;
+    let resolved;
     try {
-      binding = chat
+      resolved = chat
         ? await this.service.binding(task.workflow_id, chat.provider_chat_id)
         : null;
     } catch {
-      binding = null;
+      resolved = null;
     }
+    const binding = resolved?.binding ?? null;
     if (!binding || !chat) {
       await this.terminate(
         task.id,
@@ -565,13 +566,12 @@ export class TaskScheduler {
         [row.chat_id],
       )
     ).rows[0];
-    if (
-      !binding ||
-      !taskConfig(binding)?.enabled ||
-      !chat ||
-      !taskConfig(binding)?.chatIds.includes(chat.provider_chat_id)
-    )
-      return "task-configuration-changed";
+    if (!binding || !chat) return "task-configuration-changed";
+    const resolved = await this.service.resolveScheduledSettings(
+      binding,
+      chat.provider_chat_id,
+    );
+    if (!resolved.allowed) return "task-configuration-changed";
     return null;
   }
   private async commitSend(

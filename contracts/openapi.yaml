@@ -4483,6 +4483,85 @@ paths:
           description: Sensitive verification required
         "404":
           description: Authorization rule not found
+  /api/v1/interaction-policies:
+    get:
+      operationId: listInteractionPolicies
+      summary: List workflow interaction capability policies
+      description: Administrator authentication required. Returns role-chat interaction capability policies for message, scheduled, role-memory, and idle capabilities.
+      parameters:
+        - in: query
+          name: workflowId
+          required: false
+          schema: { type: string, format: uuid }
+        - in: query
+          name: capability
+          required: false
+          schema:
+            { type: string, enum: [message, scheduled, role-memory, idle] }
+        - in: query
+          name: chatId
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Interaction policy rules in data envelope
+        "401":
+          description: Administrator authentication required
+    put:
+      operationId: upsertInteractionPolicy
+      summary: Create or update a workflow interaction capability policy
+      description: Administrator authentication and sensitive verification required. Chat-scoped policies override workflow-wide default policies immediately without republishing the workflow.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workflowId, capability, chatScope, enabled]
+              additionalProperties: false
+              properties:
+                workflowId: { type: string, format: uuid }
+                capability:
+                  {
+                    type: string,
+                    enum: [message, scheduled, role-memory, idle],
+                  }
+                chatScope: { type: string, enum: [all, chat] }
+                chatId: { type: string, format: uuid, nullable: true }
+                enabled: { type: boolean }
+                config:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "200":
+          description: Saved interaction policy rule in data envelope
+        "400":
+          description: Invalid interaction policy payload
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Target workflow or chat not found
+  /api/v1/interaction-policies/{policyId}:
+    parameters:
+      - in: path
+        name: policyId
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: deleteInteractionPolicy
+      summary: Delete a workflow interaction capability policy
+      description: Administrator authentication and sensitive verification required.
+      responses:
+        "200":
+          description: Deleted indicator in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Interaction policy not found
 
 components:
   securitySchemes:
@@ -5235,6 +5314,9 @@ components:
         failurePolicy:
           type: string
           enum: [mode-default, fail, continue]
+        sourceDisplay:
+          type: string
+          enum: [full, compact, hidden]
         expectedVersion:
           type: integer
           minimum: 0
@@ -5247,6 +5329,7 @@ components:
         - retryDelayMs
         - maxResults
         - failurePolicy
+        - sourceDisplay
         - source
         - version
         - updatedAt
@@ -5270,6 +5353,9 @@ components:
         failurePolicy:
           type: string
           enum: [mode-default, fail, continue]
+        sourceDisplay:
+          type: string
+          enum: [full, compact, hidden]
         source:
           type: string
           enum: [defaults, database]

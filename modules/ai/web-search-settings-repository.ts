@@ -1,4 +1,7 @@
-import type { WebSearchFailurePolicy } from "./ai-types.js";
+import type {
+  WebSearchFailurePolicy,
+  WebSearchSourceDisplay,
+} from "./ai-types.js";
 
 export interface WebSearchSettingsRecord {
   maxAttempts: number;
@@ -6,6 +9,7 @@ export interface WebSearchSettingsRecord {
   retryDelayMs: number;
   maxResults: number;
   failurePolicy: WebSearchFailurePolicy;
+  sourceDisplay?: WebSearchSourceDisplay;
   version: number;
   updatedAt: string;
 }
@@ -16,6 +20,7 @@ export interface WebSearchSettingsSaveInput {
   retryDelayMs: number;
   maxResults: number;
   failurePolicy: WebSearchFailurePolicy;
+  sourceDisplay?: WebSearchSourceDisplay;
   expectedVersion: number;
 }
 

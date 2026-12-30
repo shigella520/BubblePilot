@@ -355,13 +355,6 @@ export const actionBlockDefinitions: readonly ActionBlockDefinition[] = [
     ],
     config: [
       {
-        name: "allowMemes",
-        label: "允许使用表情包",
-        type: "boolean",
-        visibleWhen: { field: "outputFormat", equals: "text" },
-        description: "可额外选择一张全局表情库中的表情，仍保留文字回复。",
-      },
-      {
         name: "providerRouteId",
         label: "Provider 路由",
         type: "select",
@@ -397,29 +390,6 @@ export const actionBlockDefinitions: readonly ActionBlockDefinition[] = [
           { value: "json", label: "JSON" },
         ],
         description: "文本或 JSON。",
-      },
-      {
-        name: "webSearch",
-        label: "联网搜索",
-        type: "select",
-        options: [
-          { value: "disabled", label: "关闭" },
-          { value: "auto", label: "开启" },
-        ],
-        description:
-          "允许模型按需联网搜索，不保证每次回答都搜索；不控制 MCP 等独立工具的联网。",
-      },
-      {
-        name: "webSearchSources",
-        label: "搜索来源展示",
-        type: "select",
-        description:
-          "通过模型指引完整、精简或隐藏附带来源；不影响用户索要或任务必需的链接。隐藏不保证绝对不出现引用，程序不删除回答中的 URL。",
-        options: [
-          { value: "full", label: "完整来源" },
-          { value: "compact", label: "精简来源" },
-          { value: "hidden", label: "隐藏来源" },
-        ],
       },
     ],
     branches: [

@@ -733,7 +733,11 @@ export class AiChatNodeHandler extends BaseNodeHandler {
         maxOutputCharacters: generationPolicy.maxOutputCharacters,
         idleDecision,
         outputFormat: idleDecision ? "json" : node.config.outputFormat,
-        allowMemes: !scheduled && (node.config.allowMemes ?? false),
+        allowMemes:
+          !scheduled &&
+          !idleDecision &&
+          node.config.outputFormat === "text" &&
+          node.config.allowMemes !== false,
         // Scheduled runs get the node's authorised plugins too (e.g. a weekly
         // report published as a share page); the scheduled instruction limits
         // them to tools the task content explicitly asks for.
@@ -742,10 +746,9 @@ export class AiChatNodeHandler extends BaseNodeHandler {
           workflowId: context.workflowId,
           providerChatId: context.envelope.chat.providerChatId,
         },
-        ...((node.config.imageReply?.enabled ||
-          node.config.imageGeneration?.enabled) &&
-        !scheduled &&
+        ...(!scheduled &&
         !idleDecision &&
+        node.config.outputFormat === "text" &&
         context.envelope.message &&
         !context.envelope.message.isFromMe
           ? {
@@ -762,8 +765,8 @@ export class AiChatNodeHandler extends BaseNodeHandler {
               },
             }
           : {}),
-        ...((node.config.attachmentHandling?.enabled ||
-          node.config.imageGeneration?.enabled) &&
+        ...(node.config.outputFormat === "text" &&
+        !idleDecision &&
         context.envelope.message &&
         !context.envelope.message.isFromMe
           ? {
@@ -798,14 +801,15 @@ export class AiChatNodeHandler extends BaseNodeHandler {
               },
             }
           : {}),
-        ...(node.config.webSearch === undefined
+        webSearch:
+          scheduled || idleDecision || node.config.outputFormat !== "text"
+            ? "disabled"
+            : node.config.webSearch === undefined
+              ? "auto"
+              : normalizeWebSearchPolicy(node.config.webSearch),
+        ...(node.config.webSearchSources === undefined
           ? {}
-          : {
-              webSearch: scheduled
-                ? "disabled"
-                : normalizeWebSearchPolicy(node.config.webSearch),
-            }),
-        webSearchSources: node.config.webSearchSources,
+          : { webSearchSources: node.config.webSearchSources }),
         protectedPrompt: systemPrompt.length === 0 ? null : systemPrompt,
         promptTraceKey: promptScopeKey,
         sessionAffinityKey: promptScopeKey,

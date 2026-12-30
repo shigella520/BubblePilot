@@ -190,7 +190,7 @@ const aiChatNodeSchema = z.object({
       imageGeneration: imageGenerationSchema.optional(),
       pluginIds: z.array(z.string().uuid()).max(10).optional(),
       webSearch: z.enum(["disabled", "auto"]).optional(),
-      webSearchSources: z.enum(["full", "compact", "hidden"]).default("full"),
+      webSearchSources: z.enum(["full", "compact", "hidden"]).optional(),
       outputFormat: z.enum(["text", "json"]).default("text"),
     })
     .refine(

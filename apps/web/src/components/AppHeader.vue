@@ -38,6 +38,12 @@ const navItems = [
     icon: Workflow,
     prefixes: ["/automation"],
   },
+  {
+    to: "/permissions",
+    label: "能力授权",
+    icon: ShieldCheck,
+    prefixes: ["/permissions"],
+  },
   { to: "/ai", label: "AI 服务", icon: Bot, prefixes: ["/ai"] },
   {
     to: "/plugins",

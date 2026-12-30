@@ -194,6 +194,40 @@ const enabledChats = computed(() =>
   monitoredChats.value.filter((chat) => chat.enabled),
 );
 
+interface RoleMemoryPolicyRule {
+  chatScope: "all" | "chat";
+  chatId: string | null;
+  enabled: boolean;
+}
+const roleMemoryPolicies = ref<RoleMemoryPolicyRule[]>([]);
+
+const effectiveAuthorizedChats = computed(() => {
+  if (roleMemoryPolicies.value.length === 0) {
+    return enabledChats.value.filter((chat) =>
+      form.authorizedChatIds.includes(chat.id),
+    );
+  }
+  const defaultRule = roleMemoryPolicies.value.find(
+    (item) => item.chatScope === "all",
+  );
+  const overrideByChat = new Map(
+    roleMemoryPolicies.value
+      .filter((item) => item.chatScope === "chat" && item.chatId)
+      .map((item) => [item.chatId as string, item.enabled]),
+  );
+  return enabledChats.value.filter((chat) => {
+    const override = overrideByChat.get(chat.id);
+    if (override !== undefined) return override;
+    return Boolean(defaultRule?.enabled);
+  });
+});
+
+const roleMemoryDefaultEnabled = computed(() =>
+  Boolean(
+    roleMemoryPolicies.value.find((item) => item.chatScope === "all")?.enabled,
+  ),
+);
+
 const activeDocumentSummary = computed(() => {
   const summaries = overview.value?.documents ?? [];
   return (
@@ -320,16 +354,6 @@ function applySettingsToForm(settings: RoleMemorySettings) {
   form.version = settings.version;
 }
 
-function toggleAuthorizedChat(chatId: string) {
-  if (form.authorizedChatIds.includes(chatId)) {
-    form.authorizedChatIds = form.authorizedChatIds.filter(
-      (id) => id !== chatId,
-    );
-  } else {
-    form.authorizedChatIds = [...form.authorizedChatIds, chatId];
-  }
-}
-
 async function loadChats() {
   try {
     monitoredChats.value = await apiAllPages<MonitoredChat>(
@@ -344,10 +368,16 @@ async function loadOverview() {
   if (!selectedWorkflowId.value) return;
   loading.value = true;
   try {
-    const data = await apiRequest<OverviewPayload>(
-      `/api/v1/role-memory/workflows/${encodeURIComponent(selectedWorkflowId.value)}`,
-    );
+    const [data, policies] = await Promise.all([
+      apiRequest<OverviewPayload>(
+        `/api/v1/role-memory/workflows/${encodeURIComponent(selectedWorkflowId.value)}`,
+      ),
+      apiRequest<RoleMemoryPolicyRule[]>(
+        `/api/v1/interaction-policies?workflowId=${encodeURIComponent(selectedWorkflowId.value)}&capability=role-memory`,
+      ).catch(() => []),
+    ]);
     overview.value = data;
+    roleMemoryPolicies.value = policies;
     applySettingsToForm(data.settings);
     if (
       !data.documents.some((doc) => doc.id === selectedDocumentId.value) &&
@@ -733,25 +763,33 @@ onMounted(() => {
         </div>
 
         <div class="authorized-chats-block">
-          <span class="field-label">授权参与反思与前缀注入的聊天</span>
-          <div v-if="enabledChats.length" class="chat-chip-list">
-            <label
-              v-for="chat in enabledChats"
-              :key="chat.id"
-              class="chat-chip"
-              :class="{ selected: form.authorizedChatIds.includes(chat.id) }"
+          <div class="authorized-chats-head">
+            <span class="field-label">生效聊天范围（由能力授权统一管理）</span>
+            <RouterLink
+              :to="{
+                path: '/permissions',
+                query: { tab: 'interaction', workflowId: selectedWorkflowId },
+              }"
+              >前往能力授权调整范围 →</RouterLink
             >
-              <input
-                type="checkbox"
-                :checked="form.authorizedChatIds.includes(chat.id)"
-                :disabled="!session.sensitiveActive || savingSettings"
-                @change="toggleAuthorizedChat(chat.id)"
-              />
-              <span>{{ chat.displayName || chat.providerChatId }}</span>
-            </label>
+          </div>
+          <p class="muted">
+            当前默认策略：{{
+              roleMemoryDefaultEnabled ? "默认允许全部已监听聊天" : "默认关闭"
+            }}
+            · 当前生效 {{ effectiveAuthorizedChats.length }} 个聊天
+          </p>
+          <div v-if="effectiveAuthorizedChats.length" class="chat-chip-list">
+            <span
+              v-for="chat in effectiveAuthorizedChats"
+              :key="chat.id"
+              class="chat-chip selected"
+            >
+              {{ chat.displayName || chat.providerChatId }}
+            </span>
           </div>
           <p v-else class="muted">
-            暂无已启用监听的聊天，请先在「消息 → 监听范围」启用聊天。
+            尚未授权任何聊天参与角色记忆注入与反思，请点击上方链接前往「能力授权」开启。
           </p>
         </div>
 
@@ -1190,6 +1228,13 @@ onMounted(() => {
   display: grid;
   gap: var(--bubblepilot-space-4);
   min-width: 0;
+}
+.authorized-chats-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bubblepilot-space-2);
 }
 .muted {
   color: var(--bubblepilot-muted);

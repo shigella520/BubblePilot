@@ -156,7 +156,23 @@ async function executionScope(
        AND e.retry_of_execution_id IS NULL AND (e.target_chat_id IS NULL OR e.target_chat_id=c.id)
        AND w.status='active' AND w.deleted_at IS NULL AND t.enabled AND t.message_enabled AND t.deleted_at IS NULL
        AND c.enabled AND c.deleted_at IS NULL AND s.enabled AND s.chat_memory_enabled
-       AND c.id=ANY(s.authorized_chat_ids)
+       AND (
+         CASE
+           WHEN EXISTS (
+             SELECT 1 FROM workflow_interaction_policies wip
+             WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+           ) THEN COALESCE(
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                AND wip.chat_scope = 'all' LIMIT 1),
+             FALSE
+           )
+           ELSE c.id = ANY(s.authorized_chat_ids)
+         END
+       )
        AND m.revision_state='active' AND m.content_redacted_at IS NULL
        AND NOT m.is_from_me AND btrim(m.sender_id)<>''
        AND (bot_message_author(m.id)->>'kind')='participant'

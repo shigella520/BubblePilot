@@ -6,6 +6,7 @@ import type { z } from "zod";
 import type { RegisteredAgentTool } from "../ai/index.js";
 import type { AgentToolContext } from "../ai/index.js";
 import { toolArgumentIssues } from "../ai/index.js";
+import type { InteractionPolicyService } from "../capabilities/index.js";
 import type { WorkflowRepository, TriggerBinding } from "../workflow/index.js";
 import {
   taskSettingsSchema,
@@ -124,6 +125,7 @@ export class TaskService {
   constructor(
     readonly pool: Pool,
     readonly workflows: WorkflowRepository,
+    readonly interactionPolicies?: InteractionPolicyService,
   ) {}
   async transaction<T>(operation: (db: PoolClient) => Promise<T>): Promise<T> {
     const db = await this.pool.connect();
@@ -207,15 +209,61 @@ export class TaskService {
       ).rows[0];
     });
   }
+  async resolveScheduledSettings(
+    binding: TriggerBinding,
+    providerChatId: string,
+  ): Promise<{
+    allowed: boolean;
+    timeZone: string;
+    memberPendingLimit: number;
+  }> {
+    if (this.interactionPolicies) {
+      const policy = await this.interactionPolicies.resolveScheduledConfig(
+        binding.workflowId,
+        providerChatId,
+      );
+      if (policy.hasPolicies) {
+        return {
+          allowed: policy.allowed,
+          timeZone: policy.config.timeZone,
+          memberPendingLimit: policy.config.memberPendingLimit,
+        };
+      }
+    }
+    const legacy = taskConfig(binding);
+    return {
+      allowed: Boolean(
+        legacy?.enabled && legacy.chatIds.includes(providerChatId),
+      ),
+      timeZone: legacy?.timeZone ?? "Asia/Shanghai",
+      memberPendingLimit: legacy?.memberPendingLimit ?? 20,
+    };
+  }
   async binding(workflowId: string, providerChatId: string) {
-    const bindings = (await this.workflows.listActiveTriggerBindings()).filter(
-      (t) =>
-        taskConfig(t)?.enabled &&
-        taskConfig(t)?.chatIds.includes(providerChatId),
+    const allBindings = await this.workflows.listActiveTriggerBindings();
+    const matched: Array<{
+      binding: TriggerBinding;
+      timeZone: string;
+      memberPendingLimit: number;
+    }> = [];
+    for (const candidate of allBindings) {
+      const resolved = await this.resolveScheduledSettings(
+        candidate,
+        providerChatId,
+      );
+      if (resolved.allowed) {
+        matched.push({
+          binding: candidate,
+          timeZone: resolved.timeZone,
+          memberPendingLimit: resolved.memberPendingLimit,
+        });
+      }
+    }
+    const exact = matched.find(
+      (item) => item.binding.workflowId === workflowId,
     );
-    if (bindings.length !== 1 || bindings[0]?.workflowId !== workflowId)
-      throw new TaskError("TASK_CONFIGURATION_UNAVAILABLE");
-    return bindings[0];
+    if (!exact) throw new TaskError("TASK_CONFIGURATION_UNAVAILABLE");
+    return exact;
   }
   private async scope(executionId: string, db: Pool | PoolClient = this.pool) {
     const row = (
@@ -237,14 +285,22 @@ export class TaskService {
       )
     ).rows[0];
     if (!row) throw new TaskError("TASK_REQUEST_NOT_AUTHORIZED");
-    const binding = await this.binding(row.workflow_id, row.provider_chat_id);
-    return { ...row, binding };
+    const resolvedBinding = await this.binding(
+      row.workflow_id,
+      row.provider_chat_id,
+    );
+    return {
+      ...row,
+      binding: resolvedBinding.binding,
+      timeZone: resolvedBinding.timeZone,
+      memberPendingLimit: resolvedBinding.memberPendingLimit,
+    };
   }
   async tools(executionId: string): Promise<RegisteredAgentTool[]> {
     let zone = "UTC";
     try {
       const scope = await this.scope(executionId);
-      zone = taskConfig(scope.binding)!.timeZone;
+      zone = scope.timeZone;
     } catch (e) {
       if (e instanceof TaskError) return [];
       throw e;
@@ -425,7 +481,7 @@ export class TaskService {
       ).rows[0]!;
       if (
         counts.total >= settings.pending_limit ||
-        counts.member >= taskConfig(scope.binding)!.memberPendingLimit
+        counts.member >= scope.memberPendingLimit
       )
         throw new TaskError("TASK_PENDING_LIMIT");
       ctx.signal.throwIfAborted();

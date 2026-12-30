@@ -2,17 +2,25 @@ import { prepareToolImages, type ToolMedia } from "../ai/index.js";
 import {
   assertImageExportBinding,
   findImageExportTarget,
+  imageExportTargets,
   type ImageExportTarget,
 } from "./plugin-image-exports.js";
 import {
   type ImageReply,
   allowedReplyFileTypes,
 } from "../generated-images/index.js";
-import type { RunImageSession } from "../ai/index.js";
+import type {
+  DerivedPluginTransportBindings,
+  RunImageSession,
+} from "../ai/index.js";
 import { compareTools, toolContractHash } from "./plugin-tool-sync.js";
-import type { AttachmentHandling } from "../attachments/index.js";
+import {
+  attachmentLimitsSchema,
+  type AttachmentHandling,
+} from "../attachments/index.js";
 import {
   assertAttachmentBinding,
+  attachmentTargets,
   findAttachmentTarget,
   type AttachmentTarget,
 } from "./plugin-attachments.js";
@@ -100,6 +108,60 @@ export class PluginSession {
       version: p.package.version,
       revision: p.revision,
     }));
+  }
+  /**
+   * Automatically derives sandbox attachment reading, sandbox file/image reply,
+   * and standalone image generator bindings from the plugins authorized for
+   * this session — eliminating duplicate per-node plugin binding switches.
+   */
+  deriveTransportBindings(): DerivedPluginTransportBindings {
+    const toolAllowed = (pluginId: string, server: string, anchor: string) => {
+      const allowed = this.allowedToolsByPlugin?.get(pluginId);
+      if (!allowed) return true;
+      return allowed.has(`${server}/${anchor}`);
+    };
+    const sandboxAttachment = attachmentTargets(this.plugins).find(
+      (target) =>
+        target.kind === "sandbox" &&
+        toolAllowed(target.pluginId, target.server, target.anchorTool),
+    );
+    const exports = imageExportTargets(this.plugins).filter((target) =>
+      toolAllowed(target.pluginId, target.server, target.anchorTool),
+    );
+    const sandboxExport = exports.find((target) => target.kind === "sandbox");
+    const generatorExport = exports.find(
+      (target) => target.kind === "generator",
+    );
+    return {
+      ...(sandboxAttachment
+        ? {
+            attachmentHandling: {
+              enabled: true,
+              pluginId: sandboxAttachment.pluginId,
+              server: sandboxAttachment.server,
+              limits: attachmentLimitsSchema.parse({}),
+            },
+          }
+        : {}),
+      ...(sandboxExport
+        ? {
+            imageReply: {
+              enabled: true,
+              pluginId: sandboxExport.pluginId,
+              server: sandboxExport.server,
+              allowedTypes: [...sandboxExport.fileTypes],
+            },
+          }
+        : {}),
+      ...(generatorExport
+        ? {
+            generator: {
+              pluginId: generatorExport.pluginId,
+              server: generatorExport.server,
+            },
+          }
+        : {}),
+    };
   }
   catalogue() {
     return this.plugins

@@ -30,6 +30,7 @@ export class InMemoryWebSearchSettingsRepository implements WebSearchSettingsRep
       retryDelayMs: input.retryDelayMs,
       maxResults: input.maxResults,
       failurePolicy: input.failurePolicy,
+      sourceDisplay: input.sourceDisplay ?? "full",
       version: (this.stored?.version ?? 0) + 1,
       updatedAt: this.now().toISOString(),
     };

@@ -115,6 +115,10 @@ const riskLabel: Record<ToolRiskTier, string> = {
   destructive: "高危",
 };
 
+const props = defineProps<{
+  workflowId?: string;
+}>();
+
 const session = useSessionStore();
 const busy = ref(false);
 const savingKey = ref("");
@@ -127,7 +131,7 @@ const workflows = ref<WorkflowSummary[]>([]);
 const chats = ref<ChatSummary[]>([]);
 const pluginDetails = ref<Record<string, PluginDetail>>({});
 
-const selectedWorkflowId = ref("");
+const selectedWorkflowId = ref(props.workflowId ?? "");
 const selectedPluginId = ref("");
 const viewMode = ref<ViewMode>("by-plugin");
 const showAllChatsInMatrix = ref(false);
@@ -608,7 +612,9 @@ async function loadAll() {
     workflows.value = workflowList;
     chats.value = chatList;
 
-    if (
+    if (props.workflowId) {
+      selectedWorkflowId.value = props.workflowId;
+    } else if (
       !selectedWorkflowId.value ||
       !workflowList.some((w) => w.id === selectedWorkflowId.value)
     ) {
@@ -653,6 +659,15 @@ watch(
     }
   },
   { immediate: true },
+);
+
+watch(
+  () => props.workflowId,
+  (id) => {
+    if (id) {
+      selectedWorkflowId.value = id;
+    }
+  },
 );
 
 watch(selectedPluginId, () => {
@@ -967,8 +982,8 @@ onMounted(() => void loadAll());
       error
     }}</DismissibleMessage>
 
-    <!-- Workflow primary axis switcher -->
-    <div v-if="workflows.length" class="workflow-bar">
+    <!-- Workflow primary axis switcher (hidden when controlled by PermissionsView) -->
+    <div v-if="!props.workflowId && workflows.length" class="workflow-bar">
       <span class="workflow-bar-label">目标工作流</span>
       <div class="workflow-pills" role="tablist" aria-label="选择工作流">
         <button

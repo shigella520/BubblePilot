@@ -15,6 +15,7 @@ export type {
   AgentMemorySession,
   AgentPluginCapability,
   AgentPluginSession,
+  DerivedPluginTransportBindings,
 } from "./agent-capabilities.js";
 export { AgentRunner } from "./agent-runner.js";
 export { defaultAgentSettings } from "./agent-settings-types.js";

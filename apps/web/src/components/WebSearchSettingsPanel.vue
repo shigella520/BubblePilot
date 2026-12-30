@@ -14,6 +14,7 @@ type WebSearchSettingsForm = Pick<
   | "retryDelayMs"
   | "maxResults"
   | "failurePolicy"
+  | "sourceDisplay"
 >;
 
 const status = ref({ enabled: false, backend: "searxng", ready: false });
@@ -28,6 +29,7 @@ const form = reactive<WebSearchSettingsForm>({
   retryDelayMs: 300,
   maxResults: 5,
   failurePolicy: "mode-default",
+  sourceDisplay: "full",
 });
 
 function apply(value: WebSearchSettings) {
@@ -38,6 +40,7 @@ function apply(value: WebSearchSettings) {
     retryDelayMs: value.retryDelayMs,
     maxResults: value.maxResults,
     failurePolicy: value.failurePolicy,
+    sourceDisplay: value.sourceDisplay ?? "full",
   });
 }
 
@@ -160,6 +163,14 @@ onMounted(load);
             </option>
             <option value="continue">搜索失败后继续回答</option>
             <option value="fail">首次搜索失败时终止 AI 节点</option>
+          </select></label
+        >
+        <label
+          ><span>引用来源展示样式</span
+          ><select v-model="form.sourceDisplay">
+            <option value="full">完整来源（标题与链接）</option>
+            <option value="compact">精简来源（仅域名与标题）</option>
+            <option value="hidden">隐藏来源（仅自然融入回答）</option>
           </select></label
         >
       </div>
