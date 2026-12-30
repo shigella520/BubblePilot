@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCw,
   Save,
+  Trash2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -335,6 +336,34 @@ async function revokeInvite(item: InviteRecordView) {
     await apiRequest<InviteRecordView>(`/api/v1/invites/${item.id}/revoke`, {
       method: "POST",
     });
+    if (qrInvite.value?.id === item.id) qrInvite.value = null;
+    await loadInvitesOnly();
+  } catch (e) {
+    showError(e);
+  } finally {
+    actionBusyId.value = null;
+  }
+}
+
+async function deleteInvite(item: InviteRecordView) {
+  if (!session.sensitiveActive || actionBusyId.value) return;
+  const confirmed = await confirmAction(
+    "删除后该邀请记录将从列表移除，相关审计日志仍会保留。此操作无法撤销。",
+    {
+      title: `删除「${item.label || "未命名邀请"}」？`,
+      confirmText: "删除记录",
+      danger: true,
+    },
+  );
+  if (!confirmed) return;
+  if (!session.sensitiveActive || actionBusyId.value) return;
+  actionBusyId.value = item.id;
+  clear();
+  try {
+    await apiRequest<{ deleted: true; id: string }>(
+      `/api/v1/invites/${item.id}`,
+      { method: "DELETE" },
+    );
     if (qrInvite.value?.id === item.id) qrInvite.value = null;
     await loadInvitesOnly();
   } catch (e) {
@@ -941,6 +970,15 @@ onMounted(load);
                 <Ban :size="14" />{{
                   item.status === "activated" ? "停用并撤销" : "撤销"
                 }}
+              </button>
+              <button
+                v-if="item.status === 'revoked' || item.status === 'expired'"
+                type="button"
+                class="button small danger-ghost"
+                :disabled="!session.sensitiveActive || !!actionBusyId"
+                @click="deleteInvite(item)"
+              >
+                <Trash2 :size="14" />删除
               </button>
             </div>
           </header>

@@ -190,6 +190,22 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/invites/{inviteId}:
+    parameters:
+      - in: path
+        name: inviteId
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: deleteInvite
+      description: Requires sensitive verification and writes an audit event. Permanently deletes a revoked or expired invite record while keeping audit history intact.
+      security: [{ sessionAuth: [] }]
+      responses:
+        "200": { description: Deleted invite confirmation }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/invites/{inviteId}/revoke:
     parameters:
       - in: path

@@ -596,6 +596,12 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/invites/{inviteId}": {
+    delete: {
+      params: { inviteId: string };
+      response: void;
+    };
+  };
   "/api/v1/invites/{inviteId}/revoke": {
     post: {
       params: { inviteId: string };

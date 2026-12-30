@@ -102,6 +102,7 @@ export interface InviteRepository {
     input: ActivateInviteByCodeInput,
   ): Promise<ActivatedInviteRecord | null>;
   revokeInvite(id: string): Promise<StoredInviteRow | null>;
+  deleteInvite(id: string): Promise<"deleted" | "not_found" | "not_deletable">;
   claimWelcomeDelivery(
     id: string,
     allowFailedRetry: boolean,

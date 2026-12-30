@@ -689,6 +689,41 @@ export class PostgresInviteRepository implements InviteRepository {
     return this.getInviteById(id);
   }
 
+  async deleteInvite(
+    id: string,
+  ): Promise<"deleted" | "not_found" | "not_deletable"> {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      const invite = (
+        await db.query<{ id: string; status: string; expires_at: Date }>(
+          `SELECT id, status, expires_at
+           FROM chat_invites
+           WHERE id = $1
+           FOR UPDATE`,
+          [id],
+        )
+      ).rows[0];
+      if (!invite) {
+        await db.query("ROLLBACK");
+        return "not_found";
+      }
+      const currentStatus = effectiveStatus(invite.status, invite.expires_at);
+      if (currentStatus !== "revoked" && currentStatus !== "expired") {
+        await db.query("ROLLBACK");
+        return "not_deletable";
+      }
+      await db.query("DELETE FROM chat_invites WHERE id = $1", [id]);
+      await db.query("COMMIT");
+      return "deleted";
+    } catch (error) {
+      await db.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
   async claimWelcomeDelivery(
     id: string,
     allowFailedRetry: boolean,

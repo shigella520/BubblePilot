@@ -231,6 +231,17 @@ export function registerInviteRoutes(ctx: AppRouteContext): void {
   });
 
   ctx.kit.route({
+    method: "delete",
+    url: "/api/v1/invites/:inviteId",
+    access: "sensitive",
+    audit: { action: "invite.delete", targetType: "invite" },
+    schema: { params: inviteIdParamsSchema },
+    handler: async (request) => ({
+      data: await invites.deleteInvite(request.params.inviteId),
+    }),
+  });
+
+  ctx.kit.route({
     method: "post",
     url: "/api/v1/invites/:inviteId/retry-welcome",
     access: "sensitive",

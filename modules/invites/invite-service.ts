@@ -174,6 +174,21 @@ export class InviteService {
     return this.toView(updated, settings.publicBaseUrl);
   }
 
+  async deleteInvite(id: string): Promise<{ deleted: true; id: string }> {
+    const outcome = await this.repository.deleteInvite(id);
+    if (outcome === "not_found") {
+      throw new ApplicationError("INVITE_NOT_FOUND", "Invite not found.", 404);
+    }
+    if (outcome === "not_deletable") {
+      throw new ApplicationError(
+        "INVITE_NOT_DELETABLE",
+        "Only revoked or expired invites can be deleted.",
+        409,
+      );
+    }
+    return { deleted: true, id };
+  }
+
   async retryWelcomeDelivery(
     id: string,
     correlationId: string,
