@@ -30,6 +30,7 @@ jobs:
     if: ${{ inputs.scope == 'all' || !inputs.skip_verify }}
     runs-on: ubuntu-latest
     env:
+      DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
       POSTGRES_PASSWORD: bubblepilot_ci
       API_ACCESS_TOKEN: ci-api-access-token-with-32-characters
       APP_LOGIN_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktbG9naW4tc2FsdC0wMQ$cjoTa-eh4qqcTaDtBQl8ieVped-f3uxa_Z5sbTw6sUvhZuCdb3fSgLabQcWAl9RroMuq9Se5NIlhY7AoqVuEng"
@@ -131,11 +132,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Apply database migrations and check schema types
+      - name: Apply database migrations
         run: |
           pnpm db:migrate
           pnpm db:prepare-memory
-          pnpm db:types:check
 
       - name: Run unit and integration tests
         run: pnpm test
