@@ -81,7 +81,7 @@ sequenceDiagram
     rect rgb(238, 246, 255)
         Note over BP: 单事务原子核销 + 自动初始化
         BP->>BP: 校验短码/有效期/pending 状态 → 置为 activated
-        BP->>BP: chats.enabled=true + 写入成员称呼 + 开启长期检索
+        BP->>BP: chats.enabled=true + 写入成员称呼 + 开启长期检索并入队首条回填任务
         BP->>BP: 按需加入绑定触发器 chatIds 白名单 + 写入审计日志
     end
 

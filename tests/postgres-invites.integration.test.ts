@@ -187,6 +187,15 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
     const msg = await seedDirectMessage(providerChatId, senderId);
     const correlationId = randomUUID();
 
+    // Ensure an active memory generation exists (concurrency-safe) so activation
+    // also enqueues a backfill RAG job for the archived handshake message.
+    await db.query(
+      `INSERT INTO memory_generations(id, config, identity, status)
+       VALUES ($1, '{"provider":"openai","model":"fictional-embed","dimensions":2,"precision":"float32"}'::jsonb, $2, 'active')
+       ON CONFLICT DO NOTHING`,
+      [randomUUID(), `fixture-invite-${randomUUID()}`],
+    );
+
     const activation = await service.activateFromDirectMessage({
       provider: "bluebubbles",
       providerChatId,
@@ -227,6 +236,28 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
       )
     ).rows[0]!;
     expect(memoryRow.enabled).toBe(true);
+
+    const memoryJobs = (
+      await db.query<{
+        reason: string;
+        from_index: string;
+        through_index: string;
+        status: string;
+      }>(
+        `SELECT reason, from_index::text, through_index::text, status
+         FROM memory_jobs
+         WHERE chat_id = $1`,
+        [msg.chatId],
+      )
+    ).rows;
+    expect(memoryJobs).toEqual([
+      {
+        reason: "backfill",
+        from_index: "1",
+        through_index: "1",
+        status: "queued",
+      },
+    ]);
 
     const triggerRow = (
       await db.query<{ conditions: { chatIds: string[] } }>(

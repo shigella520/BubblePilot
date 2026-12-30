@@ -488,7 +488,33 @@ export class PostgresInviteRepository implements InviteRepository {
           `INSERT INTO memory_chats(chat_id, enabled, from_index)
            VALUES ($1, TRUE, 0)
            ON CONFLICT (chat_id)
-           DO UPDATE SET enabled = TRUE, version = memory_chats.version + 1`,
+           DO UPDATE SET
+             enabled = TRUE,
+             from_index = 0,
+             version = memory_chats.version + 1`,
+          [chat.id],
+        );
+        // Enqueue gap-only backfill for messages archived before memory_chats
+        // was enabled (including the activation handshake message itself).
+        await db.query(
+          `INSERT INTO memory_jobs(chat_id, generation_id, reason, from_index, through_index, cursor_index)
+           SELECT c.id, g.id, 'backfill', 1, c.next_message_index - 1, 0
+           FROM chats c
+           JOIN memory_generations g ON g.status = 'active'
+           WHERE c.id = $1
+             AND c.enabled = TRUE
+             AND c.deleted_at IS NULL
+             AND c.next_message_index > 1
+             AND NOT EXISTS (
+               SELECT 1
+               FROM memory_jobs j
+               WHERE j.chat_id = c.id
+                 AND j.generation_id = g.id
+                 AND j.reason <> 'incremental'
+                 AND j.status IN ('queued', 'running')
+                 AND j.range_from IS NULL
+                 AND j.range_to IS NULL
+             )`,
           [chat.id],
         );
       }
