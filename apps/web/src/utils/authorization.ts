@@ -5,7 +5,7 @@ export type ChatScope =
 export const chatTypes = ["group", "direct"] as const;
 export type ChatType = (typeof chatTypes)[number];
 export const scopeNames = {
-  all: "全局兜底",
+  all: "默认策略",
   group: "群聊默认",
   direct: "私聊默认",
   chat: "指定聊天覆盖",
@@ -39,7 +39,7 @@ interface ScopedRule {
   chatId: string | null;
 }
 
-// Absence inherits the whole parent rule, including its tool exceptions. A disabled rule still wins.
+// Group and direct defaults are the deny-by-default roots; chat rules override their type root.
 export function policyIndex<R extends ScopedRule>(
   rules: R[],
   key: (rule: R) => string,
@@ -56,25 +56,29 @@ export function policyIndex<R extends ScopedRule>(
     return index.get([id, scope, chatId].join(":")) ?? null;
   }
   function resolve(id: string, scope: ChatScope, chatId: string | null = null) {
-    const own = find(id, scope, chatId);
+    if (scope !== "chat") {
+      const own = find(id, scope, null);
+      return {
+        scope,
+        own,
+        effective: own,
+        fallback: null,
+        fallbackSource: "",
+        source: scopeNames[scope],
+      };
+    }
+    const own = find(id, "chat", chatId);
     const type = chatType(chatId ? chats.get(chatId)?.type : null);
-    const parent = scope === "chat" && type !== "unknown" ? type : null;
-    const typed = parent && find(id, parent);
-    const fallback = scope === "all" ? null : (typed ?? find(id, "all"));
-    const globalSource = find(id, "all")
-      ? scopeNames.all
-      : "全局兜底（未设置）";
-    const fallbackSource = parent
-      ? scopeNames[parent] + (typed ? "" : " → " + globalSource)
-      : globalSource;
+    const parent = type !== "unknown" ? type : null;
+    const rootRule = parent ? find(id, parent, null) : null;
+    const fallbackSource = parent ? scopeNames[parent] : "默认禁止";
     return {
       scope,
-      viaGlobal: Boolean(parent && !own && !typed),
       own,
-      effective: own ?? fallback,
-      fallback,
+      effective: own ?? rootRule,
+      fallback: rootRule,
       fallbackSource,
-      source: own ? scopeNames[scope] : fallbackSource,
+      source: own ? scopeNames.chat : fallbackSource,
     };
   }
   return { find, resolve, overriddenIds };
@@ -85,7 +89,6 @@ export interface MatrixValue {
   tone: "allow" | "deny" | "off" | "write" | "destructive";
   source: string;
   independent: boolean;
-  viaGlobal: boolean;
   detail?: string;
   custom?: boolean;
 }

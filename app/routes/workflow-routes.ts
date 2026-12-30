@@ -866,14 +866,16 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
           !existingPolicies.some((policy) => policy.capability === "message") &&
           triggerNode.config.chatIds.length === 0
         ) {
-          await ctx.options.interactionPolicies.upsertPolicy({
-            workflowId: parameters.workflowId,
-            capability: "message",
-            chatScope: "all",
-            chatId: null,
-            enabled: true,
-            config: {},
-          });
+          for (const chatScope of ["group", "direct"] as const) {
+            await ctx.options.interactionPolicies.upsertPolicy({
+              workflowId: parameters.workflowId,
+              capability: "message",
+              chatScope,
+              chatId: null,
+              enabled: true,
+              config: {},
+            });
+          }
         }
       }
       return { data: version };

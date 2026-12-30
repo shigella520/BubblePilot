@@ -263,7 +263,6 @@ const scopeSummary = computed(() => {
   const defaults = roleMemoryPolicies.value.filter(
     (rule) => rule.chatScope !== "chat",
   );
-  const global = defaults.find((rule) => rule.chatScope === "all");
   const docs = new Map(
     overview.value?.documents.map((doc) => [doc.chatId, doc]),
   );
@@ -286,8 +285,7 @@ const scopeSummary = computed(() => {
       const own = defaults.find((rule) => rule.chatScope === type);
       return {
         type,
-        enabled: Boolean((own ?? global)?.enabled),
-        inherited: !own,
+        enabled: Boolean(own?.enabled),
         chats: chats.filter((chat) => chat.type === type),
       };
     })
@@ -927,7 +925,6 @@ onMounted(() => {
                 <span :class="{ allowed: row.enabled }">{{
                   row.enabled ? "允许" : "关闭"
                 }}</span>
-                <small v-if="row.inherited">继承全局</small>
                 <b>{{ row.chats.length }} 个生效</b>
               </div>
             </div>

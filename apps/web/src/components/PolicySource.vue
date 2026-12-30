@@ -18,8 +18,8 @@ defineProps<{
       <span>当前策略</span><strong>{{ current }}</strong>
     </div>
     <div><span>规则来源</span>{{ policy.source }}</div>
-    <div v-if="policy.own && policy.scope !== 'all'">
-      <span>恢复继承后</span>{{ fallback }} · {{ policy.fallbackSource }}
+    <div v-if="policy.scope === 'chat' && policy.own">
+      <span>恢复默认后</span>{{ fallback }} · {{ policy.fallbackSource }}
     </div>
   </div>
 </template>
