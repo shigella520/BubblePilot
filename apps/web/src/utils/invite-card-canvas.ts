@@ -108,9 +108,9 @@ function fitSingleLineFontSize(
   return minSize;
 }
 
-export async function renderInviteCardPng(
+async function renderInviteCardCanvas(
   input: InviteCardRenderInput,
-): Promise<string> {
+): Promise<HTMLCanvasElement> {
   const width = 960;
   const height = 1280;
   const canvas = document.createElement("canvas");
@@ -322,5 +322,24 @@ export async function renderInviteCardPng(
     ctx.fillText(input.brandFooterText.trim(), centerX, 1158);
   }
 
+  return canvas;
+}
+
+export async function renderInviteCardPng(
+  input: InviteCardRenderInput,
+): Promise<string> {
+  const canvas = await renderInviteCardCanvas(input);
   return canvas.toDataURL("image/png");
+}
+
+export async function renderInviteCardBlob(
+  input: InviteCardRenderInput,
+): Promise<Blob> {
+  const canvas = await renderInviteCardCanvas(input);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Canvas PNG blob export failed."));
+    }, "image/png");
+  });
 }
