@@ -8,8 +8,14 @@ export const interactionCapabilitySchema = z.enum([
 ]);
 export type InteractionCapability = z.infer<typeof interactionCapabilitySchema>;
 
-export const interactionChatScopeSchema = z.enum(["all", "chat"]);
+export const interactionChatScopeSchema = z.enum([
+  "all",
+  "group",
+  "direct",
+  "chat",
+]);
 export type InteractionChatScope = z.infer<typeof interactionChatScopeSchema>;
+export type InteractionChatType = "group" | "direct" | "unknown";
 
 const timeZoneSchema = z
   .string()
@@ -88,12 +94,12 @@ export const interactionPolicyUpsertSchema = z
   .strict()
   .refine(
     (v) =>
-      (v.chatScope === "all" &&
+      (v.chatScope !== "chat" &&
         (v.chatId === undefined || v.chatId === null)) ||
       (v.chatScope === "chat" && typeof v.chatId === "string"),
     {
       message:
-        "chatId must be omitted/null when chatScope is 'all' and required when chatScope is 'chat'.",
+        "chatId must be omitted/null when chatScope is 'all', 'group', or 'direct' and required when chatScope is 'chat'.",
     },
   );
 
@@ -132,7 +138,7 @@ export function normalizeInteractionPolicyConfig(
   rawConfig: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   if (
-    chatScope === "chat" ||
+    chatScope !== "all" ||
     !rawConfig ||
     Object.keys(rawConfig).length === 0
   ) {
@@ -165,13 +171,14 @@ export function parseIdleCapabilityConfig(
 
 /**
  * Override resolution identical to plugin authorizations:
- * an explicit chat-scoped rule (whether enabled or disabled) overrides the workflow-wide `all` rule.
+ * explicit `chat` override > chat-type default (`group` | `direct`) > workflow-wide `all` fallback.
  */
 export function selectEffectiveInteractionPolicy(
   rules: readonly InteractionPolicyRule[],
   workflowId: string,
   capability: InteractionCapability,
   chatId: string | null,
+  chatType: InteractionChatType | null = null,
 ): InteractionPolicyRule | null {
   if (chatId !== null) {
     const chatRule = rules.find(
@@ -182,6 +189,15 @@ export function selectEffectiveInteractionPolicy(
         r.chatId === chatId,
     );
     if (chatRule) return chatRule;
+  }
+  if (chatType === "group" || chatType === "direct") {
+    const typeRule = rules.find(
+      (r) =>
+        r.workflowId === workflowId &&
+        r.capability === capability &&
+        r.chatScope === chatType,
+    );
+    if (typeRule) return typeRule;
   }
   return (
     rules.find(
@@ -199,12 +215,14 @@ export function resolveEffectiveInteractionEnabled(
   capability: InteractionCapability,
   chatId: string | null,
   defaultWhenAbsent = false,
+  chatType: InteractionChatType | null = null,
 ): { enabled: boolean; source: InteractionChatScope | "default" } {
   const rule = selectEffectiveInteractionPolicy(
     rules,
     workflowId,
     capability,
     chatId,
+    chatType,
   );
   if (!rule) return { enabled: defaultWhenAbsent, source: "default" };
   return { enabled: rule.enabled, source: rule.chatScope };

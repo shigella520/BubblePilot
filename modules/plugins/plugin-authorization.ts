@@ -6,10 +6,16 @@ import {
   type InstalledPlugin,
 } from "./plugin-types.js";
 
-export const pluginAuthorizationChatScopeSchema = z.enum(["all", "chat"]);
+export const pluginAuthorizationChatScopeSchema = z.enum([
+  "all",
+  "group",
+  "direct",
+  "chat",
+]);
 export type PluginAuthorizationChatScope = z.infer<
   typeof pluginAuthorizationChatScopeSchema
 >;
+export type PluginAuthorizationChatType = "group" | "direct" | "unknown";
 
 export const pluginAuthorizationUpsertSchema = z
   .object({
@@ -27,12 +33,12 @@ export const pluginAuthorizationUpsertSchema = z
   .strict()
   .refine(
     (v) =>
-      (v.chatScope === "all" &&
+      (v.chatScope !== "chat" &&
         (v.chatId === undefined || v.chatId === null)) ||
       (v.chatScope === "chat" && typeof v.chatId === "string"),
     {
       message:
-        "chatId must be omitted/null when chatScope is 'all' and required when chatScope is 'chat'.",
+        "chatId must be omitted/null when chatScope is 'all', 'group', or 'direct' and required when chatScope is 'chat'.",
     },
   );
 
@@ -92,14 +98,15 @@ function isToolAvailable(plugin: InstalledPlugin, tool: ApprovedTool): boolean {
 }
 
 /**
- * Selects the governing rule for `(pluginId, workflowId, chatId)` with override semantics:
- * an explicit chat-scoped rule (even when `enabled: false`) overrides the workflow-wide `all` rule.
+ * Selects the governing rule for `(pluginId, workflowId, chatId, chatType)` with override semantics:
+ * explicit `chat` rule (even when `enabled: false`) > chat-type default (`group` | `direct`) > workflow-wide `all` fallback.
  */
 export function selectEffectiveAuthorizationRule(
   rules: readonly PluginAuthorizationRule[],
   pluginId: string,
   workflowId: string,
   chatId: string | null,
+  chatType: PluginAuthorizationChatType | null = null,
 ): PluginAuthorizationRule | null {
   if (chatId !== null) {
     const chatRule = rules.find(
@@ -110,6 +117,15 @@ export function selectEffectiveAuthorizationRule(
         r.chatId === chatId,
     );
     if (chatRule) return chatRule;
+  }
+  if (chatType === "group" || chatType === "direct") {
+    const typeRule = rules.find(
+      (r) =>
+        r.pluginId === pluginId &&
+        r.workflowId === workflowId &&
+        r.chatScope === chatType,
+    );
+    if (typeRule) return typeRule;
   }
   const allRule = rules.find(
     (r) =>
@@ -159,6 +175,7 @@ export function resolveScopeAuthorizations(
   rules: readonly PluginAuthorizationRule[],
   workflowId: string,
   chatId: string | null,
+  chatType: PluginAuthorizationChatType | null = null,
 ): ResolvedPluginAuthorization[] {
   const resolved: ResolvedPluginAuthorization[] = [];
   for (const plugin of plugins) {
@@ -168,6 +185,7 @@ export function resolveScopeAuthorizations(
       plugin.id,
       workflowId,
       chatId,
+      chatType,
     );
     if (!rule) continue;
     const { allowed, toolKeys } = computeAllowedToolsForRule(plugin, rule);

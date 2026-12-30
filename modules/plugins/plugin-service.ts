@@ -1,3 +1,4 @@
+import { chatDisplayNameSql } from "../archive/index.js";
 import type { ToolSyncRecord } from "./plugin-tool-sync.js";
 import {
   PluginToolSynchronizer,
@@ -27,6 +28,7 @@ import { PluginMcp } from "./plugin-mcp.js";
 import {
   resolveScopeAuthorizations,
   type PluginAuthorizationChatScope,
+  type PluginAuthorizationChatType,
   type PluginAuthorizationRule,
   type PluginAuthorizationUpsertInput,
 } from "./plugin-authorization.js";
@@ -696,7 +698,7 @@ export class PluginService {
       conditions.push(sql`pa.workflow_id = ${filter.workflowId}::uuid`);
     if (filter?.chatId)
       conditions.push(
-        sql`(pa.chat_id = ${filter.chatId}::uuid OR pa.chat_scope = 'all')`,
+        sql`(pa.chat_id = ${filter.chatId}::uuid OR pa.chat_scope IN ('all', 'group', 'direct'))`,
       );
     const whereClause = sql.join(conditions, sql` AND `);
     const result = await sql<{
@@ -732,7 +734,7 @@ export class PluginService {
         pa.updated_at,
         p.name AS plugin_name,
         w.name AS workflow_name,
-        COALESCE(NULLIF(BTRIM(c.display_name), ''), c.provider_chat_id) AS chat_display_name
+        ${sql.raw(chatDisplayNameSql("c"))} AS chat_display_name
       FROM plugin_authorizations pa
       JOIN plugins p ON p.id = pa.plugin_id
       JOIN workflows w ON w.id = pa.workflow_id
@@ -879,12 +881,16 @@ export class PluginService {
     plugins: InstalledPlugin[];
     allowedToolsByPlugin: Map<string, Set<string>>;
   }> {
-    const chatRow = await sql<{ id: string }>`SELECT id FROM chats
+    const chatRow = await sql<{
+      id: string;
+      type: PluginAuthorizationChatType;
+    }>`SELECT id, type FROM chats
       WHERE provider = 'bluebubbles'
         AND provider_chat_id = ${providerChatId}
         AND deleted_at IS NULL
       LIMIT 1`.execute(this.db);
     const chatId = chatRow.rows[0]?.id ?? null;
+    const chatType = chatRow.rows[0]?.type ?? null;
     const rules = await this.listAuthorizations({ workflowId });
     if (rules.length === 0) {
       return { plugins: [], allowedToolsByPlugin: new Map() };
@@ -904,6 +910,7 @@ export class PluginService {
       rules,
       workflowId,
       chatId,
+      chatType,
     );
     const allowedToolsByPlugin = new Map<string, Set<string>>();
     for (const item of resolved) {

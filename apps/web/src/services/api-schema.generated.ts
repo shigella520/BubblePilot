@@ -1827,7 +1827,7 @@ export interface paths {
       body: {
         pluginId: string;
         workflowId: string;
-        chatScope: "all" | "chat";
+        chatScope: "all" | "group" | "direct" | "chat";
         chatId?: string | null;
         allowRead?: boolean;
         allowWrite?: boolean;
@@ -1858,7 +1858,7 @@ export interface paths {
       body: {
         workflowId: string;
         capability: "message" | "scheduled" | "role-memory" | "idle";
-        chatScope: "all" | "chat";
+        chatScope: "all" | "group" | "direct" | "chat";
         chatId?: string | null;
         enabled: boolean;
         config?: {

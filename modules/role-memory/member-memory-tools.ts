@@ -167,6 +167,9 @@ async function executionScope(
                 AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
              (SELECT wip.enabled FROM workflow_interaction_policies wip
               WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                AND wip.chat_scope = c.type AND c.type IN ('group', 'direct') LIMIT 1),
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
                 AND wip.chat_scope = 'all' LIMIT 1),
              FALSE
            )
