@@ -126,7 +126,9 @@ describe.runIf(testDatabaseUrl !== undefined)(
       expect(effective?.chatIds).toContain(chatAId);
       expect(effective?.chatIds).not.toContain(chatBId);
 
-      await expect(repository.deletePolicy(denyRule.id)).resolves.toBe(true);
+      await expect(repository.deletePolicy(denyRule.id)).resolves.toMatchObject(
+        { id: denyRule.id },
+      );
 
       await expect(
         repository.evaluateForChatId(workflowId, "message", chatBId),
