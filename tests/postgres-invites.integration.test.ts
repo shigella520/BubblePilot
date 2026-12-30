@@ -271,6 +271,12 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
       410,
     );
 
+    // Active/pending invites cannot be deleted before revocation
+    await expect(service.deleteInvite(invite.id)).rejects.toMatchObject({
+      code: "INVITE_NOT_DELETABLE",
+      statusCode: 409,
+    });
+
     // Revoke activated invite -> disables chat monitoring & removes from trigger chatIds
     const revoked = await service.revokeInvite(invite.id);
     expect(revoked.status).toBe("revoked");
@@ -288,6 +294,35 @@ describe.runIf(Boolean(url))("Postgres iMessage invites lifecycle", () => {
       )
     ).rows[0]!;
     expect(triggerAfter.conditions.chatIds).not.toContain(providerChatId);
+
+    // Revoked invite can be deleted cleanly
+    expect(await service.deleteInvite(invite.id)).toEqual({
+      deleted: true,
+      id: invite.id,
+    });
+    expect(await repo.getInviteById(invite.id)).toBeNull();
+    await expect(service.deleteInvite(invite.id)).rejects.toMatchObject({
+      code: "INVITE_NOT_FOUND",
+      statusCode: 404,
+    });
+
+    // Expired invite (stored as pending with expires_at in the past) can also be deleted
+    const expiredInvite = await service.createInvite({
+      label: "过期可删测试",
+      workflowId,
+      triggerId: null,
+      enableLongTermMemory: false,
+      expiresInHours: 1,
+    });
+    await db.query(
+      "UPDATE chat_invites SET expires_at = now() - interval '5 minutes' WHERE id = $1",
+      [expiredInvite.id],
+    );
+    expect(await service.deleteInvite(expiredInvite.id)).toEqual({
+      deleted: true,
+      id: expiredInvite.id,
+    });
+    expect(await repo.getInviteById(expiredInvite.id)).toBeNull();
   });
 
   it("allows retrying failed welcome delivery while blocking unknown or confirmed retries", async () => {
