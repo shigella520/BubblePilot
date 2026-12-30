@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Clock3,
   History,
+  Image as ImageIcon,
   LockKeyhole,
   Settings2,
   UserRoundPlus,
@@ -25,7 +26,10 @@ import { apiRequest, errorMessage, jsonBody } from "../services/api";
 import { useSessionStore } from "../stores/session";
 import { confirmAction } from "../services/confirm";
 import ModalShell from "./ModalShell.vue";
-import { renderInviteCardPng } from "../utils/invite-card-canvas";
+import {
+  renderInviteCardBlob,
+  renderInviteCardPng,
+} from "../utils/invite-card-canvas";
 import { renderQrSvg } from "../utils/qr-svg";
 import DismissibleMessage from "./DismissibleMessage.vue";
 
@@ -107,6 +111,8 @@ const workflows = ref<WorkflowOption[]>([]);
 const triggers = ref<TriggerOption[]>([]);
 const statusFilter = ref<"" | InviteStatus>("");
 const copiedKey = ref<string | null>(null);
+const copiedImageKey = ref<string | null>(null);
+const copyImageBusy = ref(false);
 const qrInvite = ref<InviteRecordView | null>(null);
 
 const settingsForm = reactive({
@@ -406,9 +412,7 @@ async function copyText(item: InviteRecordView) {
   }, 1600);
 }
 
-async function downloadQrPng() {
-  const item = qrInvite.value;
-  if (!item || !qrSrc.value) return;
+function buildInviteCardInput(item: InviteRecordView, qr: string) {
   const roleName =
     item.workflowBotNickname?.trim() ||
     settings.value?.botDisplayName ||
@@ -416,9 +420,10 @@ async function downloadQrPng() {
   const safeRole = roleName
     .replaceAll(/[/\\:*?"<>|\s]+/gu, "-")
     .replaceAll(/^-+|-+$/gu, "");
-  try {
-    const dataUrl = await renderInviteCardPng({
-      qrSrc: qrSrc.value,
+  return {
+    filename: `bubblepilot-invite-${safeRole || item.id.slice(0, 8)}.png`,
+    input: {
+      qrSrc: qr,
       iconSrc: settings.value?.botAvatarDataUrl || "/invite/brand-icon.png",
       isCustomAvatar: Boolean(settings.value?.botAvatarDataUrl),
       roleName,
@@ -427,10 +432,68 @@ async function downloadQrPng() {
       expiresText: `${formatTime(item.expiresAt)} 前有效`,
       brandFooterText:
         settings.value?.brandFooterText || "Powered by BubblePilot",
-    });
+    },
+  };
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+async function copyQrCard() {
+  const item = qrInvite.value;
+  if (!item || !qrSrc.value || copyImageBusy.value) return;
+  const { filename, input } = buildInviteCardInput(item, qrSrc.value);
+  copyImageBusy.value = true;
+  clear();
+  // Create the Blob promise synchronously inside the click handler so
+  // macOS/iOS Safari retains user-gesture activation for ClipboardItem.
+  const blobPromise = renderInviteCardBlob(input);
+  try {
+    if (
+      typeof ClipboardItem !== "undefined" &&
+      typeof navigator.clipboard?.write === "function"
+    ) {
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blobPromise }),
+      ]);
+      const key = item.id;
+      copiedImageKey.value = key;
+      setTimeout(() => {
+        if (copiedImageKey.value === key) copiedImageKey.value = null;
+      }, 1800);
+      return;
+    }
+    const blob = await blobPromise;
+    triggerBlobDownload(blob, filename);
+    showError("当前浏览器不支持直接复制图片，已为你下载邀请卡片。");
+  } catch {
+    try {
+      const blob = await blobPromise;
+      triggerBlobDownload(blob, filename);
+      showError("浏览器限制写入剪贴板图片，已自动为你下载邀请卡片。");
+    } catch {
+      showError("邀请卡片图片生成失败，请复制链接分享。");
+    }
+  } finally {
+    copyImageBusy.value = false;
+  }
+}
+
+async function downloadQrPng() {
+  const item = qrInvite.value;
+  if (!item || !qrSrc.value) return;
+  const { filename, input } = buildInviteCardInput(item, qrSrc.value);
+  try {
+    const dataUrl = await renderInviteCardPng(input);
     const a = document.createElement("a");
     a.href = dataUrl;
-    a.download = `bubblepilot-invite-${safeRole || item.id.slice(0, 8)}.png`;
+    a.download = filename;
     a.click();
   } catch {
     showError("邀请卡片图片生成失败，请复制链接分享。");
@@ -1056,19 +1119,38 @@ onMounted(load);
           <button
             type="button"
             class="button secondary"
+            :disabled="!qrSrc || copyImageBusy"
+            @click="copyQrCard"
+          >
+            <Check v-if="copiedImageKey === qrInvite.id" :size="16" />
+            <ImageIcon v-else :size="16" />
+            {{
+              copiedImageKey === qrInvite.id
+                ? "已复制图片"
+                : copyImageBusy
+                  ? "正在生成…"
+                  : "复制卡片"
+            }}
+          </button>
+        </div>
+        <div class="qr-links">
+          <button
+            type="button"
+            class="preview-link preview-link-btn"
             :disabled="!qrSrc"
             @click="downloadQrPng"
           >
-            <Download :size="16" />保存图片
+            <Download :size="14" />保存图片
           </button>
+          <span class="qr-links-sep" aria-hidden="true">·</span>
+          <a
+            class="preview-link"
+            :href="qrInvite.inviteUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            >预览引导页<ExternalLink :size="14"
+          /></a>
         </div>
-        <a
-          class="preview-link"
-          :href="qrInvite.inviteUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          >预览引导页<ExternalLink :size="14"
-        /></a>
       </div>
     </ModalShell>
   </section>
@@ -1346,10 +1428,27 @@ summary:hover {
 .qr-actions .button {
   padding: 0 var(--bubblepilot-space-2);
 }
+.qr-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bubblepilot-space-3);
+  margin-top: var(--bubblepilot-space-3);
+}
+.qr-links-sep {
+  color: var(--bubblepilot-line-strong);
+}
 .preview-link {
   min-height: 36px;
-  margin-top: var(--bubblepilot-space-3);
+  margin-top: 0;
   color: var(--bubblepilot-muted);
+}
+.preview-link-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
 }
 .preview-link:hover {
   text-decoration: underline;
