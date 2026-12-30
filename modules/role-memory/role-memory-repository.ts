@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { chatDisplayNameSql } from "../archive/index.js";
 import { sha256 } from "../shared/canonical-json.js";
 import {
   personalLines,
@@ -57,6 +58,7 @@ interface DocumentRow {
   workflow_id: string;
   scope_type: RoleMemoryScopeType;
   chat_id: string | null;
+  chat_type: "direct" | "group" | "unknown" | null;
   chat_display_name: string | null;
   provider_chat_id: string | null;
   slot_type: "markdown_block" | "kv_entry";
@@ -176,6 +178,7 @@ function mapDocumentSummary(row: DocumentRow): RoleMemoryDocumentSummary {
     workflowId: row.workflow_id,
     scopeType: row.scope_type,
     chatId: row.chat_id,
+    chatType: row.chat_type ?? null,
     chatDisplayName: row.chat_display_name,
     providerChatId: row.provider_chat_id,
     slotType: row.slot_type,
@@ -386,7 +389,8 @@ export interface RoleMemoryRepository extends RoleMemoryPromptReader {
 const documentSelect = `
   SELECT
     d.id, d.workflow_id, d.scope_type, d.chat_id,
-    c.display_name AS chat_display_name, c.provider_chat_id,
+    c.type AS chat_type,
+    ${chatDisplayNameSql("c")} AS chat_display_name, c.provider_chat_id,
     d.slot_type, d.slot_key, d.active_version_id, d.active_version_number,
     d.content_markdown, d.content_hash, d.char_count,
     d.last_reflected_message_index, d.staging_notes, d.last_reflected_at, d.updated_at,
@@ -438,6 +442,9 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
              (SELECT wip.enabled FROM workflow_interaction_policies wip
               WHERE wip.workflow_id = $1 AND wip.capability = 'role-memory'
                 AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = $1 AND wip.capability = 'role-memory'
+                AND wip.chat_scope = c.type AND c.type IN ('group', 'direct') LIMIT 1),
              (SELECT wip.enabled FROM workflow_interaction_policies wip
               WHERE wip.workflow_id = $1 AND wip.capability = 'role-memory'
                 AND wip.chat_scope = 'all' LIMIT 1),
@@ -618,7 +625,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
     const result = await this.pool.query<DocumentRow>(
       `${documentSelect}
        WHERE d.workflow_id = $1 AND d.slot_type = 'markdown_block'
-       ORDER BY (d.scope_type = 'bot') DESC, COALESCE(c.display_name, c.provider_chat_id, '') ASC`,
+       ORDER BY (d.scope_type = 'bot') DESC, COALESCE(${chatDisplayNameSql("c")}, c.provider_chat_id, '') ASC`,
       [workflowId],
     );
     return result.rows.map(mapDocument);
@@ -1397,7 +1404,7 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
     limit = 30,
   ): Promise<RoleMemoryReflectionJobRecord[]> {
     const result = await this.pool.query<JobRow>(
-      `SELECT j.*, c.display_name AS chat_display_name
+      `SELECT j.*, ${chatDisplayNameSql("c")} AS chat_display_name
        FROM role_memory_reflection_jobs j
        LEFT JOIN chats c ON c.id = j.chat_id
        WHERE j.workflow_id = $1

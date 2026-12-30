@@ -197,5 +197,55 @@ describe.runIf(testDatabaseUrl !== undefined)(
       expect(idle.config.idleMinutes).toBe(45);
       expect(idle.config.dailyLimit).toBe(3);
     });
+
+    it("evaluates group and direct independent defaults with chat override precedence", async () => {
+      await repository.upsertPolicy({
+        workflowId,
+        capability: "message",
+        chatScope: "all",
+        chatId: null,
+        enabled: false,
+        config: {},
+      });
+      await repository.upsertPolicy({
+        workflowId,
+        capability: "message",
+        chatScope: "direct",
+        chatId: null,
+        enabled: true,
+        config: {},
+      });
+      await repository.upsertPolicy({
+        workflowId,
+        capability: "message",
+        chatScope: "group",
+        chatId: null,
+        enabled: false,
+        config: {},
+      });
+
+      // chatA is group -> blocked by group=false; chatB is direct -> allowed by direct=true
+      await expect(
+        repository.evaluateForProviderChat(
+          workflowId,
+          "message",
+          providerChatA,
+        ),
+      ).resolves.toMatchObject({ hasPolicies: true, enabled: false });
+      await expect(
+        repository.evaluateForProviderChat(
+          workflowId,
+          "message",
+          providerChatB,
+        ),
+      ).resolves.toMatchObject({ hasPolicies: true, enabled: true });
+
+      const effective = await repository.listEffectiveChats(
+        workflowId,
+        "message",
+      );
+      expect(effective?.chatIds).toContain(chatBId);
+      expect(effective?.chatIds).not.toContain(chatAId);
+    });
   },
 );

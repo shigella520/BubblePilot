@@ -119,6 +119,7 @@ export interface RoleMemoryDocumentSummary {
   workflowId: string;
   scopeType: RoleMemoryScopeType;
   chatId: string | null;
+  chatType?: "direct" | "group" | "unknown" | null;
   chatDisplayName: string | null;
   providerChatId: string | null;
   slotType: RoleMemorySlotType;

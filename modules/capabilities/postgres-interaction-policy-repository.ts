@@ -11,6 +11,7 @@ import {
   type IdleCapabilityConfig,
   type InteractionCapability,
   type InteractionChatScope,
+  type InteractionChatType,
   type InteractionPolicyRule,
   type InteractionPolicyUpsertInput,
   type ScheduledCapabilityConfig,
@@ -131,7 +132,7 @@ export class PostgresInteractionPolicyRepository {
     if (filters.chatId) {
       params.push(filters.chatId);
       conditions.push(
-        `(p.chat_scope = 'all' OR p.chat_id = $${params.length})`,
+        `(p.chat_scope IN ('all', 'group', 'direct') OR p.chat_id = $${params.length})`,
       );
     }
     const whereSql =
@@ -308,8 +309,8 @@ export class PostgresInteractionPolicyRepository {
       return { hasPolicies: false, enabled: false, config: {} };
     }
     const chat = (
-      await this.pool.query<{ id: string }>(
-        "SELECT id FROM chats WHERE provider_chat_id = $1 AND deleted_at IS NULL LIMIT 1",
+      await this.pool.query<{ id: string; type: InteractionChatType }>(
+        "SELECT id, type FROM chats WHERE provider_chat_id = $1 AND deleted_at IS NULL LIMIT 1",
         [providerChatId],
       )
     ).rows[0];
@@ -319,6 +320,7 @@ export class PostgresInteractionPolicyRepository {
       capability,
       chat?.id ?? null,
       false,
+      chat?.type ?? null,
     );
     const allRule = rules.find((r) => r.chatScope === "all");
     return {
@@ -341,12 +343,19 @@ export class PostgresInteractionPolicyRepository {
     if (rules.length === 0) {
       return { hasPolicies: false, enabled: false, config: {} };
     }
+    const chat = (
+      await this.pool.query<{ type: InteractionChatType }>(
+        "SELECT type FROM chats WHERE id = $1 AND deleted_at IS NULL LIMIT 1",
+        [chatId],
+      )
+    ).rows[0];
     const resolved = resolveEffectiveInteractionEnabled(
       rules,
       workflowId,
       capability,
       chatId,
       false,
+      chat?.type ?? null,
     );
     const allRule = rules.find((r) => r.chatScope === "all");
     return {
@@ -372,8 +381,12 @@ export class PostgresInteractionPolicyRepository {
     if (rules.length === 0) return null;
 
     const chats = (
-      await this.pool.query<{ id: string; provider_chat_id: string }>(
-        `SELECT id, provider_chat_id
+      await this.pool.query<{
+        id: string;
+        provider_chat_id: string;
+        type: InteractionChatType;
+      }>(
+        `SELECT id, provider_chat_id, type
          FROM chats
          WHERE enabled = TRUE AND deleted_at IS NULL
          ORDER BY updated_at DESC, id`,
@@ -388,6 +401,7 @@ export class PostgresInteractionPolicyRepository {
         capability,
         chat.id,
         false,
+        chat.type,
       );
       if (resolved.enabled) {
         chatIds.push(chat.id);

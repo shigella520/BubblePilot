@@ -80,7 +80,7 @@ function samplePlugin(): InstalledPlugin {
 function rule(
   overrides: Partial<PluginAuthorizationRule> & {
     id: string;
-    chatScope: "all" | "chat";
+    chatScope: PluginAuthorizationRule["chatScope"];
     chatId: string | null;
   },
 ): PluginAuthorizationRule {
@@ -249,5 +249,105 @@ describe("multi-dimensional plugin authorization", () => {
     expect(res.allowed).toBe(true);
     expect(res.toolKeys.has("mp/mp_delete_transfer_history")).toBe(false);
     expect(res.toolKeys.has("mp/mp_delete_subscription")).toBe(true);
+  });
+
+  it("supports independent group and direct defaults with chat > group/direct > all precedence", () => {
+    const plugin = samplePlugin();
+    const rules: PluginAuthorizationRule[] = [
+      rule({
+        id: "r-all",
+        chatScope: "all",
+        chatId: null,
+        allowRead: true,
+        allowWrite: false,
+      }),
+      rule({
+        id: "r-direct-deny",
+        chatScope: "direct",
+        chatId: null,
+        enabled: false,
+      }),
+      rule({
+        id: "r-group-write",
+        chatScope: "group",
+        chatId: null,
+        allowRead: true,
+        allowWrite: true,
+      }),
+      rule({
+        id: "r-admin-direct-allow",
+        chatScope: "chat",
+        chatId: adminChatId,
+        allowRead: true,
+        allowWrite: true,
+        allowDestructive: true,
+      }),
+    ];
+
+    expect(
+      pluginAuthorizationUpsertSchema.safeParse({
+        pluginId,
+        workflowId,
+        chatScope: "direct",
+        enabled: false,
+      }).success,
+    ).toBe(true);
+    expect(
+      pluginAuthorizationUpsertSchema.safeParse({
+        pluginId,
+        workflowId,
+        chatScope: "group",
+        chatId: groupChatId,
+      }).success,
+    ).toBe(false);
+
+    // Ordinary direct chat hits direct deny rule
+    expect(
+      resolveScopeAuthorizations(
+        [plugin],
+        rules,
+        workflowId,
+        wifeChatId,
+        "direct",
+      ),
+    ).toHaveLength(0);
+
+    // Admin direct chat overrides direct deny
+    const adminDirect = resolveScopeAuthorizations(
+      [plugin],
+      rules,
+      workflowId,
+      adminChatId,
+      "direct",
+    );
+    expect(adminDirect[0]?.source).toBe("chat");
+    expect(
+      adminDirect[0]?.allowedToolKeys.has("mp/mp_delete_subscription"),
+    ).toBe(true);
+
+    // Group chat inherits group read+write rule
+    const groupRes = resolveScopeAuthorizations(
+      [plugin],
+      rules,
+      workflowId,
+      groupChatId,
+      "group",
+    );
+    expect(groupRes[0]?.source).toBe("group");
+    expect([...groupRes[0]!.allowedToolKeys].sort()).toEqual([
+      "mp/mp_add_subscription",
+      "mp/mp_search_media",
+    ]);
+
+    // Unknown chat type falls back to all read-only
+    const unknownRes = resolveScopeAuthorizations(
+      [plugin],
+      rules,
+      workflowId,
+      "00000000-0000-4000-8000-000000000399",
+      "unknown",
+    );
+    expect(unknownRes[0]?.source).toBe("all");
+    expect([...unknownRes[0]!.allowedToolKeys]).toEqual(["mp/mp_search_media"]);
   });
 });

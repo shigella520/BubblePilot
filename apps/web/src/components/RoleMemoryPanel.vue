@@ -3,6 +3,9 @@ import {
   ArrowRight,
   Brain,
   Download,
+  Ellipsis,
+  Users,
+  UserRound,
   History,
   KeyRound,
   Pencil,
@@ -18,6 +21,15 @@ import { useRoute } from "vue-router";
 
 import AdminDetailDialog from "./AdminDetailDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
+import RoleMemoryPicker from "./RoleMemoryPicker.vue";
+import {
+  chatType,
+  chatTypes,
+  scopeNames,
+  typeNames,
+  type ChatScope,
+  type ChatType,
+} from "../utils/authorization";
 import LockedHint from "./LockedHint.vue";
 import SensitiveUnlock from "./SensitiveUnlock.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
@@ -45,6 +57,7 @@ interface AiRouteOption {
 }
 
 interface MonitoredChat {
+  type: string;
   id: string;
   providerChatId: string;
   displayName: string | null;
@@ -68,6 +81,7 @@ interface RoleMemorySettings {
 }
 
 interface RoleMemoryDocumentSummary {
+  chatType?: ChatType | "unknown" | null;
   id: string;
   workflowId: string;
   scopeType: "bot" | "chat";
@@ -197,43 +211,97 @@ const form = reactive({
   version: 0,
 });
 
-const enabledChats = computed(() =>
-  monitoredChats.value.filter((chat) => chat.enabled),
-);
-
 interface RoleMemoryPolicyRule {
-  chatScope: "all" | "chat";
+  chatScope: ChatScope;
   chatId: string | null;
   enabled: boolean;
 }
 const roleMemoryPolicies = ref<RoleMemoryPolicyRule[]>([]);
-
-const effectiveAuthorizedChats = computed(() => {
-  if (roleMemoryPolicies.value.length === 0) {
-    return enabledChats.value.filter((chat) =>
-      form.authorizedChatIds.includes(chat.id),
-    );
-  }
-  const defaultRule = roleMemoryPolicies.value.find(
-    (item) => item.chatScope === "all",
-  );
-  const overrideByChat = new Map(
-    roleMemoryPolicies.value
-      .filter((item) => item.chatScope === "chat" && item.chatId)
-      .map((item) => [item.chatId as string, item.enabled]),
-  );
-  return enabledChats.value.filter((chat) => {
-    const override = overrideByChat.get(chat.id);
-    if (override !== undefined) return override;
-    return Boolean(defaultRule?.enabled);
-  });
-});
-
-const roleMemoryDefaultEnabled = computed(() =>
-  Boolean(
-    roleMemoryPolicies.value.find((item) => item.chatScope === "all")?.enabled,
-  ),
+const authorizationLink = computed(() => ({
+  path: "/permissions",
+  query: {
+    tab: "interaction",
+    workflowId: selectedWorkflowId.value,
+    capability: "role-memory",
+  },
+}));
+const authorizedIds = computed(
+  () => new Set(overview.value?.settings.authorizedChatIds ?? []),
 );
+const chatIndex = computed(
+  () => new Map(monitoredChats.value.map((chat) => [chat.id, chat])),
+);
+
+function documentChatType(doc: RoleMemoryDocumentSummary) {
+  return chatType(
+    doc.chatType ?? (doc.chatId && chatIndex.value.get(doc.chatId)?.type),
+  );
+}
+function isAuthorized(doc: RoleMemoryDocumentSummary) {
+  return (
+    doc.scopeType === "bot" ||
+    Boolean(doc.chatId && authorizedIds.value.has(doc.chatId))
+  );
+}
+
+const memoryItems = computed(() =>
+  (overview.value?.documents ?? []).map((doc) => ({
+    id: doc.id,
+    label: docLabel(doc),
+    type: doc.scopeType === "bot" ? ("bot" as const) : documentChatType(doc),
+    empty:
+      doc.scopeType === "chat" &&
+      doc.activeVersionNumber === 0 &&
+      doc.charCount === 0,
+    authorized: isAuthorized(doc),
+    updatedAt: doc.updatedAt,
+    charCount: doc.charCount,
+  })),
+);
+
+const scopeSummary = computed(() => {
+  const defaults = roleMemoryPolicies.value.filter(
+    (rule) => rule.chatScope !== "chat",
+  );
+  const global = defaults.find((rule) => rule.chatScope === "all");
+  const docs = new Map(
+    overview.value?.documents.map((doc) => [doc.chatId, doc]),
+  );
+  const chats = Array.from(authorizedIds.value, (id) => {
+    const chat = chatIndex.value.get(id);
+    const doc = docs.get(id);
+    return {
+      id,
+      type: chatType(chat?.type ?? doc?.chatType),
+      name:
+        doc?.chatDisplayName ||
+        chat?.displayName ||
+        chat?.providerChatId ||
+        doc?.providerChatId ||
+        "未命名聊天",
+    };
+  });
+  return [...chatTypes, "unknown" as const]
+    .map((type) => {
+      const own = defaults.find((rule) => rule.chatScope === type);
+      return {
+        type,
+        enabled: Boolean((own ?? global)?.enabled),
+        inherited: !own,
+        chats: chats.filter((chat) => chat.type === type),
+      };
+    })
+    .filter((row) => row.type !== "unknown" || row.chats.length);
+});
+const showAllJobs = ref(false);
+const moreMenu = ref<HTMLDetailsElement | null>(null);
+function closeMenu() {
+  if (moreMenu.value) moreMenu.value.open = false;
+}
+function closeOnBlur(event: FocusEvent) {
+  if (!moreMenu.value?.contains(event.relatedTarget as Node | null))
+    closeMenu();
+}
 
 const activeDocumentSummary = computed(() => {
   const summaries = overview.value?.documents ?? [];
@@ -244,7 +312,26 @@ const activeDocumentSummary = computed(() => {
   );
 });
 
+const visibleJobs = computed(() => {
+  const doc = activeDocumentSummary.value;
+  const jobs = overview.value?.recentJobs ?? [];
+  if (showAllJobs.value || !doc) return jobs;
+  return jobs.filter(
+    (job) =>
+      job.scopeType === doc.scopeType &&
+      (doc.scopeType === "bot" || doc.chatId === job.chatId),
+  );
+});
+const capacity = computed(() =>
+  activeDocumentSummary.value ? charPercent(activeDocumentSummary.value) : 0,
+);
+watch(selectedDocumentId, () => {
+  showAllJobs.value = false;
+  closeMenu();
+});
+
 const activeFullDocument = computed(() => {
+  if (!session.sensitiveActive) return null;
   const id = activeDocumentSummary.value?.id;
   if (!id) return null;
   return fullDocuments.value.find((doc) => doc.id === id) ?? null;
@@ -261,8 +348,13 @@ function setFeedback(text: string, isError = false) {
 }
 
 function docLabel(doc: RoleMemoryDocumentSummary): string {
-  if (doc.scopeType === "bot") return "全局自我认知 (BOT)";
-  return doc.chatDisplayName || doc.providerChatId || "单聊天记忆";
+  if (doc.scopeType === "bot") return "BOT 全局记忆";
+  return (
+    doc.chatDisplayName ||
+    (doc.chatId && chatIndex.value.get(doc.chatId)?.displayName) ||
+    doc.providerChatId ||
+    "单聊天记忆"
+  );
 }
 
 function jobStatusLabel(status: RoleMemoryJob["status"]): string {
@@ -401,7 +493,10 @@ async function loadOverview() {
       !data.documents.some((doc) => doc.id === selectedDocumentId.value) &&
       data.documents[0]
     ) {
-      selectedDocumentId.value = data.documents[0].id;
+      selectedDocumentId.value = (
+        data.documents.find((doc) => doc.scopeType === "bot") ??
+        data.documents[0]
+      ).id;
     }
     if (session.sensitiveActive) {
       await loadFullDocuments();
@@ -422,11 +517,15 @@ async function loadFullDocuments() {
   }
   docsLoading.value = true;
   try {
-    fullDocuments.value = await apiRequest<RoleMemoryDocument[]>(
-      `/api/v1/role-memory/workflows/${encodeURIComponent(selectedWorkflowId.value)}/documents`,
+    const workflowId = selectedWorkflowId.value;
+    const docs = await apiRequest<RoleMemoryDocument[]>(
+      `/api/v1/role-memory/workflows/${encodeURIComponent(workflowId)}/documents`,
       { cache: "no-store" },
     );
+    if (session.sensitiveActive && workflowId === selectedWorkflowId.value)
+      fullDocuments.value = docs;
   } catch (cause) {
+    fullDocuments.value = [];
     setFeedback(errorMessage(cause), true);
   } finally {
     docsLoading.value = false;
@@ -509,10 +608,13 @@ async function openHistory() {
   versions.value = [];
   selectedVersionId.value = "";
   try {
-    versions.value = await apiRequest<RoleMemoryVersion[]>(
+    const history = await apiRequest<RoleMemoryVersion[]>(
       `/api/v1/role-memory/documents/${encodeURIComponent(doc.id)}/versions`,
       { cache: "no-store" },
     );
+    if (!session.sensitiveActive || doc.id !== activeDocumentSummary.value?.id)
+      return;
+    versions.value = history;
     selectedVersionId.value = versions.value[0]?.id ?? "";
   } catch (cause) {
     setFeedback(errorMessage(cause), true);
@@ -592,7 +694,13 @@ function exportActiveMarkdown() {
 
 async function triggerReflectNow() {
   const doc = activeDocumentSummary.value;
-  if (!doc || !selectedWorkflowId.value || !session.sensitiveActive) return;
+  if (
+    !doc ||
+    !isAuthorized(doc) ||
+    !selectedWorkflowId.value ||
+    !session.sensitiveActive
+  )
+    return;
   reflecting.value = true;
   try {
     const result = await apiRequest<ReflectOutcome>(
@@ -637,6 +745,7 @@ watch(
 
 watch(selectedWorkflowId, () => {
   selectedDocumentId.value = "";
+  overview.value = null;
   fullDocuments.value = [];
   void loadOverview();
 });
@@ -651,6 +760,8 @@ watch(
       fullDocuments.value = [];
       editOpen.value = false;
       historyOpen.value = false;
+      versions.value = [];
+      editContent.value = "";
     }
   },
 );
@@ -785,12 +896,8 @@ onMounted(() => {
         <section class="authorized-chats-block" aria-label="生效聊天范围">
           <div class="authorized-chats-head">
             <strong><ShieldCheck :size="15" />生效聊天范围</strong>
-            <RouterLink
-              :to="{
-                path: '/permissions',
-                query: { tab: 'interaction', workflowId: selectedWorkflowId },
-              }"
-              >前往能力授权<ArrowRight :size="14"
+            <RouterLink :to="authorizationLink"
+              >调整授权范围<ArrowRight :size="14"
             /></RouterLink>
           </div>
           <p v-if="loading || chatsLoading" class="muted" role="status">
@@ -804,25 +911,45 @@ onMounted(() => {
             暂时无法确认生效范围，请刷新重试。
           </p>
           <template v-else>
-            <p class="scope-summary">
-              <span :class="{ allowed: roleMemoryDefaultEnabled }">{{
-                roleMemoryDefaultEnabled ? "默认允许" : "默认关闭"
-              }}</span>
-              已监听聊天中有 {{ effectiveAuthorizedChats.length }} 个获授权
-            </p>
-            <ul
-              v-if="effectiveAuthorizedChats.length"
-              class="chat-chip-list"
-              aria-label="已授权聊天"
-            >
-              <li
-                v-for="chat in effectiveAuthorizedChats"
-                :key="chat.id"
-                :title="chat.displayName || chat.providerChatId"
+            <div class="scope-grid">
+              <div
+                v-for="row in scopeSummary"
+                :key="row.type"
+                class="scope-summary"
               >
-                {{ chat.displayName || chat.providerChatId }}
-              </li>
-            </ul>
+                <strong v-if="row.type !== 'unknown'"
+                  ><component
+                    :is="row.type === 'group' ? Users : UserRound"
+                    :size="14"
+                  />{{ scopeNames[row.type] }}</strong
+                >
+                <strong v-else>其他聊天</strong>
+                <span :class="{ allowed: row.enabled }">{{
+                  row.enabled ? "允许" : "关闭"
+                }}</span>
+                <small v-if="row.inherited">继承全局</small>
+                <b>{{ row.chats.length }} 个生效</b>
+              </div>
+            </div>
+            <details v-if="authorizedIds.size" class="scope-list">
+              <summary>查看 {{ authorizedIds.size }} 个已授权聊天</summary>
+              <template v-for="row in scopeSummary" :key="row.type">
+                <ul
+                  v-if="row.chats.length"
+                  class="chat-chip-list"
+                  :aria-label="typeNames[row.type]"
+                >
+                  <li class="group-name">{{ typeNames[row.type] }}</li>
+                  <li
+                    v-for="chat in row.chats"
+                    :key="chat.id"
+                    :title="chat.name"
+                  >
+                    {{ chat.name }}
+                  </li>
+                </ul>
+              </template>
+            </details>
             <p v-else class="muted">
               在「互动能力授权」中为已监听聊天开启角色记忆。
             </p>
@@ -931,192 +1058,267 @@ onMounted(() => {
         </div>
       </form>
 
-      <div class="role-memory-docs-card">
-        <div class="docs-header">
-          <strong>记忆本管理</strong>
-          <div v-if="overview?.documents.length" class="doc-tabs">
-            <button
-              v-for="doc in overview.documents"
-              :key="doc.id"
-              type="button"
-              class="doc-tab"
-              :class="{ active: activeDocumentSummary?.id === doc.id }"
-              @click="selectedDocumentId = doc.id"
-            >
-              <span>{{ docLabel(doc) }}</span>
-              <small
-                >v{{ doc.activeVersionNumber }} · {{ doc.charCount }}/{{
-                  doc.maxChars
-                }}</small
-              >
-            </button>
-          </div>
-        </div>
-
-        <div v-if="!session.sensitiveActive" class="docs-locked-box">
-          <LockedHint
-            reason="记忆正文属于敏感数据，请先解锁敏感操作授权后查看、编辑或回滚。"
-          />
-          <button
-            class="button primary tiny"
-            type="button"
-            @click="unlockOpen = true"
+      <section class="role-memory-docs-card">
+        <header class="docs-header">
+          <h3>记忆本管理</h3>
+          <span
+            >{{ memoryItems.length }} 个记忆本 ·
+            {{ memoryItems.filter((item) => item.charCount > 0).length }}
+            个已有内容</span
           >
-            <KeyRound :size="14" />解锁查看正文
-          </button>
-        </div>
-
-        <template v-else-if="activeDocumentSummary">
-          <div class="doc-toolbar">
-            <div class="doc-stats">
-              <span class="stat-pill">
-                版本 v{{ activeDocumentSummary.activeVersionNumber }}
-              </span>
-              <span class="stat-pill">
-                字数 {{ activeDocumentSummary.charCount }} /
-                {{ activeDocumentSummary.maxChars }}（{{
-                  charPercent(activeDocumentSummary)
-                }}%）
-              </span>
+        </header>
+        <div v-if="activeDocumentSummary" class="memory-layout">
+          <RoleMemoryPicker
+            :key="selectedWorkflowId"
+            :items="memoryItems"
+            :selected="activeDocumentSummary.id"
+            @select="selectedDocumentId = $event"
+          />
+          <article class="reader">
+            <header class="doc-title">
+              <h4>{{ docLabel(activeDocumentSummary) }}</h4>
               <span
                 v-if="activeDocumentSummary.scopeType === 'chat'"
                 class="stat-pill"
+                :class="{ allowed: isAuthorized(activeDocumentSummary) }"
+                >{{
+                  isAuthorized(activeDocumentSummary) ? "已授权" : "未授权"
+                }}</span
               >
-                游标 #{{ activeDocumentSummary.lastReflectedMessageIndex }}
-              </span>
+              <RouterLink
+                v-if="!isAuthorized(activeDocumentSummary)"
+                :to="authorizationLink"
+                >调整授权范围 <ArrowRight :size="14"
+              /></RouterLink>
+            </header>
+            <p class="doc-meta">
+              <template v-if="activeDocumentSummary.scopeType === 'chat'"
+                >{{ typeNames[documentChatType(activeDocumentSummary)] }} ·
+              </template>
+              v{{ activeDocumentSummary.activeVersionNumber }} ·
+              {{ formatDateTime(activeDocumentSummary.updatedAt) }} 更新
               <span
                 v-if="activeDocumentSummary.hasStagingNotes"
-                class="stat-pill tone-info"
+                class="stat-pill"
+                >含热聊暂存笔记</span
               >
-                含热聊暂存笔记
-              </span>
-              <span class="muted">
-                上次反思：{{
-                  formatDateTime(activeDocumentSummary.lastReflectedAt)
-                }}
-              </span>
-            </div>
-            <div class="doc-actions">
-              <button
-                class="button tiny secondary"
-                type="button"
-                :disabled="reflecting || !form.reflectionRouteId"
-                @click="triggerReflectNow"
-              >
-                <Sparkles :size="14" />{{
-                  reflecting ? "反思中…" : "立即反思一次"
-                }}
-              </button>
-              <button
-                class="button tiny secondary"
-                type="button"
-                :disabled="!activeFullDocument"
-                @click="openEdit"
-              >
-                <Pencil :size="14" />手动编辑
-              </button>
-              <button
-                class="button tiny secondary"
-                type="button"
-                @click="openHistory"
-              >
-                <History :size="14" />版本与回滚
-              </button>
-              <button
-                class="button tiny secondary"
-                type="button"
-                :disabled="!activeFullDocument?.contentMarkdown"
-                @click="exportActiveMarkdown"
-              >
-                <Download :size="14" />导出 .md
-              </button>
-              <button
-                class="button tiny danger-ghost"
-                type="button"
-                :disabled="!activeDocumentSummary.charCount"
-                @click="clearActiveDocument"
-              >
-                <Trash2 :size="14" />清空
-              </button>
-            </div>
-          </div>
-
-          <div class="char-meter" aria-hidden="true">
-            <div
-              class="char-meter-fill"
-              :style="{ width: `${charPercent(activeDocumentSummary)}%` }"
-            ></div>
-          </div>
-
-          <p v-if="docsLoading" class="muted">正在读取记忆正文…</p>
-          <pre
-            v-else-if="activeFullDocument?.contentMarkdown"
-            class="memory-markdown-preview"
-            >{{ activeFullDocument.contentMarkdown }}</pre>
-          <p v-else class="empty-panel compact">
-            当前尚无生效记忆内容。开启配置后，聊天闲置达到阈值将自动反思沉淀，也可手动编辑初始条目。
-          </p>
-        </template>
-
-        <p v-else class="empty-panel compact">
-          请在「能力授权」中确认聊天范围，并保存角色记忆配置以初始化记忆本。
-        </p>
-      </div>
-
-      <details class="reflection-jobs-card">
-        <summary>
-          近期反思运行记录（{{ overview?.recentJobs.length ?? 0 }} 条）
-        </summary>
-        <div v-if="overview?.recentJobs.length" class="jobs-list">
-          <article
-            v-for="job in overview.recentJobs"
-            :key="job.id"
-            class="job-item"
-          >
-            <div class="job-head">
-              <strong>
-                {{
-                  job.scopeType === "bot"
-                    ? "全局自我认知"
-                    : job.chatDisplayName || "单聊天记忆"
-                }}
-              </strong>
-              <span class="table-status" :class="jobStatusTone(job.status)">
-                {{ jobStatusLabel(job.status) }}
-              </span>
-              <span class="muted">{{ triggerLabel(job.triggerKind) }}</span>
-              <span class="muted">{{ formatDateTime(job.createdAt) }}</span>
-            </div>
-            <p class="job-detail">
-              <template v-if="job.scopeType === 'chat'">
-                消息 #{{ job.fromMessageIndex }} → #{{ job.toMessageIndex }}（{{
-                  job.inputMessageCount
-                }}
-                条） ·
-              </template>
-              <template v-else>
-                汇总 {{ job.inputMessageCount }} 条聊天变更 ·
-              </template>
-              耗时 {{ formatDuration(job.durationMs) }}
-              <template v-if="job.totalTokens !== null">
-                · {{ job.totalTokens }} tokens
-              </template>
-              <template v-if="job.rejectionCode">
-                · 拦截：{{ rejectionCodeLabel(job.rejectionCode) }}（{{
-                  job.rejectionCode
-                }}）
-              </template>
-              <template v-if="job.errorCode">
-                · 错误 {{ job.errorCode }}
-              </template>
             </p>
-            <p v-if="job.changeReason || job.errorSummary" class="job-reason">
-              {{ job.changeReason || job.errorSummary }}
+            <p
+              v-if="!isAuthorized(activeDocumentSummary)"
+              class="scope-warning"
+            >
+              保留已有记忆，暂停自动注入与反思。
             </p>
+            <div class="capacity">
+              <span
+                >{{ activeDocumentSummary.charCount }} /
+                {{ activeDocumentSummary.maxChars }} 字</span
+              >
+              <div class="char-meter" aria-hidden="true">
+                <div
+                  class="char-meter-fill"
+                  :class="{ warm: capacity >= 85, full: capacity >= 95 }"
+                  :style="{ width: capacity + '%' }"
+                ></div>
+              </div>
+              <span>{{ capacity }}%</span>
+            </div>
+
+            <div v-if="!session.sensitiveActive" class="docs-locked-box">
+              <LockedHint
+                reason="记忆正文属于敏感数据，请先解锁再查看、编辑或回滚。"
+              />
+              <button
+                class="button primary tiny"
+                type="button"
+                @click="unlockOpen = true"
+              >
+                <KeyRound :size="14" />解锁查看正文
+              </button>
+            </div>
+            <template v-else>
+              <div class="doc-actions">
+                <button
+                  class="button primary tiny"
+                  type="button"
+                  :disabled="!activeFullDocument || docsLoading"
+                  @click="openEdit"
+                >
+                  <Pencil :size="14" />编辑记忆
+                </button>
+                <button
+                  class="button secondary tiny"
+                  type="button"
+                  @click="openHistory"
+                >
+                  <History :size="14" />历史版本
+                </button>
+                <button
+                  class="button secondary tiny"
+                  type="button"
+                  :disabled="
+                    reflecting ||
+                    !form.reflectionRouteId ||
+                    !isAuthorized(activeDocumentSummary)
+                  "
+                  @click="triggerReflectNow"
+                >
+                  <Sparkles :size="14" />{{
+                    reflecting ? "反思中…" : "立即反思"
+                  }}
+                </button>
+                <details
+                  ref="moreMenu"
+                  class="more-menu"
+                  @focusout="closeOnBlur"
+                  @keydown.esc="closeMenu"
+                >
+                  <summary
+                    class="button secondary tiny"
+                    aria-label="更多记忆本操作"
+                    title="更多操作"
+                  >
+                    <Ellipsis :size="16" />
+                  </summary>
+                  <div @mousedown.prevent @click="closeMenu">
+                    <button
+                      type="button"
+                      :disabled="!activeFullDocument?.contentMarkdown"
+                      @click="exportActiveMarkdown"
+                    >
+                      <Download :size="14" />导出 Markdown
+                    </button>
+                    <button
+                      type="button"
+                      class="clear"
+                      :disabled="
+                        !activeDocumentSummary.charCount &&
+                        !activeDocumentSummary.hasStagingNotes
+                      "
+                      @click="clearActiveDocument"
+                    >
+                      <Trash2 :size="14" />清空记忆
+                    </button>
+                  </div>
+                </details>
+              </div>
+              <p v-if="docsLoading" class="muted">正在读取记忆正文…</p>
+              <p v-else-if="!activeFullDocument" class="muted">
+                暂时无法读取正文，请刷新重试。
+              </p>
+              <pre
+                v-else-if="activeFullDocument.contentMarkdown"
+                class="memory-markdown-preview"
+                >{{ activeFullDocument.contentMarkdown }}</pre>
+              <div v-else class="empty-memory">
+                <Brain :size="24" /><strong>还没有记忆内容</strong>
+                <span>{{
+                  isAuthorized(activeDocumentSummary)
+                    ? "可手动编辑初始内容，或等待角色按配置自动反思。"
+                    : "重新授权后可继续积累记忆。"
+                }}</span>
+              </div>
+            </template>
+
+            <details
+              :key="activeDocumentSummary.id"
+              class="reflection-jobs-card"
+            >
+              <summary>
+                近期反思记录（{{ visibleJobs.length }}）<span
+                  v-if="visibleJobs[0]"
+                  class="muted"
+                  >{{ jobStatusLabel(visibleJobs[0].status) }} ·
+                  {{ formatDateTime(visibleJobs[0].createdAt) }}</span
+                >
+              </summary>
+              <div class="job-filters">
+                <span class="muted"
+                  >上次反思
+                  {{ formatDateTime(activeDocumentSummary.lastReflectedAt)
+                  }}<template v-if="activeDocumentSummary.scopeType === 'chat'">
+                    · 游标 #{{
+                      activeDocumentSummary.lastReflectedMessageIndex
+                    }}</template
+                  ></span
+                >
+                <label
+                  ><input
+                    v-model="showAllJobs"
+                    type="checkbox"
+                  />全部记忆本</label
+                >
+              </div>
+              <div v-if="visibleJobs.length" class="jobs-list">
+                <article
+                  v-for="job in visibleJobs"
+                  :key="job.id"
+                  class="job-item"
+                >
+                  <div class="job-head">
+                    <strong>
+                      {{
+                        job.scopeType === "bot"
+                          ? "全局自我认知"
+                          : job.chatDisplayName || "单聊天记忆"
+                      }}
+                    </strong>
+                    <span
+                      class="table-status"
+                      :class="jobStatusTone(job.status)"
+                    >
+                      {{ jobStatusLabel(job.status) }}
+                    </span>
+                    <span class="muted">{{
+                      triggerLabel(job.triggerKind)
+                    }}</span>
+                    <span class="muted">{{
+                      formatDateTime(job.createdAt)
+                    }}</span>
+                  </div>
+                  <p class="job-detail">
+                    <template v-if="job.scopeType === 'chat'">
+                      消息 #{{ job.fromMessageIndex }} → #{{
+                        job.toMessageIndex
+                      }}（{{ job.inputMessageCount }}
+                      条） ·
+                    </template>
+                    <template v-else>
+                      汇总 {{ job.inputMessageCount }} 条聊天变更 ·
+                    </template>
+                    耗时 {{ formatDuration(job.durationMs) }}
+                    <template v-if="job.totalTokens !== null">
+                      · {{ job.totalTokens }} tokens
+                    </template>
+                    <template v-if="job.rejectionCode">
+                      · 拦截：{{ rejectionCodeLabel(job.rejectionCode) }}（{{
+                        job.rejectionCode
+                      }}）
+                    </template>
+                    <template v-if="job.errorCode">
+                      · 错误 {{ job.errorCode }}
+                    </template>
+                  </p>
+                  <p
+                    v-if="job.changeReason || job.errorSummary"
+                    class="job-reason"
+                  >
+                    {{ job.changeReason || job.errorSummary }}
+                  </p>
+                </article>
+              </div>
+              <p v-else class="muted">暂无反思运行记录。</p>
+            </details>
           </article>
         </div>
-        <p v-else class="muted" style="margin-top: 10px">暂无反思运行记录。</p>
-      </details>
+        <p v-else class="empty-panel compact">
+          {{
+            loading
+              ? "正在加载记忆本…"
+              : "请先确认聊天授权范围，保存角色记忆配置后初始化记忆本。"
+          }}
+        </p>
+      </section>
     </template>
 
     <AdminDetailDialog
@@ -1304,9 +1506,7 @@ onMounted(() => {
   font-size: var(--bubblepilot-text-xs);
   color: var(--bubblepilot-muted);
 }
-.role-memory-settings-card,
-.role-memory-docs-card,
-.reflection-jobs-card {
+.role-memory-settings-card {
   padding: var(--bubblepilot-space-4);
   border: 1px solid var(--bubblepilot-line);
   border-radius: var(--bubblepilot-radius-sm);
@@ -1405,7 +1605,8 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: var(--bubblepilot-space-2);
 }
-.authorized-chats-head a {
+.authorized-chats-head a,
+.doc-title a {
   font-weight: 600;
   color: color-mix(
     in srgb,
@@ -1445,7 +1646,8 @@ onMounted(() => {
   background: var(--bubblepilot-neutral-bg);
   font-weight: 600;
 }
-.scope-summary .allowed {
+.scope-summary .allowed,
+.stat-pill.allowed {
   color: color-mix(
     in srgb,
     var(--bubblepilot-success) 65%,
@@ -1474,54 +1676,220 @@ onMounted(() => {
   justify-content: space-between;
   gap: var(--bubblepilot-space-3);
 }
-.docs-header {
+.scope-grid {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: var(--bubblepilot-space-2);
-  margin-bottom: var(--bubblepilot-space-3);
 }
-.doc-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.doc-tab {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 8px 12px;
-  border: 1px solid var(--bubblepilot-line-strong);
+.scope-summary {
   border-radius: 12px;
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: left;
-  cursor: pointer;
+  padding: var(--bubblepilot-space-2);
+  background: var(--bubblepilot-surface-subtle);
 }
-.doc-tab small {
+.scope-summary strong {
+  display: flex;
+  align-items: center;
+  gap: var(--bubblepilot-space-1);
+}
+.scope-summary b {
+  margin-left: auto;
+}
+.scope-summary small,
+.scope-list summary {
+  color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
+}
+.scope-list summary {
+  cursor: pointer;
+  font-size: var(--bubblepilot-text-sm);
+  padding: var(--bubblepilot-space-1) 0;
+}
+.scope-list ul {
+  margin-top: var(--bubblepilot-space-2);
+}
+.scope-list .group-name {
+  background: transparent;
+  font-weight: 600;
+}
+.role-memory-docs-card {
+  background: var(--bubblepilot-surface);
+  border-radius: var(--bubblepilot-radius-sm);
+  padding: var(--bubblepilot-space-4);
+  min-width: 0;
+  border: 1px solid var(--bubblepilot-line);
+}
+.docs-header,
+.doc-title,
+.capacity,
+.doc-actions,
+.doc-title a,
+.job-filters,
+.job-filters label,
+.more-menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--bubblepilot-space-2);
+  flex-wrap: wrap;
+}
+.docs-header,
+.job-filters {
+  justify-content: space-between;
+}
+.docs-header {
+  padding-bottom: var(--bubblepilot-space-3);
+  border-bottom: 1px solid var(--bubblepilot-line);
+  margin-bottom: var(--bubblepilot-space-4);
+}
+.docs-header h3,
+.doc-title h4 {
+  margin: 0;
+  font-size: var(--bubblepilot-text-lg);
+  overflow-wrap: anywhere;
+}
+.docs-header span,
+.doc-meta,
+.capacity,
+.job-filters label,
+.doc-title a,
+.scope-warning,
+.empty-memory {
+  font-size: var(--bubblepilot-text-sm);
+}
+.docs-header span,
+.doc-meta,
+.capacity,
+.job-filters label,
+.empty-memory {
   color: var(--bubblepilot-muted);
 }
-.doc-tab.active {
-  border-color: var(--bubblepilot-accent);
-  background: var(--bubblepilot-info-bg);
+.memory-layout {
+  display: grid;
+  grid-template-columns: clamp(240px, 24%, 280px) minmax(0, 1fr);
+  gap: var(--bubblepilot-space-4);
 }
-.doc-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-  margin-bottom: var(--bubblepilot-space-2);
+.reader {
+  min-width: 0;
+  container-type: inline-size;
 }
-.doc-stats,
+.doc-meta {
+  margin: var(--bubblepilot-space-1) 0 0;
+  line-height: 1.7;
+}
+.scope-warning {
+  color: var(--bubblepilot-warning);
+  margin: var(--bubblepilot-space-2) 0;
+}
+.capacity {
+  margin: var(--bubblepilot-space-3) 0;
+  font-variant-numeric: tabular-nums;
+}
 .doc-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  margin-bottom: var(--bubblepilot-space-4);
 }
+.doc-actions .button {
+  font-size: var(--bubblepilot-text-sm);
+  min-height: 36px;
+}
+.more-menu {
+  position: relative;
+}
+.more-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+.more-menu summary::-webkit-details-marker {
+  display: none;
+}
+.more-menu > div {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + var(--bubblepilot-space-1));
+  right: 0;
+  background: var(--bubblepilot-surface);
+  border: 1px solid var(--bubblepilot-line);
+  padding: var(--bubblepilot-space-1);
+  border-radius: var(--bubblepilot-radius-sm);
+  box-shadow: var(--bubblepilot-shadow-soft);
+}
+.more-menu button {
+  background: transparent;
+  font-size: var(--bubblepilot-text-sm);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  min-height: 38px;
+  cursor: pointer;
+  width: 100%;
+  border-radius: 10px;
+  padding-inline: var(--bubblepilot-space-3);
+  color: var(--bubblepilot-text);
+}
+.more-menu .clear {
+  color: var(--bubblepilot-danger);
+}
+.more-menu button:hover {
+  background: var(--bubblepilot-surface-subtle);
+}
+.more-menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.reader .memory-markdown-preview {
+  padding: var(--bubblepilot-space-4);
+  background: var(--bubblepilot-surface-subtle);
+  border: 0;
+  min-height: 160px;
+  max-height: 58dvh;
+  overflow: auto;
+  line-height: 1.85;
+}
+.empty-memory {
+  display: grid;
+  gap: var(--bubblepilot-space-2);
+  justify-items: center;
+  text-align: center;
+  background: var(--bubblepilot-surface-subtle);
+  border-radius: var(--bubblepilot-radius-sm);
+  padding: var(--bubblepilot-space-6) var(--bubblepilot-space-3);
+}
+.empty-memory strong {
+  color: var(--bubblepilot-text);
+  font-size: var(--bubblepilot-text-md);
+}
+.reflection-jobs-card {
+  margin-top: var(--bubblepilot-space-4);
+  padding-top: var(--bubblepilot-space-3);
+  border-top: 1px solid var(--bubblepilot-line);
+}
+.reflection-jobs-card summary span {
+  display: inline-block;
+  font-weight: 400;
+}
+.job-filters {
+  margin-top: var(--bubblepilot-space-3);
+}
+.job-filters label {
+  cursor: pointer;
+}
+@container (max-width:385px) {
+  .doc-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .doc-actions .button {
+    padding: 0 var(--bubblepilot-space-1);
+    width: 100%;
+    min-height: 40px;
+  }
+}
+@media (max-width: 860px) {
+  .memory-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .role-memory-docs-card {
+    padding: var(--bubblepilot-space-3);
+  }
+}
+
 .stat-pill {
   padding: 3px 9px;
   border-radius: 999px;
@@ -1534,12 +1902,18 @@ onMounted(() => {
   border-radius: 999px;
   background: var(--bubblepilot-neutral-bg);
   overflow: hidden;
-  margin-bottom: var(--bubblepilot-space-3);
+  flex: 1;
 }
 .char-meter-fill {
   height: 100%;
   background: var(--bubblepilot-accent);
   transition: width 0.2s ease;
+}
+.char-meter-fill.warm {
+  background: var(--bubblepilot-warm);
+}
+.char-meter-fill.full {
+  background: var(--bubblepilot-danger);
 }
 .memory-markdown-preview {
   margin: 0;

@@ -24,7 +24,7 @@ function makeRule(
   overrides: Partial<InteractionPolicyRule> & {
     id: string;
     capability: InteractionPolicyRule["capability"];
-    chatScope: "all" | "chat";
+    chatScope: InteractionPolicyRule["chatScope"];
     chatId: string | null;
     enabled: boolean;
   },
@@ -178,6 +178,124 @@ describe("interaction capability policies (Model 2)", () => {
     ).toEqual({ enabled: true, source: "chat" });
     expect(
       resolveEffectiveInteractionEnabled(rules, workflowId, "idle", workChatId),
+    ).toEqual({ enabled: false, source: "all" });
+  });
+
+  it("enforces chat > group/direct > all precedence independently by chat type", () => {
+    const rules: InteractionPolicyRule[] = [
+      makeRule({
+        id: "rule-all-off",
+        capability: "message",
+        chatScope: "all",
+        chatId: null,
+        enabled: false,
+      }),
+      makeRule({
+        id: "rule-direct-on",
+        capability: "message",
+        chatScope: "direct",
+        chatId: null,
+        enabled: true,
+      }),
+      makeRule({
+        id: "rule-group-off",
+        capability: "message",
+        chatScope: "group",
+        chatId: null,
+        enabled: false,
+      }),
+      makeRule({
+        id: "rule-family-group-on",
+        capability: "message",
+        chatScope: "chat",
+        chatId: familyChatId,
+        enabled: true,
+      }),
+      makeRule({
+        id: "rule-work-direct-off",
+        capability: "message",
+        chatScope: "chat",
+        chatId: workChatId,
+        enabled: false,
+      }),
+    ];
+
+    expect(
+      interactionPolicyUpsertSchema.safeParse({
+        workflowId,
+        capability: "message",
+        chatScope: "direct",
+        enabled: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      interactionPolicyUpsertSchema.safeParse({
+        workflowId,
+        capability: "message",
+        chatScope: "group",
+        chatId: familyChatId,
+        enabled: false,
+      }).success,
+    ).toBe(false);
+
+    // Other direct chat inherits direct=true
+    expect(
+      resolveEffectiveInteractionEnabled(
+        rules,
+        workflowId,
+        "message",
+        "00000000-0000-4000-8000-000000000699",
+        false,
+        "direct",
+      ),
+    ).toEqual({ enabled: true, source: "direct" });
+
+    // Explicitly denied direct chat overrides direct=true
+    expect(
+      resolveEffectiveInteractionEnabled(
+        rules,
+        workflowId,
+        "message",
+        workChatId,
+        false,
+        "direct",
+      ),
+    ).toEqual({ enabled: false, source: "chat" });
+
+    // Other group chat inherits group=false
+    expect(
+      resolveEffectiveInteractionEnabled(
+        rules,
+        workflowId,
+        "message",
+        "00000000-0000-4000-8000-000000000698",
+        false,
+        "group",
+      ),
+    ).toEqual({ enabled: false, source: "group" });
+
+    // Explicitly allowed group chat overrides group=false
+    expect(
+      resolveEffectiveInteractionEnabled(
+        rules,
+        workflowId,
+        "message",
+        familyChatId,
+        false,
+        "group",
+      ),
+    ).toEqual({ enabled: true, source: "chat" });
+
+    // Unknown chat type falls back to all=false
+    expect(
+      resolveEffectiveInteractionEnabled(
+        rules,
+        workflowId,
+        "message",
+        "00000000-0000-4000-8000-000000000697",
+        false,
+        "unknown",
+      ),
     ).toEqual({ enabled: false, source: "all" });
   });
 

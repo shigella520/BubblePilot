@@ -536,6 +536,9 @@ export class PostgresInviteRepository implements InviteRepository {
                   AND chat_scope = 'chat' AND chat_id = $2 LIMIT 1),
                (SELECT enabled FROM workflow_interaction_policies
                 WHERE workflow_id = $1 AND capability = 'message'
+                  AND chat_scope = 'direct' LIMIT 1),
+               (SELECT enabled FROM workflow_interaction_policies
+                WHERE workflow_id = $1 AND capability = 'message'
                   AND chat_scope = 'all' LIMIT 1),
                FALSE
              ) AS effective_enabled`,
