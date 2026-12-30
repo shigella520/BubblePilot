@@ -40,8 +40,8 @@ describe.runIf(testDatabaseUrl !== undefined)(
       providerChatB = `fictional-policy-chat-b-${workflowId}`;
 
       await pool.query(
-        `INSERT INTO workflows (id, name, description, status, latest_version)
-         VALUES ($1, $2, 'Fictional workflow', 'active', 1)`,
+        `INSERT INTO workflows (id, name, status, definition, revision)
+         VALUES ($1, $2, 'active', '{}'::jsonb, 1)`,
         [workflowId, `fictional-policy-workflow-${workflowId}`],
       );
       await pool.query(
@@ -53,11 +53,11 @@ describe.runIf(testDatabaseUrl !== undefined)(
       );
       await pool.query(
         `INSERT INTO bot_triggers (
-           id, name, workflow_id, workflow_version, conditions,
+           id, name, workflow_id, conditions,
            include_from_me, enabled, message_enabled, idle_enabled, scheduled_enabled
          )
          VALUES (
-           $1, $2, $3, 1, '{}'::jsonb,
+           $1, $2, $3, '{}'::jsonb,
            false, true, true, false, false
          )`,
         [randomUUID(), `fictional-policy-trigger-${workflowId}`, workflowId],
