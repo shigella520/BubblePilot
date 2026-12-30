@@ -2,11 +2,8 @@
 import {
   ArrowRight,
   Brain,
-  Check,
   ChevronDown,
   CornerDownRight,
-  Minus,
-  X,
   Clock,
   MessageSquare,
   Plus,
@@ -17,6 +14,19 @@ import {
 } from "@lucide/vue";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
+import { useRoute } from "vue-router";
+import AuthorizationMatrix from "./AuthorizationMatrix.vue";
+import PolicyDefaults from "./PolicyDefaults.vue";
+import PolicySource from "./PolicySource.vue";
+import {
+  policyIndex,
+  scopeNames,
+  chatTypes,
+  chatLabel,
+  type ChatScope,
+  type ChatSummary,
+  type MatrixValue,
+} from "../utils/authorization";
 import AuthorizationToolbar from "./AuthorizationToolbar.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
@@ -25,7 +35,6 @@ import { apiAllPages, apiRequest, errorMessage } from "../services/api";
 import { useSessionStore } from "../stores/session";
 
 type InteractionCapability = "message" | "scheduled" | "role-memory" | "idle";
-type ChatScope = "all" | "chat";
 type ViewMode = "by-capability" | "matrix";
 
 interface QuietPeriod {
@@ -39,15 +48,6 @@ interface WorkflowSummary {
   name: string;
   status: string;
   botNickname?: string | null;
-}
-
-interface ChatSummary {
-  id: string;
-  displayName: string | null;
-  providerChatId: string;
-  type: string;
-  enabled: boolean;
-  messageCount: number;
 }
 
 interface InteractionPolicyRule {
@@ -141,9 +141,11 @@ const chats = ref<ChatSummary[]>([]);
 const chatsUnavailable = ref(false);
 
 const selectedWorkflowId = ref(props.workflowId ?? "");
-const selectedCapability = ref<InteractionCapability>("message");
+const route = useRoute();
+const selectedCapability = ref<InteractionCapability>(
+  route.query.capability === "role-memory" ? "role-memory" : "message",
+);
 const viewMode = ref<ViewMode>("by-capability");
-const showAllChatsInMatrix = ref(false);
 
 const newOverrideChatId = ref("");
 const newOverrideEnabled = ref<boolean>(true);
@@ -188,11 +190,6 @@ const chatMap = computed(
   () => new Map(chats.value.map((chat) => [chat.id, chat])),
 );
 
-function chatLabel(chat: ChatSummary): string {
-  const base = chat.displayName?.trim() || chat.providerChatId;
-  return chat.type === "group" ? base : `${base}（私聊）`;
-}
-
 function chatNameById(chatId: string | null, fallback?: string | null): string {
   if (!chatId) return "未知聊天";
   const found = chatMap.value.get(chatId);
@@ -206,28 +203,16 @@ const workflowPolicies = computed(() =>
   ),
 );
 
-const policyIndex = computed(() => {
-  const index = new Map<string, InteractionPolicyRule>();
-  for (const rule of workflowPolicies.value) {
-    index.set(policyKey(rule.capability, rule.chatScope, rule.chatId), rule);
-  }
-  return index;
-});
-
-function policyKey(
-  capability: InteractionCapability,
-  scope: ChatScope,
-  chatId: string | null,
-) {
-  return [capability, scope, chatId].join(":");
-}
+const policyLookup = computed(() =>
+  policyIndex(workflowPolicies.value, (r) => r.capability, chatMap.value),
+);
 
 function findPolicy(
   capability: InteractionCapability,
   scope: ChatScope,
   chatId: string | null = null,
 ) {
-  return policyIndex.value.get(policyKey(capability, scope, chatId));
+  return policyLookup.value.find(capability, scope, chatId);
 }
 
 function capabilityChatOverrides(capability: InteractionCapability) {
@@ -276,52 +261,62 @@ const inheritedMonitoredCount = computed(
   () => availableMonitoredChats.value.length,
 );
 
-const matrixChats = computed(() => {
-  const overriddenAny = new Set(
-    workflowPolicies.value
-      .filter((item) => item.chatScope === "chat" && item.chatId)
-      .map((item) => item.chatId as string),
-  );
-  if (showAllChatsInMatrix.value) return sortedChats.value;
-  return sortedChats.value.filter(
-    (chat) => chat.enabled || overriddenAny.has(chat.id),
-  );
-});
-
 const capabilityOptions = computed(() =>
   CAPABILITIES.map((cap) => ({
     ...cap,
-    allowed: Boolean(findPolicy(cap.key, "all")?.enabled),
+    defaults: chatTypes.map((type) => ({
+      type,
+      enabled: policyLookup.value.resolve(cap.key, type).effective?.enabled,
+    })),
     count: workflowPolicies.value.filter(
       (rule) => rule.capability === cap.key && rule.chatScope === "chat",
     ).length,
   })),
 );
 
-const matrixLabels = {
-  default: ["默认关闭", "默认允许"],
-  override: ["明确拒绝", "覆盖允许"],
-  inherited: ["继承关闭", "继承允许"],
-};
+const defaults = computed(() => ({
+  group: policyLookup.value.resolve(selectedCapability.value, "group"),
+  direct: policyLookup.value.resolve(selectedCapability.value, "direct"),
+}));
 
-const matrixRows = computed(() =>
-  [null, ...matrixChats.value].map((chat) => ({
-    chat,
-    name: chat ? chatLabel(chat) : "默认策略",
-    cells: capabilityOptions.value.map(({ key, label, allowed }) => {
-      const rule = chat && findPolicy(key, "chat", chat.id);
-      const enabled = rule?.enabled ?? allowed;
-      const source = !chat ? "default" : rule ? "override" : "inherited";
-      return {
-        key,
-        label,
-        inherited: source === "inherited",
-        tone: enabled ? "allow" : rule ? "deny" : "off",
-        text: matrixLabels[source][enabled ? 1 : 0],
-      };
-    }),
-  })),
-);
+function editorLabel(rule: InteractionPolicyRule | null) {
+  return rule?.enabled
+    ? "允许"
+    : rule?.chatScope === "chat"
+      ? "明确拒绝"
+      : "关闭";
+}
+
+function matrixValue(
+  key: InteractionCapability,
+  scope: ChatScope,
+  chatId: string | null,
+): MatrixValue {
+  const { own, effective, source, viaGlobal } = policyLookup.value.resolve(
+    key,
+    scope,
+    chatId,
+  );
+  return {
+    label: editorLabel(effective),
+    tone: effective?.enabled
+      ? "allow"
+      : own && scope === "chat"
+        ? "deny"
+        : "off",
+    source,
+    independent: Boolean(own),
+    viaGlobal,
+  };
+}
+
+const editorPolicy = computed(() => {
+  const form = cellDialogForm.value;
+  return (
+    form &&
+    policyLookup.value.resolve(form.capability, form.chatScope, form.chatId)
+  );
+});
 
 function syncConfigForms() {
   const sched = findPolicy("scheduled", "all")?.config ?? {};
@@ -404,7 +399,6 @@ async function refreshPoliciesOnly() {
   policies.value = await apiRequest<InteractionPolicyRule[]>(
     "/api/v1/interaction-policies",
   );
-  syncConfigForms();
 }
 
 watch(
@@ -490,10 +484,7 @@ async function applyPolicy(
       }),
     });
     await refreshPoliciesOnly();
-    notice.value =
-      scope === "all"
-        ? `已更新「${capabilityMap.value.get(capability)?.label}」默认策略并立即生效。`
-        : "指定聊天覆盖策略已更新并立即生效。";
+    notice.value = scopeNames[scope] + "已更新并立即生效。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -539,6 +530,7 @@ async function saveCapabilityConfig(capability: "scheduled" | "idle") {
       }),
     });
     await refreshPoliciesOnly();
+    syncConfigForms();
     notice.value =
       capability === "scheduled"
         ? "定时提醒参数已保存并立即生效。"
@@ -585,11 +577,11 @@ async function addChatOverride() {
   }
 }
 
-async function revertChatOverride(rule: InteractionPolicyRule) {
+async function restoreInheritance(rule: InteractionPolicyRule) {
   if (savingKey.value) return;
   if (!ensureUnlocked()) return;
 
-  const key = `${rule.capability}:chat:${rule.chatId ?? ""}`;
+  const key = `${rule.capability}:${rule.chatScope}:${rule.chatId ?? ""}`;
   savingKey.value = key;
   error.value = "";
   notice.value = "";
@@ -598,7 +590,10 @@ async function revertChatOverride(rule: InteractionPolicyRule) {
       method: "DELETE",
     });
     await refreshPoliciesOnly();
-    notice.value = `已移除「${chatNameById(rule.chatId, rule.chatDisplayName)}」的覆盖规则，现自动继承默认策略。`;
+    notice.value =
+      rule.chatScope === "chat"
+        ? "已恢复继承默认策略。"
+        : scopeNames[rule.chatScope] + "已恢复继承全局兜底。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -613,8 +608,11 @@ function openCellDialog(
 ) {
   if (!selectedWorkflowId.value) return;
   const existing = findPolicy(capability, scope, chatId);
-  const inherited =
-    !existing && scope === "chat" ? findPolicy(capability, "all") : null;
+  const inherited = policyLookup.value.resolve(
+    capability,
+    scope,
+    chatId,
+  ).fallback;
   cellDialogForm.value = {
     capability,
     chatScope: scope,
@@ -628,7 +626,13 @@ function openCellDialog(
 
 async function saveCellDialog() {
   const form = cellDialogForm.value;
-  if (!form || !selectedWorkflowId.value || cellDialogBusy.value) return;
+  if (
+    !form ||
+    !selectedWorkflowId.value ||
+    cellDialogBusy.value ||
+    !ensureUnlocked()
+  )
+    return;
   cellDialogBusy.value = true;
   error.value = "";
   notice.value = "";
@@ -659,7 +663,8 @@ async function saveCellDialog() {
 
 async function deleteCellDialogRule() {
   const form = cellDialogForm.value;
-  if (!form?.existingRuleId || cellDialogBusy.value) return;
+  if (!form?.existingRuleId || cellDialogBusy.value || !ensureUnlocked())
+    return;
   cellDialogBusy.value = true;
   error.value = "";
   notice.value = "";
@@ -749,10 +754,15 @@ onMounted(() => void loadAll());
             ><component :is="cap.icon" :size="17" />{{ cap.label }}</strong
           >
           <span class="rail-status">
-            <span class="badge" :class="{ 'tone-allow': cap.allowed }">{{
-              cap.allowed ? "默认允许" : "默认关闭"
-            }}</span>
-            <span>{{ cap.count ? cap.count + " 个覆盖" : "无覆盖" }}</span>
+            <span
+              v-for="item in cap.defaults"
+              :key="item.type"
+              class="badge"
+              :class="{ 'tone-allow': item.enabled }"
+              >{{ item.type === "group" ? "群" : "私" }}
+              {{ item.enabled ? "允许" : "关闭" }}</span
+            >
+            <small>{{ cap.count }} 个覆盖</small>
           </span>
         </button>
       </aside>
@@ -772,29 +782,30 @@ onMounted(() => void loadAll());
           <p>{{ currentCapabilityMeta.description }}</p>
         </header>
 
-        <section class="scope-card default-policy">
-          <div>
-            <h4>默认策略</h4>
-            <p>未单独设置的聊天（含新增聊天）继承此策略。</p>
-          </div>
-          <div class="switch-control">
-            <strong>{{
-              savingKey === selectedCapability + ":all:all"
-                ? "保存中…"
-                : selectedDefaultPolicy?.enabled
-                  ? "默认允许"
-                  : "默认关闭"
-            }}</strong>
-            <ToggleSwitch
-              :model-value="Boolean(selectedDefaultPolicy?.enabled)"
-              :label="currentCapabilityMeta.label + '默认允许'"
-              :disabled="Boolean(savingKey) || configSaving"
-              @update:model-value="
-                applyPolicy(selectedCapability, 'all', null, $event)
-              "
-            />
-          </div>
-        </section>
+        <PolicyDefaults
+          :rows="defaults"
+          :global-rule="selectedDefaultPolicy"
+          :global-label="editorLabel(selectedDefaultPolicy)"
+          :inheriting="availableMonitoredChats"
+          :disabled="busy || Boolean(savingKey) || configSaving"
+          @restore="restoreInheritance"
+        >
+          <template #default="{ scope, rule }">
+            <div class="switch-control default-switch">
+              <strong>{{ editorLabel(rule) }}</strong>
+              <ToggleSwitch
+                :model-value="Boolean(rule?.enabled)"
+                :label="
+                  currentCapabilityMeta.label + scopeNames[scope] + '允许'
+                "
+                :disabled="busy || Boolean(savingKey) || configSaving"
+                @update:model-value="
+                  applyPolicy(selectedCapability, scope, null, $event)
+                "
+              />
+            </div>
+          </template>
+        </PolicyDefaults>
 
         <details
           v-if="
@@ -1092,14 +1103,16 @@ onMounted(() => void loadAll());
                   class="restore"
                   :disabled="Boolean(savingKey) || configSaving"
                   :title="
-                    selectedDefaultPolicy?.enabled
-                      ? '恢复为默认允许'
-                      : '恢复为默认关闭'
+                    '恢复为' +
+                    editorLabel(
+                      policyLookup.resolve(rule.capability, 'chat', rule.chatId)
+                        .fallback,
+                    )
                   "
                   :aria-label="
                     chatNameById(rule.chatId, rule.chatDisplayName) + '恢复继承'
                   "
-                  @click="revertChatOverride(rule)"
+                  @click="restoreInheritance(rule)"
                 >
                   <RotateCcw :size="14" />恢复继承
                 </button>
@@ -1112,9 +1125,7 @@ onMounted(() => void loadAll());
               >聊天列表加载失败，请刷新重试。</template
             >
             <template v-else-if="inheritedMonitoredCount">
-              {{ inheritedMonitoredCount }} 个已监听聊天继承默认策略（{{
-                selectedDefaultPolicy?.enabled ? "允许" : "关闭"
-              }}）
+              {{ inheritedMonitoredCount }} 个已监听聊天继承默认策略。
             </template>
             <template v-else-if="chats.some((chat) => chat.enabled)"
               >所有已监听聊天均已单独设置。</template
@@ -1127,116 +1138,49 @@ onMounted(() => void loadAll());
       </div>
     </div>
 
-    <div v-else class="matrix-view">
-      <div class="matrix-toolbar">
-        <p>
-          {{ matrixChats.length }} 个聊天 ·
-          点击单元格修改策略，未监听时授权暂不生效。
-        </p>
-        <label
-          ><input
-            v-model="showAllChatsInMatrix"
-            type="checkbox"
-          />显示全部聊天</label
-        >
-      </div>
-      <div
-        class="matrix-scroll"
-        tabindex="0"
-        role="region"
-        aria-label="聊天生效矩阵，可滚动"
-      >
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">聊天范围</th>
-              <th v-for="cap in CAPABILITIES" :key="cap.key" scope="col">
-                <span class="column-title"
-                  ><component :is="cap.icon" :size="15" />{{ cap.label }}</span
-                >
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in matrixRows"
-              :key="row.chat?.id ?? 'default'"
-              :class="{ 'default-row': !row.chat }"
-            >
-              <th scope="row">
-                <strong :title="row.name">{{ row.name }}</strong>
-                <small>{{
-                  !row.chat
-                    ? "全部聊天"
-                    : row.chat.enabled
-                      ? "已监听"
-                      : "未监听"
-                }}</small>
-              </th>
-              <td v-for="cell in row.cells" :key="cell.key">
-                <button
-                  type="button"
-                  class="matrix-cell"
-                  :disabled="Boolean(savingKey) || configSaving"
-                  :class="['tone-' + cell.tone, { inherited: cell.inherited }]"
-                  :aria-label="[row.name, cell.label, cell.text].join(' · ')"
-                  @click="
-                    openCellDialog(
-                      cell.key,
-                      row.chat ? 'chat' : 'all',
-                      row.chat?.id ?? null,
-                    )
-                  "
-                >
-                  <CornerDownRight v-if="cell.inherited" :size="14" />
-                  <Check v-else-if="cell.tone === 'allow'" :size="15" />
-                  <X v-else-if="cell.tone === 'deny'" :size="15" />
-                  <Minus v-else :size="15" />
-                  {{ cell.text }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-if="chatsUnavailable" class="empty-cell">
-        聊天列表加载失败，请刷新重试。
-      </p>
-      <p v-else-if="!matrixChats.length" class="empty-cell">
-        {{
-          chats.length
-            ? "暂无已监听或单独设置的聊天。勾选「显示全部聊天」查看未监听聊天。"
-            : "尚无聊天，可以先设置默认策略。"
-        }}
-      </p>
-    </div>
+    <AuthorizationMatrix
+      v-else
+      :columns="CAPABILITIES"
+      :chats="sortedChats"
+      :overridden-ids="policyLookup.overriddenIds"
+      :value-for="matrixValue"
+      :disabled="busy || Boolean(savingKey) || configSaving"
+      :unavailable="chatsUnavailable"
+      @edit="openCellDialog"
+    />
 
     <!-- Matrix Cell Editor Dialog -->
     <AdminFormDialog
       v-if="cellDialogOpen && cellDialogForm"
       :sensitive-required="true"
       :title="`${capabilityMap.get(cellDialogForm.capability)?.label ?? ''} · ${
-        cellDialogForm.chatScope === 'all'
-          ? '默认策略（全部聊天）'
-          : chatNameById(cellDialogForm.chatId)
+        cellDialogForm.chatScope === 'chat'
+          ? chatNameById(cellDialogForm.chatId)
+          : scopeNames[cellDialogForm.chatScope]
       }`"
       :busy="cellDialogBusy"
       :draft="cellDialogForm"
       @close="cellDialogOpen = false"
     >
+      <PolicySource
+        v-if="editorPolicy"
+        :policy="editorPolicy"
+        :current="editorLabel(editorPolicy.effective)"
+        :fallback="editorLabel(editorPolicy.fallback)"
+      />
       <div class="cell-editor">
         <div class="switch-row">
           <div>
             <strong>{{
               cellDialogForm.chatScope === "chat"
                 ? "允许该聊天使用此能力"
-                : "默认允许全部聊天"
+                : "默认允许该类型的聊天"
             }}</strong>
             <small>
               {{
                 cellDialogForm.chatScope === "chat"
                   ? "关闭后将作为「明确拒绝」覆盖规则生效，不会回退到默认策略。"
-                  : "开启后未单独覆盖的已监听聊天将自动具备该能力。"
+                  : "保存后独立设置该类型的默认策略，不影响已有聊天覆盖。"
               }}
             </small>
           </div>
@@ -1246,16 +1190,13 @@ onMounted(() => void loadAll());
 
       <template #actions>
         <button
-          v-if="
-            cellDialogForm.chatScope === 'chat' &&
-            cellDialogForm.hasExistingRule
-          "
+          v-if="cellDialogForm.hasExistingRule"
           type="button"
           class="button secondary"
           :disabled="cellDialogBusy"
           @click="deleteCellDialogRule"
         >
-          恢复继承默认
+          恢复继承
         </button>
         <button
           type="button"
@@ -1336,8 +1277,7 @@ onMounted(() => void loadAll());
   gap: var(--bubblepilot-space-2);
 }
 .rail-item,
-.scope-card,
-.matrix-scroll {
+.scope-card {
   border: 1px solid var(--bubblepilot-line);
   background: var(--bubblepilot-surface);
   border-radius: var(--bubblepilot-radius-sm);
@@ -1369,11 +1309,6 @@ onMounted(() => void loadAll());
 .switch-control,
 .restore,
 .inherit-footnote,
-.matrix-toolbar,
-.matrix-toolbar label,
-.column-title,
-.matrix-cell,
-.default-policy,
 .override-row,
 .override-controls,
 .quiet-head,
@@ -1386,12 +1321,10 @@ onMounted(() => void loadAll());
 }
 .rail-status,
 .stage-head,
-.default-policy,
 .override-row,
 .quiet-head,
 .quiet-row,
 .param-actions,
-.matrix-toolbar,
 .switch-row {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -1402,8 +1335,7 @@ p,
 .switch-control,
 .restore,
 .param-actions small,
-.switch-row small,
-.matrix-toolbar label {
+.switch-row small {
   font-size: var(--bubblepilot-text-sm);
   color: var(--bubblepilot-muted);
 }
@@ -1505,8 +1437,7 @@ h4 + p {
 .chat-name {
   overflow-wrap: anywhere;
 }
-.chat-name small,
-.matrix-scroll small {
+.chat-name small {
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
   font-weight: 500;
@@ -1620,101 +1551,16 @@ h4 + p {
   width: 36px;
   height: 36px;
 }
-.matrix-toolbar {
-  margin-bottom: var(--bubblepilot-space-3);
+.default-switch {
+  justify-content: flex-end;
 }
-.matrix-toolbar label {
-  cursor: pointer;
-}
-.matrix-scroll {
-  padding: 0;
-  max-height: 62vh;
-  overflow: auto;
-  scroll-padding: 54px 0 0 clamp(110px, 26vw, 240px);
-}
-.matrix-scroll table {
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
-  min-width: 660px;
-}
-.matrix-scroll th,
-.matrix-scroll td {
-  padding: var(--bubblepilot-space-2);
-  text-align: center;
-  font-size: var(--bubblepilot-text-sm);
-  text-transform: none;
-}
-.matrix-scroll th {
-  position: sticky;
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-}
-.matrix-scroll thead th {
-  top: 0;
-  z-index: 2;
-  background: var(--bubblepilot-surface-subtle);
-  padding-block: var(--bubblepilot-space-4);
-}
-.matrix-scroll tr > th:first-child {
-  left: 0;
-  width: clamp(110px, 26vw, 240px);
-  text-align: left;
-  padding-inline: var(--bubblepilot-space-3);
-  overflow-wrap: anywhere;
-  border-right: 1px solid var(--bubblepilot-line);
-}
-.matrix-scroll thead th:first-child {
-  z-index: 3;
-}
-.matrix-scroll tbody th {
-  z-index: 1;
-}
-.matrix-scroll th strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.matrix-scroll small {
-  display: block;
-  margin-top: var(--bubblepilot-space-1);
-}
-.matrix-scroll .default-row > * {
-  background: color-mix(
-    in srgb,
-    var(--bubblepilot-accent) 4%,
-    var(--bubblepilot-surface)
-  );
-}
-.column-title,
-.matrix-cell {
-  justify-content: center;
-}
-.matrix-cell {
-  border-width: 1px;
-  border-style: solid;
-  width: 100%;
-  min-height: 40px;
-  border-radius: 11px;
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
-  cursor: pointer;
+.rail-status {
+  justify-content: flex-start;
   gap: var(--bubblepilot-space-1);
 }
-.tone-off {
-  color: var(--bubblepilot-neutral);
-  background: var(--bubblepilot-neutral-bg);
-  border-color: var(--bubblepilot-neutral-line);
-}
-.inherited {
-  background: transparent;
-  border-style: dashed;
-  font-weight: 500;
-}
-.matrix-cell:hover {
-  border-color: var(--bubblepilot-accent);
-  border-style: solid;
+.rail-status small {
+  margin-left: auto;
+  font-size: var(--bubblepilot-text-xs);
 }
 .switch-row {
   flex-wrap: nowrap;
@@ -1724,8 +1570,7 @@ h4 + p {
   margin-bottom: var(--bubblepilot-space-1);
 }
 button:focus-visible,
-summary:focus-visible,
-.matrix-scroll:focus-visible {
+summary:focus-visible {
   outline: 2px solid var(--bubblepilot-accent);
   outline-offset: 2px;
 }
@@ -1786,25 +1631,6 @@ summary:focus-visible,
   .quiet-times {
     max-width: none;
   }
-  .matrix-scroll table {
-    min-width: 554px;
-  }
-
-  .default-policy {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .default-policy > div:first-child {
-    display: contents;
-  }
-  .default-policy p {
-    grid-row: 2;
-    grid-column: 1/-1;
-    margin: 0;
-  }
-  .default-policy .switch-control {
-    justify-self: end;
-  }
   .three-col {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1815,9 +1641,8 @@ summary:focus-visible,
   .override-controls {
     gap: var(--bubblepilot-space-2);
   }
-  .matrix-scroll th,
-  .matrix-scroll td {
-    padding-inline: var(--bubblepilot-space-1);
+  .rail-status small {
+    width: 100%;
   }
 }
 </style>

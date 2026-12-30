@@ -1,6 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { Plus, RotateCcw, ShieldCheck, SlidersVertical } from "@lucide/vue";
+import AuthorizationMatrix from "./AuthorizationMatrix.vue";
+import PolicyDefaults from "./PolicyDefaults.vue";
+import PolicySource from "./PolicySource.vue";
+import {
+  policyIndex,
+  scopeNames,
+  chatTypes,
+  chatLabel,
+  type ChatScope,
+  type ChatSummary,
+  type MatrixValue,
+} from "../utils/authorization";
 import AuthorizationToolbar from "./AuthorizationToolbar.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
@@ -9,7 +21,6 @@ import { apiAllPages, apiRequest, errorMessage } from "../services/api";
 import { useSessionStore } from "../stores/session";
 
 type ToolRiskTier = "read" | "write" | "destructive";
-type ChatScope = "all" | "chat";
 type ViewMode = "by-plugin" | "matrix";
 type PresetKey = "off" | "deny" | "enabled" | "read" | "write" | "destructive";
 
@@ -24,15 +35,6 @@ interface WorkflowSummary {
   id: string;
   name: string;
   status: string;
-}
-
-interface ChatSummary {
-  id: string;
-  displayName: string | null;
-  providerChatId: string;
-  type: string;
-  enabled: boolean;
-  messageCount: number;
 }
 
 interface ApprovedTool {
@@ -121,12 +123,12 @@ const rules = ref<AuthorizationRule[]>([]);
 const plugins = ref<PluginSummary[]>([]);
 const workflows = ref<WorkflowSummary[]>([]);
 const chats = ref<ChatSummary[]>([]);
+const chatsUnavailable = ref(false);
 const pluginDetails = ref<Record<string, PluginDetail>>({});
 
 const selectedWorkflowId = ref(props.workflowId ?? "");
 const selectedPluginId = ref("");
 const viewMode = ref<ViewMode>("by-plugin");
-const showAllChatsInMatrix = ref(false);
 
 const newOverrideChatId = ref("");
 const newOverridePreset = ref<PresetKey>("read");
@@ -148,7 +150,7 @@ function effectiveToolRisk(
   return "write";
 }
 
-function pluginActiveTools(pluginId: string) {
+function activeToolsFor(pluginId: string) {
   const detail = pluginDetails.value[pluginId];
   if (!detail) return [];
   const disabled = new Set(detail.config.disabledTools ?? []);
@@ -167,6 +169,12 @@ function pluginActiveTools(pluginId: string) {
     .filter((tool) => !tool.disabled);
 }
 
+const activeTools = computed(
+  () => new Map(plugins.value.map((p) => [p.id, activeToolsFor(p.id)])),
+);
+function pluginActiveTools(pluginId: string) {
+  return activeTools.value.get(pluginId) ?? [];
+}
 function pluginTierCounts(pluginId: string): TierCounts {
   const counts: TierCounts = { read: 0, write: 0, destructive: 0, total: 0 };
   for (const tool of pluginActiveTools(pluginId)) {
@@ -179,7 +187,7 @@ function pluginTierCounts(pluginId: string): TierCounts {
 function presetOptionsFor(pluginId: string, scope: ChatScope): PresetOption[] {
   const counts = pluginTierCounts(pluginId);
   const first: PresetOption =
-    scope === "all"
+    scope !== "chat"
       ? { key: "off", label: "未授权", tone: "neutral" }
       : { key: "deny", label: "明确拒绝", tone: "danger" };
 
@@ -189,19 +197,24 @@ function presetOptionsFor(pluginId: string, scope: ChatScope): PresetOption[] {
 
   const options: PresetOption[] = [first];
   if (counts.read > 0) {
-    options.push({ key: "read", label: "仅只读", tone: "read" });
+    options.push({ key: "read", label: "只读", tone: "read" });
   }
   if (counts.write > 0) {
     options.push({
       key: "write",
-      label: counts.read > 0 ? "读 + 写" : "写入",
+      label: counts.read > 0 ? "读写" : "写入",
       tone: "write",
     });
   }
   if (counts.destructive > 0) {
     options.push({
       key: "destructive",
-      label: counts.read > 0 || counts.write > 0 ? "全权限（含高危）" : "高危",
+      label:
+        counts.read > 0 || counts.write > 0
+          ? scope === "chat"
+            ? "全权限（含高危）"
+            : "全权限"
+          : "高危",
       tone: "destructive",
     });
   }
@@ -227,7 +240,8 @@ function ruleMatchesPreset(
     return "custom";
   }
   const counts = pluginTierCounts(pluginId);
-  if (counts.total === 0) return "enabled";
+  if (counts.total === 0)
+    return rule.allowRead ? "enabled" : scope === "chat" ? "deny" : "off";
 
   const hasRead = counts.read > 0 && rule.allowRead;
   const hasWrite = counts.write > 0 && rule.allowWrite;
@@ -266,15 +280,7 @@ function presetPayload(
       allowDestructive: false,
     };
   }
-  if (preset === "enabled") {
-    return {
-      enabled: true,
-      allowRead: true,
-      allowWrite: false,
-      allowDestructive: false,
-    };
-  }
-  if (preset === "read") {
+  if (preset === "enabled" || preset === "read") {
     return {
       enabled: true,
       allowRead: true,
@@ -292,7 +298,7 @@ function presetPayload(
   }
   return {
     enabled: true,
-    allowRead: counts.read > 0 || true,
+    allowRead: true,
     allowWrite: counts.write > 0,
     allowDestructive: true,
   };
@@ -318,36 +324,36 @@ function effectiveSummary(
   }
   const hasCustom =
     rule.extraAllowedTools.length > 0 || rule.excludedTools.length > 0;
-  const counts = pluginTierCounts(pluginId);
-  if (counts.total === 0) {
-    return { label: "已启用", tone: "read", hasCustom };
+  const tiers = tricolorFor(rule, pluginId);
+  if (!tiers.totalTools) {
+    if (pluginDetails.value[pluginId]?.config.tools.length)
+      return { label: "无可用工具", tone: "none", hasCustom };
+    return rule.allowRead
+      ? { label: "允许", tone: "read", hasCustom }
+      : { label: "未授权", tone: "none", hasCustom };
   }
-  const effRead = counts.read > 0 && rule.allowRead;
-  const effWrite = counts.write > 0 && rule.allowWrite;
-  const effDest = counts.destructive > 0 && rule.allowDestructive;
-
-  if (effDest) {
-    const label = effRead || effWrite ? "含高危" : "仅高危";
-    return { label, tone: "destructive", hasCustom };
-  }
-  if (effWrite) {
-    return {
-      label: effRead ? "读 + 写" : "写入",
-      tone: "write",
-      hasCustom,
-    };
-  }
-  if (effRead) {
-    return { label: "仅只读", tone: "read", hasCustom };
-  }
-  if (rule.extraAllowedTools.length > 0) {
-    return {
-      label: `微调(${rule.extraAllowedTools.length})`,
-      tone: "write",
-      hasCustom: true,
-    };
-  }
-  return { label: "无可用工具", tone: "none", hasCustom };
+  const labels = [
+    tiers.read && "读",
+    tiers.write && "写",
+    tiers.destructive && "高危",
+  ].filter(Boolean);
+  const label =
+    labels.length === 3
+      ? "全权限"
+      : labels.length === 1 && tiers.read
+        ? "只读"
+        : labels.join(" + ") || "无可用工具";
+  return {
+    label,
+    tone: tiers.destructive
+      ? "destructive"
+      : tiers.write
+        ? "write"
+        : tiers.read
+          ? "read"
+          : "none",
+    hasCustom,
+  };
 }
 
 const sortedChats = computed(() =>
@@ -367,11 +373,6 @@ const pluginMap = computed(
   () => new Map(plugins.value.map((plugin) => [plugin.id, plugin])),
 );
 
-function chatLabel(chat: ChatSummary): string {
-  const base = chat.displayName?.trim() || chat.providerChatId;
-  return chat.type === "group" ? base : `${base}（私聊）`;
-}
-
 function chatNameById(chatId: string | null, fallback?: string | null): string {
   if (!chatId) return "未知聊天";
   const found = chatMap.value.get(chatId);
@@ -387,20 +388,13 @@ const workflowRules = computed(() =>
   rules.value.filter((rule) => rule.workflowId === selectedWorkflowId.value),
 );
 
-function findRule(
-  pluginId: string,
-  scope: ChatScope,
-  chatId: string | null = null,
-): AuthorizationRule | null {
-  return (
-    workflowRules.value.find(
-      (r) =>
-        r.pluginId === pluginId &&
-        r.chatScope === scope &&
-        (scope === "all" ? r.chatId === null : r.chatId === chatId),
-    ) ?? null
-  );
-}
+const index = computed(() =>
+  policyIndex(workflowRules.value, (r) => r.pluginId, chatMap.value),
+);
+const defaults = computed(() => ({
+  group: index.value.resolve(selectedPluginId.value, "group"),
+  direct: index.value.resolve(selectedPluginId.value, "direct"),
+}));
 
 function pluginRulesInWorkflow(pluginId: string) {
   return workflowRules.value.filter((r) => r.pluginId === pluginId);
@@ -411,7 +405,9 @@ const selectedPlugin = computed(
 );
 
 const selectedDefaultRule = computed(() =>
-  selectedPluginId.value ? findRule(selectedPluginId.value, "all") : null,
+  selectedPluginId.value
+    ? index.value.find(selectedPluginId.value, "all")
+    : null,
 );
 
 const selectedChatOverrides = computed(() =>
@@ -454,18 +450,6 @@ const availableOtherChats = computed(() =>
 const inheritedMonitoredCount = computed(
   () => availableMonitoredChats.value.length,
 );
-
-const matrixChats = computed(() => {
-  const overriddenAny = new Set(
-    workflowRules.value
-      .filter((r) => r.chatScope === "chat" && r.chatId)
-      .map((r) => r.chatId as string),
-  );
-  if (showAllChatsInMatrix.value) return sortedChats.value;
-  return sortedChats.value.filter(
-    (chat) => chat.enabled || overriddenAny.has(chat.id),
-  );
-});
 
 interface TricolorState {
   read: boolean;
@@ -522,6 +506,22 @@ function effectiveTricolor(
   return state;
 }
 
+const tricolorByRule = computed(
+  () =>
+    new Map(
+      workflowRules.value.map((rule) => [
+        rule.id,
+        effectiveTricolor(rule, rule.pluginId),
+      ]),
+    ),
+);
+function tricolorFor(rule: AuthorizationRule | null, pluginId: string) {
+  return (
+    (rule && tricolorByRule.value.get(rule.id)) ??
+    effectiveTricolor(rule, pluginId)
+  );
+}
+
 function tricolorTooltip(
   tri: TricolorState,
   summary: { label: string },
@@ -536,47 +536,63 @@ function tricolorTooltip(
   return `${modeLabel} · 已放行 ${parts.join(" / ")}（共 ${tri.totalAllowed}/${tri.totalTools} 个工具）`;
 }
 
-function matrixCellState(pluginId: string, chatId: string | null) {
-  if (chatId === null) {
-    const allRule = findRule(pluginId, "all");
-    const summary = effectiveSummary(allRule, pluginId);
-    const tricolor = effectiveTricolor(allRule, pluginId);
-    return {
-      rule: allRule,
-      isOverride: false,
-      isInherited: false,
-      summary,
-      tricolor,
-      hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
-      tooltip: tricolorTooltip(tricolor, summary, "默认策略"),
-    };
-  }
-  const chatRule = findRule(pluginId, "chat", chatId);
-  if (chatRule) {
-    const summary = effectiveSummary(chatRule, pluginId);
-    const tricolor = effectiveTricolor(chatRule, pluginId);
-    return {
-      rule: chatRule,
-      isOverride: true,
-      isInherited: false,
-      summary,
-      tricolor,
-      hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
-      tooltip: tricolorTooltip(tricolor, summary, "指定聊天覆盖"),
-    };
-  }
-  const allRule = findRule(pluginId, "all");
-  const summary = effectiveSummary(allRule, pluginId);
-  const tricolor = effectiveTricolor(allRule, pluginId);
+const pluginColumns = computed(() =>
+  plugins.value.map((plugin) => ({
+    key: plugin.id,
+    label: shortPluginName(plugin.name),
+    hint: plugin.enabled ? tierSummaryText(plugin.id) : "插件已停用",
+    defaults: chatTypes.map((type) => ({
+      type,
+      ...effectiveSummary(
+        index.value.resolve(plugin.id, type).effective,
+        plugin.id,
+      ),
+    })),
+    count: pluginRulesInWorkflow(plugin.id).filter(
+      (rule) => rule.chatScope === "chat",
+    ).length,
+  })),
+);
+
+function matrixValue(
+  pluginId: string,
+  scope: ChatScope,
+  chatId: string | null,
+): MatrixValue {
+  const { own, effective, source, viaGlobal } = index.value.resolve(
+    pluginId,
+    scope,
+    chatId,
+  );
+  const summary = effectiveSummary(effective, pluginId);
   return {
-    rule: allRule,
-    isOverride: false,
-    isInherited: Boolean(allRule?.enabled),
-    summary,
-    tricolor,
-    hasFlavors: tricolor.read || tricolor.write || tricolor.destructive,
-    tooltip: tricolorTooltip(tricolor, summary, "继承默认"),
+    label: summary.label,
+    tone:
+      summary.tone === "read"
+        ? "allow"
+        : summary.tone === "none"
+          ? "off"
+          : summary.tone,
+    source,
+    independent: Boolean(own),
+    viaGlobal,
+    custom: summary.hasCustom,
+    detail: tricolorTooltip(tricolorFor(effective, pluginId), summary, source),
   };
+}
+const editorPolicy = computed(() => {
+  const form = fineTuneForm.value;
+  return (
+    form && index.value.resolve(form.pluginId, form.chatScope, form.chatId)
+  );
+});
+function editorLabel(rule: AuthorizationRule | null) {
+  const id = fineTuneForm.value?.pluginId ?? selectedPluginId.value;
+  const summary = effectiveSummary(rule, id);
+  return summary.label + (summary.hasCustom ? " · 已微调" : "");
+}
+function customCount(rule: AuthorizationRule | null) {
+  return rule ? rule.extraAllowedTools.length + rule.excludedTools.length : 0;
 }
 
 function tierSummaryText(pluginId: string): string {
@@ -597,12 +613,13 @@ async function loadAll() {
       apiRequest<AuthorizationRule[]>("/api/v1/plugin-authorizations"),
       apiRequest<PluginSummary[]>("/api/v1/plugins"),
       apiRequest<WorkflowSummary[]>("/api/v1/workflows"),
-      apiAllPages<ChatSummary>("/api/v1/chats?limit=100").catch(() => []),
+      apiAllPages<ChatSummary>("/api/v1/chats?limit=100").catch(() => null),
     ]);
     rules.value = ruleList;
     plugins.value = pluginList;
     workflows.value = workflowList;
-    chats.value = chatList;
+    chatsUnavailable.value = chatList === null;
+    chats.value = chatList ?? [];
 
     if (props.workflowId) {
       selectedWorkflowId.value = props.workflowId;
@@ -662,6 +679,10 @@ watch(
   },
 );
 
+watch(selectedWorkflowId, () => {
+  fineTuneOpen.value = false;
+  fineTuneForm.value = null;
+});
 watch([selectedWorkflowId, selectedPluginId], () => {
   newOverrideChatId.value = "";
 });
@@ -692,8 +713,8 @@ async function applyPreset(
   error.value = "";
   notice.value = "";
   try {
-    const existing = findRule(pluginId, scope, chatId);
     if (scope === "all" && preset === "off") {
+      const existing = index.value.find(pluginId, scope, chatId);
       if (existing) {
         await apiRequest(`/api/v1/plugin-authorizations/${existing.id}`, {
           method: "DELETE",
@@ -721,8 +742,7 @@ async function applyPreset(
       }),
     });
     await refreshRulesOnly();
-    notice.value =
-      scope === "all" ? "默认策略已更新。" : "指定聊天覆盖策略已更新。";
+    notice.value = scopeNames[scope] + "已更新。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -731,7 +751,8 @@ async function applyPreset(
 }
 
 async function addChatOverride() {
-  if (!selectedPluginId.value || !newOverrideChatId.value) return;
+  if (!selectedPluginId.value || !newOverrideChatId.value || !ensureUnlocked())
+    return;
   const targetChatId = newOverrideChatId.value;
   await applyPreset(
     selectedPluginId.value,
@@ -744,11 +765,11 @@ async function addChatOverride() {
   }
 }
 
-async function revertChatOverride(rule: AuthorizationRule) {
+async function restoreInheritance(rule: AuthorizationRule) {
   if (savingKey.value) return;
   if (!ensureUnlocked()) return;
 
-  const key = `${rule.pluginId}:chat:${rule.chatId ?? ""}`;
+  const key = `${rule.pluginId}:${rule.chatScope}:${rule.chatId ?? ""}`;
   savingKey.value = key;
   error.value = "";
   notice.value = "";
@@ -757,7 +778,10 @@ async function revertChatOverride(rule: AuthorizationRule) {
       method: "DELETE",
     });
     await refreshRulesOnly();
-    notice.value = `已移除「${chatNameById(rule.chatId, rule.chatDisplayName)}」的覆盖规则，现自动继承默认策略。`;
+    notice.value =
+      rule.chatScope === "chat"
+        ? "已恢复继承默认策略。"
+        : scopeNames[rule.chatScope] + "已恢复继承全局兜底。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -771,10 +795,11 @@ function openFineTune(
   chatId: string | null,
 ) {
   if (!selectedWorkflowId.value) return;
-  const existing = findRule(pluginId, scope, chatId);
-  const inherited =
-    !existing && scope === "chat" ? findRule(pluginId, "all") : null;
-  const seed = existing ?? inherited;
+  const { own: existing, effective: seed } = index.value.resolve(
+    pluginId,
+    scope,
+    chatId,
+  );
   const counts = pluginTierCounts(pluginId);
 
   fineTuneForm.value = {
@@ -789,7 +814,7 @@ function openFineTune(
     allowDestructive: seed ? seed.allowDestructive : false,
     extraAllowedTools: seed ? [...seed.extraAllowedTools] : [],
     excludedTools: seed ? [...seed.excludedTools] : [],
-    enabled: seed ? seed.enabled : true,
+    enabled: seed?.enabled ?? false,
   };
   fineTuneOpen.value = true;
 }
@@ -852,7 +877,7 @@ const fineTuneAllowedCount = computed(() => {
 
 async function saveFineTune() {
   const f = fineTuneForm.value;
-  if (!f || fineTuneBusy.value) return;
+  if (!f || fineTuneBusy.value || !ensureUnlocked()) return;
   fineTuneBusy.value = true;
   error.value = "";
   notice.value = "";
@@ -864,7 +889,10 @@ async function saveFineTune() {
         workflowId: f.workflowId,
         chatScope: f.chatScope,
         chatId: f.chatScope === "chat" ? f.chatId : null,
-        allowRead: f.allowRead,
+        allowRead:
+          pluginDetails.value[f.pluginId]?.config.tools.length === 0
+            ? f.enabled
+            : f.allowRead,
         allowWrite: f.allowWrite,
         allowDestructive: f.allowDestructive,
         extraAllowedTools: f.extraAllowedTools,
@@ -884,7 +912,7 @@ async function saveFineTune() {
 
 async function deleteFineTuneRule() {
   const f = fineTuneForm.value;
-  if (!f?.existingRuleId || fineTuneBusy.value) return;
+  if (!f?.existingRuleId || fineTuneBusy.value || !ensureUnlocked()) return;
   fineTuneBusy.value = true;
   error.value = "";
   notice.value = "";
@@ -895,9 +923,7 @@ async function deleteFineTuneRule() {
     fineTuneOpen.value = false;
     await refreshRulesOnly();
     notice.value =
-      f.chatScope === "chat"
-        ? "已恢复继承默认策略。"
-        : "已移除该默认授权策略。";
+      f.chatScope === "all" ? "已清除全局兜底授权。" : "已恢复继承。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -969,48 +995,34 @@ onMounted(() => void loadAll());
     <div v-else-if="viewMode === 'by-plugin'" class="workbench">
       <aside class="plugin-rail" aria-label="插件列表">
         <button
-          v-for="plugin in plugins"
-          :key="plugin.id"
+          v-for="plugin in pluginColumns"
+          :key="plugin.key"
           type="button"
           class="rail-item"
-          :class="{ active: plugin.id === selectedPluginId }"
-          :aria-pressed="plugin.id === selectedPluginId"
-          @click="selectedPluginId = plugin.id"
+          :class="{ active: plugin.key === selectedPluginId }"
+          :aria-pressed="plugin.key === selectedPluginId"
+          @click="selectedPluginId = plugin.key"
         >
-          <span class="rail-item-top">
-            <strong class="rail-name">{{
-              shortPluginName(plugin.name)
-            }}</strong>
-            <span v-if="!plugin.enabled" class="mini-badge tone-danger"
+          <span class="rail-item-top"
+            ><strong class="rail-name" :title="plugin.label">{{
+              plugin.label
+            }}</strong
+            ><small>{{ plugin.count }} 个覆盖</small></span
+          >
+          <span class="rail-item-sub">
+            <span
+              v-if="!pluginMap.get(plugin.key)?.enabled"
+              class="mini-badge tone-danger"
               >停用</span
             >
             <span
-              v-else
+              v-for="item in plugin.defaults"
+              :key="item.type"
               class="mini-badge"
-              :class="`tone-${effectiveSummary(findRule(plugin.id, 'all'), plugin.id).tone}`"
+              :class="'tone-' + item.tone"
+              >{{ item.type === "group" ? "群" : "私" }} {{ item.label
+              }}{{ item.hasCustom ? " · 微调" : "" }}</span
             >
-              {{
-                effectiveSummary(findRule(plugin.id, "all"), plugin.id).label
-              }}
-            </span>
-          </span>
-          <span class="rail-item-sub">
-            <span>{{ tierSummaryText(plugin.id) }}</span>
-            <span
-              v-if="
-                pluginRulesInWorkflow(plugin.id).filter(
-                  (r) => r.chatScope === 'chat',
-                ).length
-              "
-              class="override-count"
-            >
-              +{{
-                pluginRulesInWorkflow(plugin.id).filter(
-                  (r) => r.chatScope === "chat",
-                ).length
-              }}
-              聊天覆盖
-            </span>
           </span>
         </button>
       </aside>
@@ -1026,7 +1038,10 @@ onMounted(() => void loadAll());
               >
             </div>
             <p class="stage-sub">
-              能力分布：{{ tierSummaryText(selectedPlugin.id) }}
+              能力分布：{{ tierSummaryText(selectedPlugin.id)
+              }}<template v-if="pluginTierCounts(selectedPlugin.id).destructive"
+                >（全权限含高危工具）</template
+              >
               <template v-if="selectedPlugin.metadata?.description">
                 · {{ selectedPlugin.metadata.description }}
               </template>
@@ -1034,66 +1049,70 @@ onMounted(() => void loadAll());
           </div>
         </header>
 
-        <!-- Default Rule Block -->
-        <section class="scope-card">
-          <div class="scope-card-head">
-            <div>
-              <h4>默认策略（全部聊天）</h4>
-              <small>未单独配置覆盖规则的聊天均继承此默认权限。</small>
-            </div>
-            <button
-              type="button"
-              class="button secondary tiny"
-              :disabled="Boolean(savingKey)"
-              @click="openFineTune(selectedPlugin.id, 'all', null)"
+        <PolicyDefaults
+          :rows="defaults"
+          :global-rule="selectedDefaultRule"
+          :global-label="
+            effectiveSummary(selectedDefaultRule, selectedPlugin.id).label
+          "
+          :inheriting="availableMonitoredChats"
+          :disabled="busy || Boolean(savingKey)"
+          @restore="restoreInheritance"
+        >
+          <template #default="{ scope, rule }">
+            <div
+              class="preset-group defaults-presets"
+              role="group"
+              :aria-label="scopeNames[scope]"
             >
-              <SlidersVertical :size="14" />单工具微调
-            </button>
-          </div>
-
-          <div class="preset-row">
-            <div class="preset-group" role="group" aria-label="默认权限级别">
               <button
-                v-for="opt in presetOptionsFor(selectedPlugin.id, 'all')"
+                v-for="opt in presetOptionsFor(selectedPluginId, scope)"
                 :key="opt.key"
+                :title="opt.key === 'destructive' ? '包含高危工具' : opt.label"
                 type="button"
                 class="preset-btn"
                 :class="[
-                  `tone-${opt.tone}`,
+                  'tone-' + opt.tone,
                   {
                     active:
-                      ruleMatchesPreset(
-                        selectedDefaultRule,
-                        selectedPlugin.id,
-                        'all',
-                      ) === opt.key,
+                      ruleMatchesPreset(rule, selectedPluginId, scope) ===
+                      opt.key,
                   },
                 ]"
-                :disabled="Boolean(savingKey)"
-                @click="applyPreset(selectedPlugin.id, 'all', null, opt.key)"
+                :aria-pressed="
+                  ruleMatchesPreset(rule, selectedPluginId, scope) === opt.key
+                "
+                :disabled="busy || Boolean(savingKey)"
+                @click="applyPreset(selectedPluginId, scope, null, opt.key)"
               >
                 {{ opt.label }}
               </button>
             </div>
-            <span
+            <small
               v-if="
-                ruleMatchesPreset(
-                  selectedDefaultRule,
-                  selectedPlugin.id,
-                  'all',
-                ) === 'custom'
+                ruleMatchesPreset(rule, selectedPluginId, scope) === 'custom'
               "
-              class="mini-badge tone-write"
-              >已自定义微调</span
+              class="custom-label"
+              >{{ effectiveSummary(rule, selectedPluginId).label }} ·
+              {{
+                customCount(rule)
+                  ? "已微调 " + customCount(rule) + " 项"
+                  : "自定义分层"
+              }}</small
             >
-            <span
-              v-if="savingKey === `${selectedPlugin.id}:all:all`"
-              class="saving-hint"
-              >保存中…</span
+          </template>
+          <template #actions="{ scope }">
+            <button
+              type="button"
+              class="tune-link"
+              :disabled="busy || Boolean(savingKey)"
+              :aria-label="scopeNames[scope] + '单工具微调'"
+              @click="openFineTune(selectedPluginId, scope, null)"
             >
-          </div>
-        </section>
-
+              <SlidersVertical :size="14" />微调
+            </button>
+          </template>
+        </PolicyDefaults>
         <!-- Chat Overrides Block -->
         <section class="scope-card">
           <div class="scope-card-head">
@@ -1220,10 +1239,10 @@ onMounted(() => void loadAll());
                   </button>
                   <button
                     type="button"
-                    class="button danger-ghost tiny"
+                    class="button secondary tiny"
                     :disabled="Boolean(savingKey)"
                     title="删除覆盖并恢复继承默认策略"
-                    @click="revertChatOverride(rule)"
+                    @click="restoreInheritance(rule)"
                   >
                     <RotateCcw :size="13" />恢复继承
                   </button>
@@ -1233,205 +1252,51 @@ onMounted(() => void loadAll());
           </div>
 
           <p class="inherit-footnote">
-            <template v-if="inheritedMonitoredCount > 0">
-              其余
-              {{ inheritedMonitoredCount }} 个已监听聊天自动继承默认策略（{{
-                effectiveSummary(selectedDefaultRule, selectedPlugin.id).label
-              }}）。
-            </template>
-            <template v-else-if="!selectedChatOverrides.length">
-              尚未添加指定聊天覆盖，所有聊天均按上方默认策略执行。
-            </template>
+            <template v-if="chatsUnavailable"
+              >聊天列表加载失败，请刷新重试。</template
+            >
+            <template v-else
+              >{{
+                inheritedMonitoredCount
+              }}
+              个已监听聊天继承默认策略。</template
+            >
           </p>
         </section>
       </div>
     </div>
 
     <!-- VIEW 2: Chat × Plugin Effective Matrix -->
-    <div v-else class="matrix-view">
-      <div class="matrix-toolbar">
-        <span class="matrix-legend">
-          <span class="tricolor-bar legend-bar" aria-hidden="true">
-            <span class="flavor flavor-read">读</span>
-            <span class="flavor flavor-write">写</span>
-            <span class="flavor flavor-destructive">危</span>
-          </span>
-          <span class="matrix-tip">三色标识 = 已放行分层</span>
-          <span class="legend-chip is-override">实框 = 指定聊天覆盖</span>
-          <span class="legend-chip is-inherited">虚框 = 继承默认</span>
-          <span class="matrix-tip">点击单元格直接修改</span>
-        </span>
-        <label class="matrix-toggle">
-          <input v-model="showAllChatsInMatrix" type="checkbox" />
-          <span>显示未监听聊天</span>
-        </label>
-      </div>
-
-      <div
-        class="matrix-scroll"
-        tabindex="0"
-        role="region"
-        aria-label="插件授权矩阵，可滚动"
-      >
-        <table class="matrix-table">
-          <thead>
-            <tr>
-              <th class="sticky-col">聊天范围 \ 插件</th>
-              <th v-for="plugin in plugins" :key="plugin.id">
-                <div class="matrix-col-head">
-                  <strong>{{ shortPluginName(plugin.name) }}</strong>
-                  <small>{{
-                    plugin.enabled ? tierSummaryText(plugin.id) : "插件已停用"
-                  }}</small>
-                </div>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <!-- Default Row -->
-            <tr class="matrix-default-row">
-              <th class="sticky-col">
-                <strong>全部聊天（默认）</strong>
-                <small>未覆盖聊天继承此行</small>
-              </th>
-              <td v-for="plugin in plugins" :key="plugin.id">
-                <button
-                  type="button"
-                  class="matrix-cell is-default"
-                  :class="{
-                    'is-empty': !matrixCellState(plugin.id, null).hasFlavors,
-                  }"
-                  :title="matrixCellState(plugin.id, null).tooltip"
-                  @click="openFineTune(plugin.id, 'all', null)"
-                >
-                  <span
-                    v-if="matrixCellState(plugin.id, null).hasFlavors"
-                    class="tricolor-bar"
-                  >
-                    <span
-                      v-if="matrixCellState(plugin.id, null).tricolor.read"
-                      class="flavor flavor-read"
-                      >读</span
-                    >
-                    <span
-                      v-if="matrixCellState(plugin.id, null).tricolor.write"
-                      class="flavor flavor-write"
-                      >写</span
-                    >
-                    <span
-                      v-if="
-                        matrixCellState(plugin.id, null).tricolor.destructive
-                      "
-                      class="flavor flavor-destructive"
-                      >危</span
-                    >
-                  </span>
-                  <span v-else class="matrix-empty-label">{{
-                    matrixCellState(plugin.id, null).summary.label
-                  }}</span>
-                  <small
-                    v-if="matrixCellState(plugin.id, null).summary.hasCustom"
-                    class="matrix-sub"
-                    >微调</small
-                  >
-                </button>
-              </td>
-            </tr>
-
-            <!-- Chat Rows -->
-            <tr v-for="chat in matrixChats" :key="chat.id">
-              <th class="sticky-col">
-                <strong :title="chatLabel(chat)">{{ chatLabel(chat) }}</strong>
-                <small>{{ chat.enabled ? "已监听" : "未监听" }}</small>
-              </th>
-              <td v-for="plugin in plugins" :key="plugin.id">
-                <button
-                  type="button"
-                  class="matrix-cell"
-                  :class="{
-                    'is-override': matrixCellState(plugin.id, chat.id)
-                      .isOverride,
-                    'is-inherited': matrixCellState(plugin.id, chat.id)
-                      .isInherited,
-                    'is-deny':
-                      matrixCellState(plugin.id, chat.id).summary.tone ===
-                      'deny',
-                    'is-empty': !matrixCellState(plugin.id, chat.id).hasFlavors,
-                  }"
-                  :title="matrixCellState(plugin.id, chat.id).tooltip"
-                  @click="openFineTune(plugin.id, 'chat', chat.id)"
-                >
-                  <span
-                    v-if="matrixCellState(plugin.id, chat.id).hasFlavors"
-                    class="tricolor-bar"
-                  >
-                    <span
-                      v-if="matrixCellState(plugin.id, chat.id).tricolor.read"
-                      class="flavor flavor-read"
-                      >读</span
-                    >
-                    <span
-                      v-if="matrixCellState(plugin.id, chat.id).tricolor.write"
-                      class="flavor flavor-write"
-                      >写</span
-                    >
-                    <span
-                      v-if="
-                        matrixCellState(plugin.id, chat.id).tricolor.destructive
-                      "
-                      class="flavor flavor-destructive"
-                      >危</span
-                    >
-                  </span>
-                  <span
-                    v-else
-                    class="matrix-empty-label"
-                    :class="{
-                      'is-deny':
-                        matrixCellState(plugin.id, chat.id).summary.tone ===
-                        'deny',
-                    }"
-                    >{{
-                      matrixCellState(plugin.id, chat.id).summary.label
-                    }}</span
-                  >
-                  <small
-                    v-if="matrixCellState(plugin.id, chat.id).isOverride"
-                    class="matrix-sub is-override"
-                  >
-                    覆盖{{
-                      matrixCellState(plugin.id, chat.id).summary.hasCustom
-                        ? "·微调"
-                        : ""
-                    }}
-                  </small>
-                  <small
-                    v-else-if="matrixCellState(plugin.id, chat.id).isInherited"
-                    class="matrix-sub"
-                  >
-                    继承
-                  </small>
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <AuthorizationMatrix
+      v-else
+      :columns="pluginColumns"
+      :chats="sortedChats"
+      :overridden-ids="index.overriddenIds"
+      :value-for="matrixValue"
+      :disabled="busy || Boolean(savingKey)"
+      :unavailable="chatsUnavailable"
+      @edit="openFineTune"
+    />
 
     <!-- Lightweight Fine-Tune / Matrix Cell Editor Dialog -->
     <AdminFormDialog
       v-if="fineTuneOpen && fineTuneForm"
       :sensitive-required="true"
       :title="`${shortPluginName(pluginMap.get(fineTuneForm.pluginId)?.name ?? '')} · ${
-        fineTuneForm.chatScope === 'all'
-          ? '默认策略（全部聊天）'
-          : chatNameById(fineTuneForm.chatId)
+        fineTuneForm.chatScope === 'chat'
+          ? chatNameById(fineTuneForm.chatId)
+          : scopeNames[fineTuneForm.chatScope]
       }`"
       :busy="fineTuneBusy"
       :draft="fineTuneForm"
       @close="fineTuneOpen = false"
     >
+      <PolicySource
+        v-if="editorPolicy"
+        :policy="editorPolicy"
+        :current="editorLabel(editorPolicy.effective)"
+        :fallback="editorLabel(editorPolicy.fallback)"
+      />
       <div class="finetune-editor">
         <div class="auth-switch-row">
           <div>
@@ -1444,7 +1309,9 @@ onMounted(() => void loadAll());
               {{
                 fineTuneForm.chatScope === "chat"
                   ? "关闭后将作为「明确拒绝」覆盖规则生效，不会回退到默认策略。"
-                  : "关闭后未单独覆盖的聊天将不可调用此插件。"
+                  : fineTuneForm.chatScope === "all"
+                    ? "仅影响继承全局兜底的聊天。"
+                    : "保存后将独立设置该类型。关闭会明确拒绝该类型的默认授权。"
               }}
             </small>
           </div>
@@ -1518,13 +1385,11 @@ onMounted(() => void loadAll());
         <button
           v-if="fineTuneForm.hasExistingRule"
           type="button"
-          class="button danger-ghost"
+          class="button secondary"
           :disabled="fineTuneBusy"
           @click="deleteFineTuneRule"
         >
-          {{
-            fineTuneForm.chatScope === "chat" ? "恢复继承默认" : "清除默认策略"
-          }}
+          {{ fineTuneForm.chatScope === "all" ? "清除全局兜底" : "恢复继承" }}
         </button>
         <button
           type="button"
@@ -1623,6 +1488,10 @@ onMounted(() => void loadAll());
   gap: var(--bubblepilot-space-2);
 }
 .rail-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   font-size: var(--bubblepilot-text-md);
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -1630,14 +1499,10 @@ onMounted(() => void loadAll());
 .rail-item-sub {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: var(--bubblepilot-space-1);
   font-size: var(--bubblepilot-text-xs);
   color: var(--bubblepilot-muted);
-}
-.override-count {
-  color: var(--bubblepilot-accent);
-  font-weight: 600;
 }
 .plugin-stage {
   display: grid;
@@ -1688,12 +1553,6 @@ onMounted(() => void loadAll());
 .scope-card-head small {
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-sm);
-}
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
 }
 .preset-group {
   display: inline-flex;
@@ -1746,10 +1605,6 @@ onMounted(() => void loadAll());
   background: var(--bubblepilot-danger-bg);
   border-color: var(--bubblepilot-danger-line);
   color: var(--bubblepilot-danger);
-}
-.saving-hint {
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
 }
 
 .add-override-bar {
@@ -1855,224 +1710,43 @@ onMounted(() => void loadAll());
   color: var(--bubblepilot-danger);
 }
 
-/* Matrix View */
-.matrix-view {
+.defaults-presets {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--bubblepilot-space-3);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
 }
-.matrix-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
+.defaults-presets .preset-btn {
+  min-height: 36px;
+  padding: var(--bubblepilot-space-1);
+  line-height: 1.35;
+}
+.tune-link {
+  display: inline-flex;
   align-items: center;
-  gap: var(--bubblepilot-space-2);
+  gap: var(--bubblepilot-space-1);
+  cursor: pointer;
+  min-height: 36px;
+  padding: 0 var(--bubblepilot-space-1);
+  background: transparent;
+  color: var(--bubblepilot-neutral);
+  font-size: var(--bubblepilot-text-sm);
 }
-.matrix-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.legend-chip {
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: var(--bubblepilot-surface);
+.tune-link:hover {
   color: var(--bubblepilot-text);
 }
-.legend-chip.is-override {
-  border: 1px solid var(--bubblepilot-accent);
-}
-.legend-chip.is-inherited {
-  border: 1px dashed var(--bubblepilot-line-strong);
+.custom-label,
+.rail-item-top small {
   color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-xs);
 }
-.matrix-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--bubblepilot-text-sm);
-  color: var(--bubblepilot-muted);
-  cursor: pointer;
+.rail-item-top small {
+  white-space: nowrap;
 }
-.matrix-toggle input {
-  width: auto;
-}
-.matrix-scroll {
-  overflow: auto;
-  max-height: 62vh;
-  border: 1px solid var(--bubblepilot-line-strong);
-  border-radius: var(--bubblepilot-radius-sm);
-  background: var(--bubblepilot-surface);
-}
-.matrix-table {
-  min-width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: var(--bubblepilot-text-sm);
-}
-.matrix-table th,
-.matrix-table td {
-  padding: 10px;
-  border-bottom: 1px solid var(--bubblepilot-line);
-  text-align: left;
-  vertical-align: middle;
-}
-.matrix-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--bubblepilot-surface-subtle);
-  font-weight: 600;
-}
-.matrix-table .sticky-col {
-  position: sticky;
-  left: 0;
-  background: var(--bubblepilot-surface);
-  min-width: clamp(112px, 30vw, 170px);
-  width: clamp(112px, 30vw, 200px);
-  max-width: 220px;
-  border-right: 1px solid var(--bubblepilot-line);
-  z-index: 1;
-}
-.matrix-table thead .sticky-col {
-  z-index: 3;
-}
-.matrix-table thead .sticky-col,
-.matrix-default-row .sticky-col {
-  background: var(--bubblepilot-surface-subtle);
-}
-.matrix-table .sticky-col strong {
-  text-transform: none;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.matrix-table .sticky-col small {
+.custom-label {
   display: block;
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 400;
-  color: var(--bubblepilot-muted);
+  margin-top: var(--bubblepilot-space-1);
 }
-.matrix-col-head {
-  display: grid;
-  gap: 2px;
-  min-width: 108px;
-}
-.matrix-col-head small {
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 400;
-  color: var(--bubblepilot-muted);
-}
-.matrix-default-row td {
-  background: var(--bubblepilot-surface-subtle);
-}
-.matrix-cell {
-  width: 100%;
-  min-width: 104px;
-  padding: 5px 6px;
-  border-radius: 11px;
-  border: 1px dashed var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-muted);
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  text-align: center;
-  font: inherit;
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-.matrix-cell:hover {
-  border-color: var(--bubblepilot-accent);
-}
-.matrix-cell.is-default,
-.matrix-cell.is-override {
-  border-style: solid;
-}
-.matrix-cell.is-override {
-  border-color: var(--bubblepilot-accent);
-  box-shadow: var(--bubblepilot-shadow-soft);
-}
-.matrix-cell.is-inherited {
-  opacity: 0.82;
-}
-.matrix-cell.is-deny {
-  border-color: var(--bubblepilot-danger-line);
-  background: var(--bubblepilot-danger-bg);
-}
-
-/* Neapolitan tricolor permission bar ("三色雪糕") */
-.tricolor-bar {
-  display: inline-flex;
-  align-items: stretch;
-  width: 100%;
-  min-height: 22px;
-  border-radius: 999px;
-  overflow: hidden;
-  border: 1px solid var(--bubblepilot-line-strong);
-}
-.tricolor-bar.legend-bar {
-  width: auto;
-  min-height: 20px;
-}
-.tricolor-bar.legend-bar .flavor {
-  padding: 1px 8px;
-}
-.flavor {
-  flex: 1 1 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px 6px;
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: 0.02em;
-}
-.flavor + .flavor {
-  border-left: 1px solid var(--bubblepilot-surface);
-}
-.flavor-read {
-  background: var(--bubblepilot-success-bg);
-  color: var(--bubblepilot-success);
-}
-.flavor-write {
-  background: var(--bubblepilot-warning-bg);
-  color: var(--bubblepilot-warning);
-}
-.flavor-destructive {
-  background: var(--bubblepilot-danger-bg);
-  color: var(--bubblepilot-danger);
-}
-.matrix-empty-label {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 22px;
-  font-size: var(--bubblepilot-text-xs);
-  color: var(--bubblepilot-muted);
-}
-.matrix-empty-label.is-deny {
-  color: var(--bubblepilot-danger);
-}
-.matrix-sub {
-  font-size: var(--bubblepilot-text-xs);
-  font-weight: 500;
-  color: var(--bubblepilot-muted);
-  line-height: 1.1;
-}
-.matrix-sub.is-override {
-  color: var(--bubblepilot-accent);
-  font-weight: 600;
-}
-
-/* Fine-tune Dialog */
 .finetune-editor {
   display: grid;
   gap: var(--bubblepilot-space-4);
