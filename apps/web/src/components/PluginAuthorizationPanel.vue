@@ -1,15 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import {
-  Grid2x2,
-  Lock,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  SlidersHorizontal,
-  SlidersVertical,
-} from "@lucide/vue";
+import { Plus, RotateCcw, ShieldCheck, SlidersVertical } from "@lucide/vue";
+import AuthorizationToolbar from "./AuthorizationToolbar.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
@@ -115,6 +107,10 @@ const riskLabel: Record<ToolRiskTier, string> = {
   destructive: "高危",
 };
 
+const props = defineProps<{
+  workflowId?: string;
+}>();
+
 const session = useSessionStore();
 const busy = ref(false);
 const savingKey = ref("");
@@ -127,7 +123,7 @@ const workflows = ref<WorkflowSummary[]>([]);
 const chats = ref<ChatSummary[]>([]);
 const pluginDetails = ref<Record<string, PluginDetail>>({});
 
-const selectedWorkflowId = ref("");
+const selectedWorkflowId = ref(props.workflowId ?? "");
 const selectedPluginId = ref("");
 const viewMode = ref<ViewMode>("by-plugin");
 const showAllChatsInMatrix = ref(false);
@@ -608,7 +604,9 @@ async function loadAll() {
     workflows.value = workflowList;
     chats.value = chatList;
 
-    if (
+    if (props.workflowId) {
+      selectedWorkflowId.value = props.workflowId;
+    } else if (
       !selectedWorkflowId.value ||
       !workflowList.some((w) => w.id === selectedWorkflowId.value)
     ) {
@@ -655,7 +653,16 @@ watch(
   { immediate: true },
 );
 
-watch(selectedPluginId, () => {
+watch(
+  () => props.workflowId,
+  (id) => {
+    if (id) {
+      selectedWorkflowId.value = id;
+    }
+  },
+);
+
+watch([selectedWorkflowId, selectedPluginId], () => {
   newOverrideChatId.value = "";
 });
 
@@ -902,63 +909,19 @@ onMounted(() => void loadAll());
 </script>
 
 <template>
-  <section id="plugin-authorizations" class="admin-panel">
-    <div class="panel-head">
-      <div>
-        <p class="card-kicker">权限控制</p>
-        <h2>插件授权策略</h2>
-      </div>
-      <div class="auth-head-actions">
-        <div class="view-switcher" role="tablist" aria-label="授权视图切换">
-          <button
-            type="button"
-            role="tab"
-            class="view-tab"
-            :class="{ active: viewMode === 'by-plugin' }"
-            :aria-selected="viewMode === 'by-plugin'"
-            @click="viewMode = 'by-plugin'"
-          >
-            <SlidersHorizontal :size="15" />按插件配置
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="view-tab"
-            :class="{ active: viewMode === 'matrix' }"
-            :aria-selected="viewMode === 'matrix'"
-            @click="viewMode = 'matrix'"
-          >
-            <Grid2x2 :size="15" />聊天生效矩阵
-          </button>
-        </div>
-        <button
-          type="button"
-          class="button secondary"
-          :disabled="busy"
-          @click="loadAll"
-        >
-          <RefreshCw :size="16" />刷新
-        </button>
-      </div>
-    </div>
-
-    <p class="panel-description">
-      先选择工作流，再配置每个插件的「默认策略」与「指定聊天覆盖」。指定聊天规则（含明确拒绝）优先覆盖默认策略；仅展示插件实际具备的风险分层。
-    </p>
-
-    <div v-if="!session.sensitiveActive" class="unlock-banner">
-      <span class="unlock-text">
-        <Lock :size="15" aria-hidden="true" />
-        当前为只读浏览模式；点击修改权限前需先验证敏感操作密码。
-      </span>
-      <button
-        type="button"
-        class="button secondary tiny"
-        @click="session.requestUnlock()"
-      >
-        立即解锁
-      </button>
-    </div>
+  <section
+    id="plugin-authorizations"
+    :class="{ 'admin-panel': !props.workflowId }"
+    aria-label="插件授权策略"
+  >
+    <div v-if="!props.workflowId" class="panel-head"><h2>插件授权策略</h2></div>
+    <AuthorizationToolbar
+      label="按插件配置"
+      :matrix="viewMode === 'matrix'"
+      :busy="busy"
+      @switch-view="viewMode = $event ? 'matrix' : 'by-plugin'"
+      @refresh="loadAll"
+    />
 
     <DismissibleMessage v-if="notice" @close="notice = ''">{{
       notice
@@ -967,8 +930,8 @@ onMounted(() => void loadAll());
       error
     }}</DismissibleMessage>
 
-    <!-- Workflow primary axis switcher -->
-    <div v-if="workflows.length" class="workflow-bar">
+    <!-- Workflow primary axis switcher (hidden when controlled by PermissionsView) -->
+    <div v-if="!props.workflowId && workflows.length" class="workflow-bar">
       <span class="workflow-bar-label">目标工作流</span>
       <div class="workflow-pills" role="tablist" aria-label="选择工作流">
         <button
@@ -989,7 +952,13 @@ onMounted(() => void loadAll());
       </div>
     </div>
 
-    <p v-if="!workflows.length && !busy" class="empty-cell">
+    <p v-if="busy && !workflows.length" role="status" class="empty-cell">
+      正在加载授权…
+    </p>
+    <p v-else-if="!workflows.length && error" class="empty-cell">
+      授权加载失败，请刷新重试。
+    </p>
+    <p v-else-if="!workflows.length" class="empty-cell">
       暂无工作流，请先创建工作流后再配置插件授权。
     </p>
     <p v-else-if="!plugins.length && !busy" class="empty-cell">
@@ -1005,6 +974,7 @@ onMounted(() => void loadAll());
           type="button"
           class="rail-item"
           :class="{ active: plugin.id === selectedPluginId }"
+          :aria-pressed="plugin.id === selectedPluginId"
           @click="selectedPluginId = plugin.id"
         >
           <span class="rail-item-top">
@@ -1297,7 +1267,12 @@ onMounted(() => void loadAll());
         </label>
       </div>
 
-      <div class="matrix-scroll">
+      <div
+        class="matrix-scroll"
+        tabindex="0"
+        role="region"
+        aria-label="插件授权矩阵，可滚动"
+      >
         <table class="matrix-table">
           <thead>
             <tr>
@@ -1366,7 +1341,7 @@ onMounted(() => void loadAll());
             <!-- Chat Rows -->
             <tr v-for="chat in matrixChats" :key="chat.id">
               <th class="sticky-col">
-                <strong>{{ chatLabel(chat) }}</strong>
+                <strong :title="chatLabel(chat)">{{ chatLabel(chat) }}</strong>
                 <small>{{ chat.enabled ? "已监听" : "未监听" }}</small>
               </th>
               <td v-for="plugin in plugins" :key="plugin.id">
@@ -1565,58 +1540,6 @@ onMounted(() => void loadAll());
 </template>
 
 <style scoped>
-.auth-head-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
-.view-switcher {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-  gap: 2px;
-}
-.view-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--bubblepilot-muted);
-  font: inherit;
-  font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 9px;
-  cursor: pointer;
-}
-.view-tab.active {
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  box-shadow: var(--bubblepilot-shadow-soft);
-}
-.unlock-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bubblepilot-space-2);
-  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-3);
-  margin-bottom: var(--bubblepilot-space-3);
-  border-radius: 12px;
-  border: 1px solid var(--bubblepilot-warning-line);
-  background: var(--bubblepilot-warning-bg);
-  color: var(--bubblepilot-warning);
-  font-size: var(--bubblepilot-text-sm);
-}
-.unlock-text {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--bubblepilot-space-2);
-}
 .workflow-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1664,8 +1587,8 @@ onMounted(() => void loadAll());
 /* Workbench: Left plugin rail + Right detail stage */
 .workbench {
   display: grid;
-  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
-  gap: var(--bubblepilot-space-4);
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--bubblepilot-space-5);
   align-items: start;
 }
 .plugin-rail {
@@ -1676,9 +1599,9 @@ onMounted(() => void loadAll());
   width: 100%;
   text-align: left;
   border: 1px solid var(--bubblepilot-line);
-  border-radius: 12px;
+  border-radius: var(--bubblepilot-radius-sm);
   background: var(--bubblepilot-surface);
-  padding: 10px 12px;
+  padding: var(--bubblepilot-space-3);
   display: grid;
   gap: 4px;
   cursor: pointer;
@@ -1718,12 +1641,12 @@ onMounted(() => void loadAll());
 }
 .plugin-stage {
   display: grid;
-  gap: var(--bubblepilot-space-4);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--bubblepilot-space-3);
   min-width: 0;
 }
 .stage-head {
-  padding-bottom: var(--bubblepilot-space-2);
-  border-bottom: 1px solid var(--bubblepilot-line);
+  overflow-wrap: anywhere;
 }
 .stage-title-row {
   display: flex;
@@ -1742,7 +1665,8 @@ onMounted(() => void loadAll());
   line-height: 1.5;
 }
 .scope-card {
-  border: 1px solid var(--bubblepilot-line-strong);
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--bubblepilot-line);
   border-radius: var(--bubblepilot-radius-sm);
   background: var(--bubblepilot-surface);
   padding: var(--bubblepilot-space-4);
@@ -1829,18 +1753,15 @@ onMounted(() => void loadAll());
 }
 
 .add-override-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px auto;
   align-items: center;
   gap: var(--bubblepilot-space-2);
-  padding: var(--bubblepilot-space-2);
-  border-radius: 12px;
-  background: var(--bubblepilot-surface-subtle);
 }
 .inline-select {
-  width: auto;
-  min-width: 180px;
-  flex: 1 1 200px;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
   padding: 7px 10px;
   border: 1px solid var(--bubblepilot-line-strong);
   border-radius: 9px;
@@ -1849,11 +1770,13 @@ onMounted(() => void loadAll());
   font: inherit;
   font-size: var(--bubblepilot-text-sm);
 }
-.inline-select.narrow {
-  flex: 0 1 150px;
-  min-width: 120px;
+.add-override-bar .button {
+  min-height: 42px;
+  box-shadow: none;
+  font-size: var(--bubblepilot-text-sm);
 }
 .inline-select.compact {
+  width: auto;
   flex: 0 0 auto;
   min-width: 150px;
   padding: 5px 8px;
@@ -1935,6 +1858,7 @@ onMounted(() => void loadAll());
 /* Matrix View */
 .matrix-view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--bubblepilot-space-3);
 }
 .matrix-toolbar {
@@ -1977,14 +1901,16 @@ onMounted(() => void loadAll());
   width: auto;
 }
 .matrix-scroll {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 62vh;
   border: 1px solid var(--bubblepilot-line-strong);
   border-radius: var(--bubblepilot-radius-sm);
   background: var(--bubblepilot-surface);
 }
 .matrix-table {
-  width: 100%;
-  border-collapse: collapse;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--bubblepilot-text-sm);
 }
 .matrix-table th,
@@ -1995,6 +1921,9 @@ onMounted(() => void loadAll());
   vertical-align: middle;
 }
 .matrix-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   background: var(--bubblepilot-surface-subtle);
   font-weight: 600;
 }
@@ -2002,17 +1931,25 @@ onMounted(() => void loadAll());
   position: sticky;
   left: 0;
   background: var(--bubblepilot-surface);
-  min-width: 170px;
+  min-width: clamp(112px, 30vw, 170px);
+  width: clamp(112px, 30vw, 200px);
   max-width: 220px;
   border-right: 1px solid var(--bubblepilot-line);
   z-index: 1;
+}
+.matrix-table thead .sticky-col {
+  z-index: 3;
 }
 .matrix-table thead .sticky-col,
 .matrix-default-row .sticky-col {
   background: var(--bubblepilot-surface-subtle);
 }
 .matrix-table .sticky-col strong {
-  display: block;
+  text-transform: none;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .matrix-table .sticky-col small {
@@ -2226,10 +2163,24 @@ onMounted(() => void loadAll());
 
 @media (max-width: 860px) {
   .workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .plugin-rail {
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .scope-card {
+    padding: var(--bubblepilot-space-3);
+  }
+  .add-override-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .add-override-bar select:first-child {
+    grid-column: 1/-1;
+  }
+  .add-override-bar select {
+    font-size: var(--bubblepilot-text-lg);
   }
 }
 </style>

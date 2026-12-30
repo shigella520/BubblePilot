@@ -23,6 +23,7 @@ export class WebSearchSettingsService extends SingletonSettingsService<
       retryDelayMs: stored.retryDelayMs,
       maxResults: stored.maxResults,
       failurePolicy: stored.failurePolicy,
+      sourceDisplay: stored.sourceDisplay ?? "full",
     }));
   }
 }

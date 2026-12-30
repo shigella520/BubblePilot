@@ -47,6 +47,7 @@ import type { DataExportService } from "../modules/export/export-service.js";
 import type { GeneratedImageDelivery } from "../modules/generated-images/image-delivery.js";
 import { registerGeneratedImageRoutes } from "../modules/generated-images/image-routes.js";
 import type { BotIdentityService } from "../modules/identity/bot-identity-service.js";
+import type { InteractionPolicyService } from "../modules/capabilities/index.js";
 import type { InviteService } from "../modules/invites/index.js";
 import { IngestionService } from "../modules/ingestion/ingestion-service.js";
 import type { LinkPreviewEnricher } from "../modules/integrations/bluebubbles/link-preview-enricher.js";
@@ -114,6 +115,7 @@ import { registerAiRoutes } from "./routes/ai-routes.js";
 import { registerArchiveRoutes } from "./routes/archive-routes.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
 import { registerBotIdentityRoutes } from "./routes/bot-identity-routes.js";
+import { registerInteractionPolicyRoutes } from "./routes/interaction-policy-routes.js";
 import { registerInviteRoutes } from "./routes/invite-routes.js";
 import {
   adminSessionCookieName,
@@ -134,6 +136,7 @@ export interface ApplicationOptions {
   imageDelivery?: GeneratedImageDelivery;
   botIdentity?: BotIdentityService;
   invites?: InviteService;
+  interactionPolicies?: InteractionPolicyService;
   memory?: MemoryService;
   dataRetention?: DataRetentionSettingsRepository;
   /**
@@ -623,6 +626,8 @@ export function buildApplication(
             Promise.resolve(true),
           options.dataExport?.repository.isReady() ?? Promise.resolve(true),
           options.invites?.repository.isReady() ?? Promise.resolve(true),
+          options.interactionPolicies?.repository.isReady() ??
+            Promise.resolve(true),
           options.blueBubbles?.settings.repository.isReady() ??
             Promise.resolve(true),
         ]);
@@ -794,6 +799,7 @@ export function buildApplication(
     registerAiRoutes(routeContext);
     registerBotIdentityRoutes(routeContext);
     registerInviteRoutes(routeContext);
+    registerInteractionPolicyRoutes(routeContext);
     registerWorkflowRoutes(routeContext);
     registerExecutionRoutes(routeContext);
     done();
@@ -842,6 +848,7 @@ export function buildApplication(
       repository.close(),
       options.botIdentity?.close() ?? Promise.resolve(),
       options.invites?.repository.close() ?? Promise.resolve(),
+      options.interactionPolicies?.repository.close() ?? Promise.resolve(),
       options.auth?.close() ?? Promise.resolve(),
       options.workflow?.repository.close() ?? Promise.resolve(),
       options.workflow?.contextState?.close() ?? Promise.resolve(),

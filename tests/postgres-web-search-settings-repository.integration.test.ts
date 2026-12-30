@@ -36,6 +36,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         retryDelayMs: 500,
         maxResults: 8,
         failurePolicy: "continue",
+        sourceDisplay: "compact",
         expectedVersion: 0,
       });
       expect(created).toMatchObject({
@@ -44,6 +45,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
           maxAttempts: 3,
           maxResults: 8,
           failurePolicy: "continue",
+          sourceDisplay: "compact",
           version: 1,
         },
       });
@@ -55,6 +57,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
           retryDelayMs: 300,
           maxResults: 5,
           failurePolicy: "mode-default",
+          sourceDisplay: "full",
           expectedVersion: 0,
         }),
       ).resolves.toEqual({ status: "conflict" });
@@ -65,14 +68,16 @@ describe.runIf(testDatabaseUrl !== undefined)(
         retryDelayMs: 300,
         maxResults: 5,
         failurePolicy: "fail",
+        sourceDisplay: "hidden",
         expectedVersion: 1,
       });
       expect(updated).toMatchObject({
         status: "ok",
-        value: { failurePolicy: "fail", version: 2 },
+        value: { failurePolicy: "fail", sourceDisplay: "hidden", version: 2 },
       });
       await expect(repository.find()).resolves.toMatchObject({
         failurePolicy: "fail",
+        sourceDisplay: "hidden",
         version: 2,
       });
     });

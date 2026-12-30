@@ -28,6 +28,10 @@ import { LocalMemeFileStore } from "../modules/memes/file-store.js";
 import { MemeService } from "../modules/memes/meme-service.js";
 import { BotIdentityService } from "../modules/identity/bot-identity-service.js";
 import {
+  InteractionPolicyService,
+  PostgresInteractionPolicyRepository,
+} from "../modules/capabilities/index.js";
+import {
   InviteService,
   PostgresInviteRepository,
 } from "../modules/invites/index.js";
@@ -142,6 +146,7 @@ const webSearchSettings = new WebSearchSettingsService(
     retryDelayMs: 300,
     maxResults: 5,
     failurePolicy: "mode-default",
+    sourceDisplay: "full",
   },
 );
 const imageInputSettingsRepository = new PostgresImageInputSettingsRepository(
@@ -381,9 +386,13 @@ const imageDelivery = new GeneratedImageDelivery(
   replyGateway,
   new SettingsCipher(config.settingsEncryptionKey),
 );
+const interactionPolicies = new InteractionPolicyService(
+  new PostgresInteractionPolicyRepository(memoryService.repository.pool),
+);
 const tasks = new TaskService(
   memoryService.repository.pool,
   workflowRepository,
+  interactionPolicies,
 );
 const roleMemoryRepository = new PostgresRoleMemoryRepository(
   memoryService.repository.pool,
@@ -431,6 +440,7 @@ const workflowEngine = new WorkflowEngine(
     maxConcurrency: config.workflowMaxConcurrency,
     queueCapacity: config.workflowQueueCapacity,
     queueWaitMs: config.workflowQueueWaitMs,
+    interactionPolicies,
   },
 );
 const workflowDispatcher = new InProcessWorkflowExecutionDispatcher(
@@ -447,6 +457,7 @@ const idleScheduler = new IdleScheduler(
       { code: "IDLE_SCHEDULER_FAILED" },
       "Idle scheduling failed",
     ),
+  interactionPolicies,
 );
 const taskScheduler = new TaskScheduler(tasks, workflowEngine, () =>
   application.log.error(
@@ -484,6 +495,7 @@ const application = buildApplication(config, repository, {
   ),
   botIdentity,
   invites: inviteService,
+  interactionPolicies,
   ai: {
     repository: aiRepository,
     management: aiManagement,

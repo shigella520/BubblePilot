@@ -812,9 +812,28 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         const existing = (await workflowRepository.listTriggers()).find(
           (trigger) => trigger.workflowId === parameters.workflowId,
         );
+        const existingPolicies = ctx.options.interactionPolicies
+          ? await ctx.options.interactionPolicies.listPolicies({
+              workflowId: parameters.workflowId,
+            })
+          : [];
+        const hasIdlePolicies = existingPolicies.some(
+          (policy) => policy.capability === "idle",
+        );
+        const hasScheduledPolicies = existingPolicies.some(
+          (policy) => policy.capability === "scheduled",
+        );
         const messageEnabled = triggerNode.config.enabled;
-        const idleEnabled = Boolean(triggerNode.config.idle?.enabled);
-        const scheduledEnabled = Boolean(triggerNode.config.scheduled?.enabled);
+        const idleEnabled = hasIdlePolicies
+          ? existingPolicies.some(
+              (policy) => policy.capability === "idle" && policy.enabled,
+            )
+          : Boolean(triggerNode.config.idle?.enabled);
+        const scheduledEnabled = hasScheduledPolicies
+          ? existingPolicies.some(
+              (policy) => policy.capability === "scheduled" && policy.enabled,
+            )
+          : Boolean(triggerNode.config.scheduled?.enabled);
         const anyEnabled = messageEnabled || idleEnabled || scheduledEnabled;
         if (existing === undefined) {
           await workflowRepository.createTrigger({
@@ -842,6 +861,20 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
             anyEnabled,
           );
         }
+        if (
+          ctx.options.interactionPolicies &&
+          !existingPolicies.some((policy) => policy.capability === "message") &&
+          triggerNode.config.chatIds.length === 0
+        ) {
+          await ctx.options.interactionPolicies.upsertPolicy({
+            workflowId: parameters.workflowId,
+            capability: "message",
+            chatScope: "all",
+            chatId: null,
+            enabled: true,
+            config: {},
+          });
+        }
       }
       return { data: version };
     },
@@ -858,23 +891,37 @@ export function registerWorkflowRoutes(ctx: AppRouteContext): void {
         const versions = await workflowRepository.listWorkflowVersions(
           request.params.workflowId,
         );
-        const hasIdle = versions.some(
-          (version) =>
-            version.status === "published" &&
-            version.definition.nodes.some(
-              (node) =>
-                node.type === "message-trigger" && !!node.config.idle?.enabled,
-            ),
-        );
-        const hasScheduled = versions.some(
-          (version) =>
-            version.status === "published" &&
-            version.definition.nodes.some(
-              (node) =>
-                node.type === "message-trigger" &&
-                !!node.config.scheduled?.enabled,
-            ),
-        );
+        const policies = ctx.options.interactionPolicies
+          ? await ctx.options.interactionPolicies.listPolicies({
+              workflowId: request.params.workflowId,
+            })
+          : [];
+        const hasIdle =
+          policies.some(
+            (policy) => policy.capability === "idle" && policy.enabled,
+          ) ||
+          versions.some(
+            (version) =>
+              version.status === "published" &&
+              version.definition.nodes.some(
+                (node) =>
+                  node.type === "message-trigger" &&
+                  !!node.config.idle?.enabled,
+              ),
+          );
+        const hasScheduled =
+          policies.some(
+            (policy) => policy.capability === "scheduled" && policy.enabled,
+          ) ||
+          versions.some(
+            (version) =>
+              version.status === "published" &&
+              version.definition.nodes.some(
+                (node) =>
+                  node.type === "message-trigger" &&
+                  !!node.config.scheduled?.enabled,
+              ),
+          );
         if (hasIdle || hasScheduled)
           ctx.kit.setAudit(request, {
             action: hasIdle

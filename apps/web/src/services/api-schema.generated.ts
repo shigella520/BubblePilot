@@ -252,6 +252,7 @@ export interface components {
       retryDelayMs: number;
       maxResults: number;
       failurePolicy: "mode-default" | "fail" | "continue";
+      sourceDisplay?: "full" | "compact" | "hidden";
       expectedVersion: number;
     };
     WebSearchSettingsView: {
@@ -260,6 +261,7 @@ export interface components {
       retryDelayMs: number;
       maxResults: number;
       failurePolicy: "mode-default" | "fail" | "continue";
+      sourceDisplay: "full" | "compact" | "hidden";
       source: "defaults" | "database";
       version: number;
       updatedAt: string | null;
@@ -1840,6 +1842,35 @@ export interface paths {
   "/api/v1/plugin-authorizations/{id}": {
     delete: {
       params: { id: string };
+      response: void;
+    };
+  };
+  "/api/v1/interaction-policies": {
+    get: {
+      query?: {
+        workflowId?: string;
+        capability?: "message" | "scheduled" | "role-memory" | "idle";
+        chatId?: string;
+      };
+      response: void;
+    };
+    put: {
+      body: {
+        workflowId: string;
+        capability: "message" | "scheduled" | "role-memory" | "idle";
+        chatScope: "all" | "chat";
+        chatId?: string | null;
+        enabled: boolean;
+        config?: {
+          [key: string]: unknown;
+        };
+      };
+      response: void;
+    };
+  };
+  "/api/v1/interaction-policies/{policyId}": {
+    delete: {
+      params: { policyId: string };
       response: void;
     };
   };

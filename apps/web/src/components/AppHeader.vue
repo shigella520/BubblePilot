@@ -38,6 +38,12 @@ const navItems = [
     icon: Workflow,
     prefixes: ["/automation"],
   },
+  {
+    to: "/permissions",
+    label: "能力授权",
+    icon: ShieldCheck,
+    prefixes: ["/permissions"],
+  },
   { to: "/ai", label: "AI 服务", icon: Bot, prefixes: ["/ai"] },
   {
     to: "/plugins",
@@ -216,7 +222,40 @@ async function logout() {
 
 <style scoped>
 .sensitive-entry.is-unlocked {
-  color: #13865f;
-  background: #effaf5;
+  color: var(--bubblepilot-success);
+  background: var(--bubblepilot-success-bg);
+}
+
+@media (min-width: 861px) and (max-width: 1380px) {
+  .topbar {
+    gap: var(--bubblepilot-space-2);
+  }
+  .primary-nav {
+    justify-self: center;
+  }
+  .primary-nav a {
+    padding-inline: var(--bubblepilot-space-2);
+    gap: var(--bubblepilot-space-1);
+  }
+}
+@media (min-width: 1181px) and (max-width: 1280px),
+  (min-width: 861px) and (max-width: 1060px) {
+  .brand-text {
+    display: none;
+  }
+}
+@media (min-width: 861px) and (max-width: 940px) {
+  .primary-nav a {
+    padding-inline: var(--bubblepilot-space-1);
+  }
+}
+@media (max-width: 860px) {
+  .primary-nav {
+    scroll-padding-inline: var(--bubblepilot-space-2);
+    scrollbar-width: none;
+  }
+  .primary-nav::-webkit-scrollbar {
+    display: none;
+  }
 }
 </style>

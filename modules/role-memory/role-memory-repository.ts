@@ -420,7 +420,38 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
       [workflowId],
     );
     const row = result.rows[0];
-    return row ? mapSettings(row) : defaultSettings(workflowId);
+    const settings = row ? mapSettings(row) : defaultSettings(workflowId);
+    const policyCheck = await this.pool.query<{ has_policies: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM workflow_interaction_policies
+         WHERE workflow_id = $1 AND capability = 'role-memory'
+       ) AS has_policies`,
+      [workflowId],
+    );
+    if (policyCheck.rows[0]?.has_policies) {
+      const effectiveChats = await this.pool.query<{ id: string }>(
+        `SELECT c.id
+         FROM chats c
+         WHERE c.enabled = TRUE
+           AND c.deleted_at IS NULL
+           AND COALESCE(
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = $1 AND wip.capability = 'role-memory'
+                AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
+             (SELECT wip.enabled FROM workflow_interaction_policies wip
+              WHERE wip.workflow_id = $1 AND wip.capability = 'role-memory'
+                AND wip.chat_scope = 'all' LIMIT 1),
+             FALSE
+           ) = TRUE
+         ORDER BY c.updated_at DESC, c.id`,
+        [workflowId],
+      );
+      return {
+        ...settings,
+        authorizedChatIds: effectiveChats.rows.map((item) => item.id),
+      };
+    }
+    return settings;
   }
 
   async saveSettings(
@@ -864,7 +895,23 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
          AND cd.chat_id = c.id AND cd.slot_key = $4
        WHERE s.workflow_id = $1
          AND s.enabled = TRUE
-         AND c.id = ANY(s.authorized_chat_ids)`,
+         AND (
+           CASE
+             WHEN EXISTS (
+               SELECT 1 FROM workflow_interaction_policies wip
+               WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+             ) THEN COALESCE(
+               (SELECT wip.enabled FROM workflow_interaction_policies wip
+                WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                  AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
+               (SELECT wip.enabled FROM workflow_interaction_policies wip
+                WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                  AND wip.chat_scope = 'all' LIMIT 1),
+               FALSE
+             )
+             ELSE c.id = ANY(s.authorized_chat_ids)
+           END
+         )`,
       [workflowId, providerChatId, BOT_MEMORY_SLOT_KEY, CHAT_MEMORY_SLOT_KEY],
     );
     const row = result.rows[0];
@@ -913,7 +960,24 @@ export class PostgresRoleMemoryRepository implements RoleMemoryRepository {
            (d.staging_notes IS NOT NULL AND LENGTH(TRIM(d.staging_notes)) > 0) AS has_staging
          FROM role_memory_settings s
          JOIN workflows w ON w.id = s.workflow_id AND w.deleted_at IS NULL AND w.status = 'active'
-         JOIN chats c ON c.id = ANY(s.authorized_chat_ids) AND c.enabled = TRUE AND c.deleted_at IS NULL
+         JOIN chats c ON c.enabled = TRUE AND c.deleted_at IS NULL
+           AND (
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM workflow_interaction_policies wip
+                 WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+               ) THEN COALESCE(
+                 (SELECT wip.enabled FROM workflow_interaction_policies wip
+                  WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                    AND wip.chat_scope = 'chat' AND wip.chat_id = c.id LIMIT 1),
+                 (SELECT wip.enabled FROM workflow_interaction_policies wip
+                  WHERE wip.workflow_id = s.workflow_id AND wip.capability = 'role-memory'
+                    AND wip.chat_scope = 'all' LIMIT 1),
+                 FALSE
+               )
+               ELSE c.id = ANY(s.authorized_chat_ids)
+             END
+           )
          LEFT JOIN role_memory_documents d
            ON d.workflow_id = s.workflow_id
            AND d.scope_type = 'chat'

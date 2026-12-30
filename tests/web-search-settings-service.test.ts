@@ -9,6 +9,7 @@ const defaults = {
   retryDelayMs: 300,
   maxResults: 5,
   failurePolicy: "mode-default" as const,
+  sourceDisplay: "full" as const,
 };
 
 describe("WebSearchSettingsService", () => {
@@ -38,6 +39,7 @@ describe("WebSearchSettingsService", () => {
       retryDelayMs: 500,
       maxResults: 8,
       failurePolicy: "continue" as const,
+      sourceDisplay: "compact" as const,
       expectedVersion: 0,
     };
 
@@ -49,6 +51,7 @@ describe("WebSearchSettingsService", () => {
         retryDelayMs: 500,
         maxResults: 8,
         failurePolicy: "continue",
+        sourceDisplay: "compact",
         source: "database",
         version: 1,
         updatedAt: "2026-08-07T00:00:00.000Z",
@@ -63,6 +66,7 @@ describe("WebSearchSettingsService", () => {
       retryDelayMs: 500,
       maxResults: 8,
       failurePolicy: "continue",
+      sourceDisplay: "compact",
     });
   });
 });

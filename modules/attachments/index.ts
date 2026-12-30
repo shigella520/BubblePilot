@@ -7,6 +7,7 @@ export type { AttachmentContext } from "./attachment-catalogue.js";
 export {
   AttachmentError,
   attachmentHandlingSchema,
+  attachmentLimitsSchema,
   attachmentPageSize,
   attachmentProtocol,
 } from "./attachment-policy.js";

@@ -234,6 +234,7 @@ export interface Database {
     failure_policy: string;
     version: Generated<number>;
     updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    source_display: Generated<string>;
   };
   asr_providers: {
     id: string;
@@ -1404,6 +1405,17 @@ export interface Database {
     workflow_id: string;
     workflow_revision: Generated<number>;
     definition_snapshot: unknown;
+  };
+  workflow_interaction_policies: {
+    id: Generated<string>;
+    workflow_id: string;
+    capability: string;
+    chat_scope: string;
+    chat_id: string | null;
+    enabled: Generated<boolean>;
+    config: Generated<unknown>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   workflows: {
     id: string;

@@ -4,11 +4,24 @@ import type { AiRouteRequest, AiRouteSuccess } from "./ai-types.js";
 import type { HistoricalImageCandidate } from "./chat-image-session.js";
 import type { RunImageSession } from "./run-image-session.js";
 
+export interface DerivedPluginTransportBindings {
+  readonly attachmentHandling?: NonNullable<
+    AiRouteRequest["attachmentInput"]
+  >["config"];
+  readonly imageReply?: NonNullable<
+    AiRouteRequest["imageReplyInput"]
+  >["config"];
+  readonly generator?: NonNullable<
+    AiRouteRequest["imageReplyInput"]
+  >["generator"];
+}
+
 export interface AgentPluginSession {
   readonly guidance: string;
   readonly raw: unknown;
   snapshot(): NonNullable<AgentBudgetSnapshot["plugins"]>;
   catalogue(): readonly unknown[];
+  deriveTransportBindings?(): DerivedPluginTransportBindings;
   register(
     registry: AgentToolRegistry,
     visual: RunImageSession,

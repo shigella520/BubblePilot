@@ -520,7 +520,45 @@ export class PostgresInviteRepository implements InviteRepository {
       }
 
       let triggerChatAdded = false;
-      if (invite.trigger_id) {
+      const model2MsgPolicy = (
+        await db.query<{
+          has_policies: boolean;
+          effective_enabled: boolean;
+        }>(
+          `SELECT
+             EXISTS (
+               SELECT 1 FROM workflow_interaction_policies
+               WHERE workflow_id = $1 AND capability = 'message'
+             ) AS has_policies,
+             COALESCE(
+               (SELECT enabled FROM workflow_interaction_policies
+                WHERE workflow_id = $1 AND capability = 'message'
+                  AND chat_scope = 'chat' AND chat_id = $2 LIMIT 1),
+               (SELECT enabled FROM workflow_interaction_policies
+                WHERE workflow_id = $1 AND capability = 'message'
+                  AND chat_scope = 'all' LIMIT 1),
+               FALSE
+             ) AS effective_enabled`,
+          [invite.workflow_id, chat.id],
+        )
+      ).rows[0];
+
+      if (model2MsgPolicy?.has_policies) {
+        // When Model 2 message scope is active and default does not allow this
+        // chat (e.g. a restricted role), grant an explicit chat override.
+        if (!model2MsgPolicy.effective_enabled) {
+          await db.query(
+            `INSERT INTO workflow_interaction_policies (
+               workflow_id, capability, chat_scope, chat_id, enabled, config
+             )
+             VALUES ($1, 'message', 'chat', $2, TRUE, '{}'::jsonb)
+             ON CONFLICT (workflow_id, capability, chat_scope, COALESCE(chat_id, '00000000-0000-0000-0000-000000000000'::uuid))
+             DO UPDATE SET enabled = TRUE, updated_at = NOW()`,
+            [invite.workflow_id, chat.id],
+          );
+          triggerChatAdded = true;
+        }
+      } else if (invite.trigger_id) {
         const trigger = (
           await db.query<{ id: string; conditions: unknown }>(
             `SELECT id, conditions
@@ -627,12 +665,13 @@ export class PostgresInviteRepository implements InviteRepository {
         await db.query<{
           id: string;
           status: string;
+          workflow_id: string;
           activated_chat_id: string | null;
           activated_provider_chat_id: string | null;
           trigger_id: string | null;
           trigger_chat_added: boolean;
         }>(
-          `SELECT id, status, activated_chat_id, activated_provider_chat_id, trigger_id, trigger_chat_added
+          `SELECT id, status, workflow_id, activated_chat_id, activated_provider_chat_id, trigger_id, trigger_chat_added
            FROM chat_invites
            WHERE id = $1
            FOR UPDATE`,
@@ -652,6 +691,16 @@ export class PostgresInviteRepository implements InviteRepository {
                SET enabled = FALSE, version = version + 1, updated_at = now()
                WHERE id = $1 AND enabled = TRUE`,
               [invite.activated_chat_id],
+            );
+          }
+          if (invite.trigger_chat_added && invite.activated_chat_id) {
+            await db.query(
+              `DELETE FROM workflow_interaction_policies
+               WHERE workflow_id = $1
+                 AND capability = 'message'
+                 AND chat_scope = 'chat'
+                 AND chat_id = $2`,
+              [invite.workflow_id, invite.activated_chat_id],
             );
           }
           if (

@@ -31,10 +31,10 @@ function definition(webSearchSources?: "full" | "compact" | "hidden") {
 }
 
 describe("workflow search source display", () => {
-  it("preserves the existing full-source behavior by default", () => {
+  it("omits per-node webSearchSources by default so runtime defers to global settings", () => {
     const parsed = parseWorkflowDefinition(definition());
     const node = parsed.nodes.find((item) => item.type === "ai-chat");
-    expect(node?.config.webSearchSources).toBe("full");
+    expect(node?.config.webSearchSources).toBeUndefined();
   });
 
   it("accepts hidden sources as versioned workflow data", () => {

@@ -12,8 +12,13 @@ import ToggleSwitch from "../components/ToggleSwitch.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Plus, RefreshCw, SlidersHorizontal, UploadCloud } from "@lucide/vue";
-import PluginAuthorizationPanel from "../components/PluginAuthorizationPanel.vue";
+import {
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  UploadCloud,
+} from "@lucide/vue";
 import PluginToolPicker from "../components/PluginToolPicker.vue";
 import DismissibleMessage from "../components/DismissibleMessage.vue";
 import { pluginErrorMessage, canInspectPlugin } from "../utils/plugin-feedback";
@@ -128,15 +133,21 @@ const toolOrdering = ref<Record<string, "chat" | "none">>({});
 const toolRiskOverrides = ref<Record<string, ToolRiskTier>>({});
 const route = useRoute();
 const router = useRouter();
-const activeTab = computed<"plugins" | "authorizations">(() =>
-  route.query.tab === "authorizations" ? "authorizations" : "plugins",
-);
-function setTab(tab: "plugins" | "authorizations") {
-  void router.replace({
-    path: route.path,
-    query: tab === "authorizations" ? { tab } : {},
-  });
-}
+onMounted(() => {
+  if (route.query.tab === "authorizations") {
+    void router.replace({
+      path: "/permissions",
+      query: {
+        tab: "plugins",
+        ...(typeof route.query.workflowId === "string"
+          ? { workflowId: route.query.workflowId }
+          : {}),
+      },
+    });
+    return;
+  }
+  void action(load);
+});
 /** Workflow id → name, so references show names instead of UUIDs. */
 const workflowNames = ref<Record<string, string>>({});
 const workflowReferences = computed(() => {
@@ -219,7 +230,6 @@ async function action(fn: () => Promise<void>) {
     busy.value = false;
   }
 }
-onMounted(() => void action(load));
 function reset() {
   error.value = "";
   progress.value = 0;
@@ -516,35 +526,13 @@ async function remove() {
       note="执行类工具须由管理员明确授权；插件工具预算限制每次执行加载的工具目录大小。"
     />
     <div class="admin-workspace">
-      <div class="plugin-tabs" role="tablist" aria-label="插件管理视图">
-        <button
-          type="button"
-          role="tab"
-          class="plugin-tab"
-          :class="{ active: activeTab === 'plugins' }"
-          :aria-selected="activeTab === 'plugins'"
-          @click="setTab('plugins')"
-        >
-          已安装插件
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="plugin-tab"
-          :class="{ active: activeTab === 'authorizations' }"
-          :aria-selected="activeTab === 'authorizations'"
-          @click="setTab('authorizations')"
-        >
-          授权策略
-        </button>
-      </div>
-      <section v-if="activeTab === 'plugins'" id="plugins" class="admin-panel">
+      <section id="plugins" class="admin-panel">
         <div class="panel-head">
           <div>
             <p class="card-kicker">插件</p>
             <h2>已安装插件</h2>
           </div>
-          <div class="plugin-actions">
+          <div class="plugin-actions plugin-toolbar">
             <button
               class="button secondary"
               :disabled="busy"
@@ -557,6 +545,11 @@ async function remove() {
               @click="budgetOpen = true"
             >
               <SlidersHorizontal :size="16" />插件工具预算</button
+            ><RouterLink
+              class="button secondary authorization-shortcut"
+              :to="{ path: '/permissions', query: { tab: 'plugins' } }"
+            >
+              <ShieldCheck :size="16" />外部插件授权</RouterLink
             ><button class="button primary" :disabled="busy" @click="reset">
               <Plus :size="16" />安装插件
             </button>
@@ -564,7 +557,7 @@ async function remove() {
         </div>
         <p class="panel-description">
           按需扩展外部能力，支持声明式 Skill 与 HTTP
-          MCP；执行类工具须由管理员明确授权。
+          MCP。在「外部插件授权」中设置各角色可用的工具、沙箱附件与回图权限。
         </p>
         <DismissibleMessage v-if="notice" @close="notice = ''">{{
           notice
@@ -585,10 +578,10 @@ async function remove() {
           />
         </div>
         <p v-if="!items.length && !busy" class="empty-cell">
-          还没有安装插件。导入后检查能力、配置服务，再前往「授权策略」为工作流与聊天放行。
+          还没有安装插件。导入后检查能力、配置服务，再前往「能力授权 →
+          外部插件授权」为工作流与聊天放行。
         </p>
       </section>
-      <PluginAuthorizationPanel v-else />
     </div>
     <AdminFormDialog
       v-if="showImport || preview || selected"
@@ -952,6 +945,35 @@ async function remove() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.plugin-toolbar {
+  gap: var(--bubblepilot-space-2);
+  justify-content: flex-start;
+  max-width: 100%;
+}
+.plugin-toolbar .button {
+  font-size: var(--bubblepilot-text-md);
+  padding-inline: var(--bubblepilot-space-3);
+}
+.plugin-toolbar .authorization-shortcut {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 75%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-info-bg);
+  border-color: var(--bubblepilot-info-line);
+}
+@media (max-width: 620px) {
+  .plugin-toolbar {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .plugin-toolbar .button {
+    padding-inline: var(--bubblepilot-space-1);
+    font-size: var(--bubblepilot-text-sm);
+  }
 }
 .plugin-test-required {
   flex-basis: 100%;

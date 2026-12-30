@@ -1,4 +1,5 @@
 import { chatDisplayNameSql } from "../archive/index.js";
+import type { InteractionPolicyService } from "../capabilities/index.js";
 import { parseWorkflowDefinition } from "./workflow-definition.js";
 import { parseTriggerConditions } from "./trigger-matcher.js";
 import { loadBackgroundContextSnapshot } from "../shared/context-settings.js";
@@ -49,6 +50,7 @@ export class IdleScheduler {
     private readonly timeZone: string,
     private readonly now: () => Date = () => new Date(),
     private readonly reportError: () => void = () => undefined,
+    private readonly interactionPolicies?: InteractionPolicyService,
   ) {}
   start(): void {
     if (this.timer) return;
@@ -79,6 +81,28 @@ export class IdleScheduler {
     return node?.type === "message-trigger" && node.config.idle?.enabled
       ? node.config.idle
       : undefined;
+  }
+  private async resolveConfig(
+    trigger: TriggerBinding,
+  ): Promise<IdleTriggerConfig | undefined> {
+    if (this.interactionPolicies) {
+      const state = await this.interactionPolicies.resolveIdleEffectiveState(
+        trigger.workflowId,
+      );
+      if (state.hasPolicies) {
+        if (state.providerChatIds.length === 0) return undefined;
+        return {
+          enabled: true,
+          chatIds: state.providerChatIds,
+          idleMinutes: state.config.idleMinutes,
+          timeZone: state.config.timeZone,
+          quietPeriods: state.config.quietPeriods,
+          dailyLimit: state.config.dailyLimit,
+          taskInstruction: state.config.taskInstruction,
+        };
+      }
+    }
+    return this.config(trigger);
   }
   private async activities(
     db: Pool | PoolClient = this.pool,
@@ -154,7 +178,7 @@ export class IdleScheduler {
     const now = this.now();
     const results = [];
     for (const trigger of bindings) {
-      const config = this.config(trigger);
+      const config = await this.resolveConfig(trigger);
       if (!config) continue;
       for (const chatId of config.chatIds) {
         const activity = activities.find((a) => a.provider_chat_id === chatId);
@@ -230,7 +254,7 @@ export class IdleScheduler {
     const candidates: Candidate[] = [];
     for (const activity of activities) {
       for (const trigger of triggers) {
-        const config = this.config(trigger);
+        const config = await this.resolveConfig(trigger);
         if (
           !config ||
           !config.chatIds.includes(activity.provider_chat_id) ||
@@ -314,7 +338,7 @@ export class IdleScheduler {
         createdAt: execution.createdAt,
         updatedAt: row.trigger_updated_at.toISOString(),
       };
-      const config = this.config(trigger);
+      const config = await this.resolveConfig(trigger);
       if (!config) continue;
       candidates.push({
         trigger,

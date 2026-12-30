@@ -1,6 +1,9 @@
 import { PostgresSingletonSettingsRepository } from "../shared/singleton-settings.js";
 
-import type { WebSearchFailurePolicy } from "./ai-types.js";
+import type {
+  WebSearchFailurePolicy,
+  WebSearchSourceDisplay,
+} from "./ai-types.js";
 import type {
   WebSearchSettingsRecord,
   WebSearchSettingsRepository,
@@ -13,6 +16,7 @@ interface SettingsRow {
   retry_delay_ms: number;
   max_results: number;
   failure_policy: WebSearchFailurePolicy;
+  source_display?: WebSearchSourceDisplay;
   version: number;
   updated_at: Date;
 }
@@ -36,6 +40,7 @@ export class PostgresWebSearchSettingsRepository
           "retry_delay_ms",
           "max_results",
           "failure_policy",
+          "source_display",
         ],
         toValues: (input) => [
           input.maxAttempts,
@@ -43,6 +48,7 @@ export class PostgresWebSearchSettingsRepository
           input.retryDelayMs,
           input.maxResults,
           input.failurePolicy,
+          input.sourceDisplay ?? "full",
         ],
         fromRow: (row) => ({
           maxAttempts: row.max_attempts,
@@ -50,6 +56,7 @@ export class PostgresWebSearchSettingsRepository
           retryDelayMs: row.retry_delay_ms,
           maxResults: row.max_results,
           failurePolicy: row.failure_policy,
+          sourceDisplay: row.source_display ?? "full",
           version: row.version,
           updatedAt: row.updated_at.toISOString(),
         }),

@@ -1,3 +1,4 @@
+import type { InteractionPolicyService } from "../capabilities/index.js";
 import {
   isScheduledTaskEvent,
   triggerType,
@@ -124,6 +125,7 @@ function replyTriggerEnabled(binding: TriggerBinding): boolean {
 export class WorkflowEngine implements MessageAutomation {
   private readonly gate: BoundedExecutionGate;
   private readonly timeZone: string;
+  private readonly interactionPolicies?: InteractionPolicyService;
   private readonly backgroundRetries = new Set<Promise<void>>();
 
   constructor(
@@ -134,6 +136,7 @@ export class WorkflowEngine implements MessageAutomation {
       queueCapacity?: number;
       queueWaitMs?: number;
       timeZone?: string;
+      interactionPolicies?: InteractionPolicyService;
     } = {},
   ) {
     this.gate = new BoundedExecutionGate(
@@ -142,6 +145,9 @@ export class WorkflowEngine implements MessageAutomation {
       options.queueWaitMs ?? 30_000,
     );
     this.timeZone = options.timeZone ?? runtimeTimeZone();
+    if (options.interactionPolicies !== undefined) {
+      this.interactionPolicies = options.interactionPolicies;
+    }
   }
 
   async close(): Promise<void> {
@@ -156,7 +162,28 @@ export class WorkflowEngine implements MessageAutomation {
     options: AutomationOptions = {},
   ): Promise<AutomationResult> {
     const bindings = await this.repository.listActiveTriggerBindings();
-    const candidates = bindings.filter((binding) => binding.messageEnabled);
+    const rawCandidates = bindings.filter((binding) => binding.messageEnabled);
+    const candidates: TriggerBinding[] = [];
+    for (const binding of rawCandidates) {
+      if (!this.interactionPolicies) {
+        candidates.push(binding);
+        continue;
+      }
+      const policy = await this.interactionPolicies.evaluateForProviderChat(
+        binding.workflowId,
+        "message",
+        envelope.chat.providerChatId,
+      );
+      if (!policy.hasPolicies) {
+        candidates.push(binding);
+      } else if (policy.enabled) {
+        // Model 2 interaction policy is authoritative for chat scope; bypass legacy chatIds list.
+        candidates.push({
+          ...binding,
+          conditions: { ...binding.conditions, chatIds: [] },
+        });
+      }
+    }
     let ordinary = candidates.filter(
       (binding) =>
         matchTrigger(envelope, binding.conditions, binding.includeFromMe)

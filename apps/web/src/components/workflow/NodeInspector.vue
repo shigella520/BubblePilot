@@ -1,36 +1,7 @@
 <script setup lang="ts">
-import ToggleSwitch from "../ToggleSwitch.vue";
-import { normalizeWebSearchPolicy } from "../../../../../modules/ai/web-search-policy";
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, vue/no-mutating-props */
-import ImageGenerationSettings from "./ImageGenerationSettings.vue";
-import AttachmentHandlingSettings from "./AttachmentHandlingSettings.vue";
-import ImageReplySettings from "./ImageReplySettings.vue";
-import ScheduledTriggerSettings from "./ScheduledTriggerSettings.vue";
-import IdleTriggerSettings from "./IdleTriggerSettings.vue";
+import { ArrowRight, Puzzle, ShieldCheck } from "@lucide/vue";
 import TriggerPreview from "./TriggerPreview.vue";
-import { computed, onMounted, ref, watch } from "vue";
-import { apiRequest } from "../../services/api";
-const authorizedPluginIds = ref<string[]>([]);
-async function loadAuthorizedPlugins(workflowId?: string) {
-  if (!workflowId) {
-    authorizedPluginIds.value = [];
-    return;
-  }
-  try {
-    const rules = await apiRequest<
-      Array<{ pluginId: string; enabled: boolean }>
-    >(
-      `/api/v1/plugin-authorizations?workflowId=${encodeURIComponent(workflowId)}`,
-    );
-    authorizedPluginIds.value = [
-      ...new Set(
-        rules.filter((rule) => rule.enabled).map((rule) => rule.pluginId),
-      ),
-    ];
-  } catch {
-    authorizedPluginIds.value = [];
-  }
-}
 import { executionPolicy } from "../../../../../modules/ai/execution-policy";
 import ContextTemplateEditor from "./ContextTemplateEditor.vue";
 
@@ -87,17 +58,6 @@ const props = defineProps<{
   workflowId?: string;
   references?: Array<string | { value: string; label: string }>;
 }>();
-const effectivePluginIds = computed(() => [
-  ...new Set<string>([
-    ...authorizedPluginIds.value,
-    ...((props.config.pluginIds ?? []) as string[]),
-  ]),
-]);
-onMounted(() => void loadAuthorizedPlugins(props.workflowId));
-watch(
-  () => props.workflowId,
-  (id) => void loadAuthorizedPlugins(id),
-);
 const emit = defineEmits<{
   (event: "update:name", value: string): void;
   (event: "update:input", port: string, value: any): void;
@@ -165,32 +125,6 @@ function templateReferences() {
   });
   return [...contextTemplateReferences, ...outputs];
 }
-function chatOptions(): Array<{ value: string; label: string }> {
-  const fields = props.node.data.block.config as Array<{
-    name: string;
-    options?: Array<{ value: string; label: string }>;
-  }>;
-  const options = fields.find((item) => item.name === "chatIds")?.options ?? [];
-  const ids = (props.config.chatIds ?? []) as string[];
-  return [
-    ...options,
-    ...ids
-      .filter((id) => !options.some((item) => item.value === id))
-      .map((id) => ({ value: id, label: `${id}（当前列表不可用）` })),
-  ];
-}
-function selectedChatMode(): boolean {
-  return Boolean(
-    props.config._chatSelectionMode ?? props.config.chatIds?.length > 0,
-  );
-}
-function toggleChat(id: string, checked: boolean) {
-  props.config._chatSelectionMode = true;
-  const ids = (props.config.chatIds ?? []) as string[];
-  props.config.chatIds = checked
-    ? [...new Set([...ids, id])]
-    : ids.filter((value) => value !== id);
-}
 function configVisible(item: any): boolean {
   if (
     props.node?.data.block.type === "message-trigger" &&
@@ -219,108 +153,45 @@ function configVisible(item: any): boolean {
     </div>
     <section
       v-if="node.data.block.type === 'message-trigger'"
-      class="chat-scope-settings"
+      class="capability-redirect-card"
     >
-      <h4>聊天范围</h4>
-      <label
-        ><input
-          type="radio"
-          name="chat-scope"
-          :checked="!selectedChatMode()"
-          @change="
-            props.config._chatSelectionMode = false;
-            props.config.chatIds = [];
-          "
-        />不限聊天</label
+      <RouterLink
+        class="authorization-link"
+        :to="{
+          path: '/permissions',
+          query: {
+            tab: 'interaction',
+            ...(props.workflowId ? { workflowId: props.workflowId } : {}),
+          },
+        }"
       >
-      <label
-        ><input
-          type="radio"
-          name="chat-scope"
-          :checked="selectedChatMode()"
-          @change="props.config._chatSelectionMode = true"
-        />仅选定聊天</label
-      >
-      <fieldset v-if="selectedChatMode()">
-        <legend>允许消息触发的聊天</legend>
-        <label v-for="chat in chatOptions()" :key="chat.value"
-          ><input
-            type="checkbox"
-            :checked="(props.config.chatIds ?? []).includes(chat.value)"
-            @change="
-              toggleChat(
-                chat.value,
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />{{ chat.label }}</label
-        >
-        <p v-if="!props.config.chatIds?.length" role="alert">
-          请至少选择一个聊天后保存。
-        </p>
-      </fieldset>
-      <p>仅控制消息触发；主动发言范围在下方独立选择。</p>
+        <ShieldCheck :size="16" />互动能力授权<ArrowRight :size="15" />
+      </RouterLink>
+      <p>调整消息响应、定时提醒和主动发言的聊天范围。保存后即时生效。</p>
     </section>
-    <IdleTriggerSettings
-      v-if="node.data.block.type === 'message-trigger'"
-      :model-value="props.config.idle"
-      :chats="
-        node.data.block.config.find((field: any) => field.name === 'chatIds')
-          ?.options ?? []
-      "
-      @update:model-value="(value) => (props.config.idle = value)"
-    />
-    <ScheduledTriggerSettings
-      v-if="node.data.block.type === 'message-trigger'"
-      :model-value="props.config.scheduled"
-      :chats="
-        node.data.block.config.find((field: any) => field.name === 'chatIds')
-          ?.options ?? []
-      "
-      @update:model-value="(value) => (props.config.scheduled = value)"
-    />
     <section
-      v-if="node.data.block.type === 'ai-chat'"
-      class="plugin-node-config"
+      v-else-if="node.data.block.type === 'ai-chat'"
+      class="capability-redirect-card"
     >
-      <h4>外部插件</h4>
-      <p>
-        插件授权已迁移至独立权限策略模块，按工作流、聊天范围与行为分层统一配置。
-      </p>
-      <RouterLink :to="{ path: '/plugins', query: { tab: 'authorizations' } }"
-        >前往插件授权策略管理 →</RouterLink
+      <RouterLink
+        class="authorization-link"
+        :to="{
+          path: '/permissions',
+          query: {
+            tab: 'plugins',
+            ...(props.workflowId ? { workflowId: props.workflowId } : {}),
+          },
+        }"
       >
+        <Puzzle :size="16" />外部插件授权<ArrowRight :size="15" />
+      </RouterLink>
+      <p>管理插件、沙箱附件、回图与生图权限。</p>
+      <div class="capability-redirect-links">
+        内置能力
+        <RouterLink to="/ai#search-settings">联网搜索</RouterLink>
+        <RouterLink to="/memes">表情包库</RouterLink>
+      </div>
     </section>
-    <ImageReplySettings
-      v-if="node.data.block.type === 'ai-chat'"
-      :model-value="props.config.imageReply"
-      :plugin-ids="effectivePluginIds"
-      :output-format="props.config.outputFormat ?? 'text'"
-      @update:model-value="(value) => (props.config.imageReply = value)"
-    />
-    <AttachmentHandlingSettings
-      v-if="node.data.block.type === 'ai-chat'"
-      :model-value="props.config.attachmentHandling"
-      :plugin-ids="effectivePluginIds"
-      :output-format="props.config.outputFormat ?? 'text'"
-      @update:model-value="(value) => (props.config.attachmentHandling = value)"
-    />
-    <ImageGenerationSettings
-      v-if="node.data.block.type === 'ai-chat'"
-      :model-value="props.config.imageGeneration"
-      :plugin-ids="effectivePluginIds"
-      :output-format="props.config.outputFormat ?? 'text'"
-      :sandbox-targets="[
-        props.config.imageReply?.enabled ? props.config.imageReply : undefined,
-        props.config.attachmentHandling?.enabled
-          ? props.config.attachmentHandling
-          : undefined,
-      ]"
-      @update:model-value="(value) => (props.config.imageGeneration = value)"
-    />
-    <RouterLink v-if="node.data.block.type === 'ai-chat'" to="/memes"
-      >管理表情包库</RouterLink
-    >
     <label
       >节点名称<input
         :value="node.data.label"
@@ -409,20 +280,8 @@ function configVisible(item: any): boolean {
     >
       <label
         ><span>{{ item.label }}</span
-        ><ToggleSwitch
-          v-if="
-            props.node.data.block.type === 'ai-chat' &&
-            item.name === 'webSearch'
-          "
-          :label="item.label"
-          :model-value="
-            normalizeWebSearchPolicy(props.config.webSearch) === 'auto'
-          "
-          @update:model-value="
-            props.config.webSearch = $event ? 'auto' : 'disabled'
-          " />
-        <ContextTemplateEditor
-          v-else-if="item.type === 'template'"
+        ><ContextTemplateEditor
+          v-if="item.type === 'template'"
           :model-value="String(props.config[item.name] ?? '')"
           :references="templateReferences()"
           @update:model-value="
@@ -493,30 +352,45 @@ function configVisible(item: any): boolean {
 </template>
 
 <style scoped>
-.chat-scope-settings {
+.capability-redirect-card {
   display: grid;
-  gap: 12px;
-  margin-bottom: 24px;
+  gap: var(--bubblepilot-space-1);
+  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-3);
+  margin-bottom: var(--bubblepilot-space-3);
+  border-radius: var(--bubblepilot-radius-sm);
+  background: var(--bubblepilot-info-bg);
+  font-size: var(--bubblepilot-text-sm);
+  color: var(--bubblepilot-neutral);
+  line-height: 1.55;
 }
-.chat-scope-settings label {
+.capability-redirect-card p {
+  margin: 0;
+}
+.capability-redirect-card a {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 73%,
+    var(--bubblepilot-text)
+  );
+  font-weight: 600;
+}
+.capability-redirect-card a:hover {
+  text-decoration: underline;
+}
+.authorization-link,
+.capability-redirect-links {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--bubblepilot-space-2);
+  min-height: 26px;
 }
-.chat-scope-settings input {
-  width: auto;
+.authorization-link {
+  font-size: var(--bubblepilot-text-md);
 }
-.chat-scope-settings fieldset {
-  display: grid;
-  gap: 10px;
-  max-height: 260px;
-  overflow: auto;
-  border: 1px solid var(--bubblepilot-line, #ddd);
-  border-radius: 12px;
-  padding: 12px;
+.authorization-link svg:last-child {
+  margin-left: auto;
 }
-.chat-scope-settings p {
-  font-size: 13px;
-  color: var(--bubblepilot-muted, #666);
+.capability-redirect-links {
+  flex-wrap: wrap;
 }
 </style>

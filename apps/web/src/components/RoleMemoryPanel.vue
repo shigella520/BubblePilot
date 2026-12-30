@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  ArrowRight,
   Brain,
   Download,
   History,
@@ -8,10 +9,12 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "@lucide/vue";
 import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 
 import AdminDetailDialog from "./AdminDetailDialog.vue";
 import DismissibleMessage from "./DismissibleMessage.vue";
@@ -148,9 +151,13 @@ const props = defineProps<{
   aiRoutes: readonly AiRouteOption[];
 }>();
 
+const currentRoute = useRoute();
 const session = useSessionStore();
 const selectedWorkflowId = ref("");
 const monitoredChats = ref<MonitoredChat[]>([]);
+const chatsLoading = ref(true);
+const chatsUnavailable = ref(false);
+const policiesUnavailable = ref(false);
 const overview = ref<OverviewPayload | null>(null);
 const fullDocuments = ref<RoleMemoryDocument[]>([]);
 const selectedDocumentId = ref("");
@@ -192,6 +199,40 @@ const form = reactive({
 
 const enabledChats = computed(() =>
   monitoredChats.value.filter((chat) => chat.enabled),
+);
+
+interface RoleMemoryPolicyRule {
+  chatScope: "all" | "chat";
+  chatId: string | null;
+  enabled: boolean;
+}
+const roleMemoryPolicies = ref<RoleMemoryPolicyRule[]>([]);
+
+const effectiveAuthorizedChats = computed(() => {
+  if (roleMemoryPolicies.value.length === 0) {
+    return enabledChats.value.filter((chat) =>
+      form.authorizedChatIds.includes(chat.id),
+    );
+  }
+  const defaultRule = roleMemoryPolicies.value.find(
+    (item) => item.chatScope === "all",
+  );
+  const overrideByChat = new Map(
+    roleMemoryPolicies.value
+      .filter((item) => item.chatScope === "chat" && item.chatId)
+      .map((item) => [item.chatId as string, item.enabled]),
+  );
+  return enabledChats.value.filter((chat) => {
+    const override = overrideByChat.get(chat.id);
+    if (override !== undefined) return override;
+    return Boolean(defaultRule?.enabled);
+  });
+});
+
+const roleMemoryDefaultEnabled = computed(() =>
+  Boolean(
+    roleMemoryPolicies.value.find((item) => item.chatScope === "all")?.enabled,
+  ),
 );
 
 const activeDocumentSummary = computed(() => {
@@ -320,34 +361,41 @@ function applySettingsToForm(settings: RoleMemorySettings) {
   form.version = settings.version;
 }
 
-function toggleAuthorizedChat(chatId: string) {
-  if (form.authorizedChatIds.includes(chatId)) {
-    form.authorizedChatIds = form.authorizedChatIds.filter(
-      (id) => id !== chatId,
-    );
-  } else {
-    form.authorizedChatIds = [...form.authorizedChatIds, chatId];
-  }
+function refreshOverview() {
+  void loadOverview();
+  void loadChats();
 }
 
 async function loadChats() {
+  chatsLoading.value = true;
   try {
     monitoredChats.value = await apiAllPages<MonitoredChat>(
       "/api/v1/chat-monitoring?limit=100",
     );
+    chatsUnavailable.value = false;
   } catch {
-    // Non-fatal; workflow overview still renders.
+    chatsUnavailable.value = true;
+  } finally {
+    chatsLoading.value = false;
   }
 }
 
 async function loadOverview() {
   if (!selectedWorkflowId.value) return;
   loading.value = true;
+  policiesUnavailable.value = true;
   try {
-    const data = await apiRequest<OverviewPayload>(
-      `/api/v1/role-memory/workflows/${encodeURIComponent(selectedWorkflowId.value)}`,
-    );
+    const [data, policies] = await Promise.all([
+      apiRequest<OverviewPayload>(
+        `/api/v1/role-memory/workflows/${encodeURIComponent(selectedWorkflowId.value)}`,
+      ),
+      apiRequest<RoleMemoryPolicyRule[]>(
+        `/api/v1/interaction-policies?workflowId=${encodeURIComponent(selectedWorkflowId.value)}&capability=role-memory`,
+      ).catch(() => null),
+    ]);
     overview.value = data;
+    policiesUnavailable.value = policies === null;
+    roleMemoryPolicies.value = policies ?? [];
     applySettingsToForm(data.settings);
     if (
       !data.documents.some((doc) => doc.id === selectedDocumentId.value) &&
@@ -578,7 +626,9 @@ watch(
   (items) => {
     if (!selectedWorkflowId.value && items.length > 0) {
       const preferred =
-        items.find((item) => item.status === "active") ?? items[0];
+        items.find((item) => item.id === currentRoute.query.workflowId) ??
+        items.find((item) => item.status === "active") ??
+        items[0];
       if (preferred) selectedWorkflowId.value = preferred.id;
     }
   },
@@ -638,8 +688,8 @@ onMounted(() => {
         <button
           class="button secondary"
           type="button"
-          :disabled="!selectedWorkflowId || loading"
-          @click="loadOverview"
+          :disabled="!selectedWorkflowId || loading || chatsLoading"
+          @click="refreshOverview"
         >
           <RefreshCw :size="16" :class="{ 'button-spinner': loading }" />刷新
         </button>
@@ -732,28 +782,52 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="authorized-chats-block">
-          <span class="field-label">授权参与反思与前缀注入的聊天</span>
-          <div v-if="enabledChats.length" class="chat-chip-list">
-            <label
-              v-for="chat in enabledChats"
-              :key="chat.id"
-              class="chat-chip"
-              :class="{ selected: form.authorizedChatIds.includes(chat.id) }"
-            >
-              <input
-                type="checkbox"
-                :checked="form.authorizedChatIds.includes(chat.id)"
-                :disabled="!session.sensitiveActive || savingSettings"
-                @change="toggleAuthorizedChat(chat.id)"
-              />
-              <span>{{ chat.displayName || chat.providerChatId }}</span>
-            </label>
+        <section class="authorized-chats-block" aria-label="生效聊天范围">
+          <div class="authorized-chats-head">
+            <strong><ShieldCheck :size="15" />生效聊天范围</strong>
+            <RouterLink
+              :to="{
+                path: '/permissions',
+                query: { tab: 'interaction', workflowId: selectedWorkflowId },
+              }"
+              >前往能力授权<ArrowRight :size="14"
+            /></RouterLink>
           </div>
-          <p v-else class="muted">
-            暂无已启用监听的聊天，请先在「消息 → 监听范围」启用聊天。
+          <p v-if="loading || chatsLoading" class="muted" role="status">
+            正在读取授权范围…
           </p>
-        </div>
+          <p
+            v-else-if="chatsUnavailable || policiesUnavailable"
+            class="muted"
+            role="status"
+          >
+            暂时无法确认生效范围，请刷新重试。
+          </p>
+          <template v-else>
+            <p class="scope-summary">
+              <span :class="{ allowed: roleMemoryDefaultEnabled }">{{
+                roleMemoryDefaultEnabled ? "默认允许" : "默认关闭"
+              }}</span>
+              已监听聊天中有 {{ effectiveAuthorizedChats.length }} 个获授权
+            </p>
+            <ul
+              v-if="effectiveAuthorizedChats.length"
+              class="chat-chip-list"
+              aria-label="已授权聊天"
+            >
+              <li
+                v-for="chat in effectiveAuthorizedChats"
+                :key="chat.id"
+                :title="chat.displayName || chat.providerChatId"
+              >
+                {{ chat.displayName || chat.providerChatId }}
+              </li>
+            </ul>
+            <p v-else class="muted">
+              在「互动能力授权」中为已监听聊天开启角色记忆。
+            </p>
+          </template>
+        </section>
 
         <details class="advanced-params">
           <summary>
@@ -985,7 +1059,7 @@ onMounted(() => {
         </template>
 
         <p v-else class="empty-panel compact">
-          请先勾选授权聊天并保存配置以初始化记忆本。
+          请在「能力授权」中确认聊天范围，并保存角色记忆配置以初始化记忆本。
         </p>
       </div>
 
@@ -1191,6 +1265,13 @@ onMounted(() => {
   gap: var(--bubblepilot-space-4);
   min-width: 0;
 }
+.authorized-chats-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bubblepilot-space-2);
+}
 .muted {
   color: var(--bubblepilot-muted);
   font-size: var(--bubblepilot-text-xs);
@@ -1307,34 +1388,70 @@ onMounted(() => {
 }
 .authorized-chats-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--bubblepilot-space-2);
+  padding: var(--bubblepilot-space-3);
   margin-bottom: var(--bubblepilot-space-3);
-}
-.field-label {
+  background: var(--bubblepilot-surface);
+  border-radius: var(--bubblepilot-radius-sm);
   font-size: var(--bubblepilot-text-sm);
-  font-weight: 600;
 }
+.authorized-chats-head strong,
+.authorized-chats-head a,
+.scope-summary,
 .chat-chip-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.chat-chip {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  border-radius: 999px;
-  background: var(--bubblepilot-surface);
-  font-size: var(--bubblepilot-text-sm);
+  flex-wrap: wrap;
+  gap: var(--bubblepilot-space-2);
+}
+.authorized-chats-head a {
+  font-weight: 600;
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 75%,
+    var(--bubblepilot-text)
+  );
+  min-height: 30px;
+}
+.authorized-chats-head a:hover {
+  text-decoration: underline;
+}
+.authorized-chats-block p,
+.chat-chip-list {
+  margin: 0;
+  color: var(--bubblepilot-neutral);
+}
+.chat-chip-list {
+  list-style: none;
+  padding: 0;
+  max-height: 9rem;
+  overflow: auto;
+}
+.chat-chip-list li,
+.scope-summary span {
+  padding: var(--bubblepilot-space-1) var(--bubblepilot-space-2);
+  background: var(--bubblepilot-surface-subtle);
+  border-radius: var(--bubblepilot-radius-sm);
   max-width: 100%;
   overflow-wrap: anywhere;
-  cursor: pointer;
 }
-.chat-chip.selected {
-  border-color: var(--bubblepilot-info-line);
-  background: var(--bubblepilot-info-bg);
+.chat-chip-list li {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.scope-summary span {
+  background: var(--bubblepilot-neutral-bg);
+  font-weight: 600;
+}
+.scope-summary .allowed {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-success) 65%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-success-bg);
 }
 .advanced-params {
   margin-bottom: var(--bubblepilot-space-3);

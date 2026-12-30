@@ -11,6 +11,7 @@ import DashboardView from "./views/DashboardView.vue";
 import ExecutionsView from "./views/ExecutionsView.vue";
 import LoginView from "./views/LoginView.vue";
 import MessagesView from "./views/MessagesView.vue";
+import PermissionsView from "./views/PermissionsView.vue";
 import SettingsView from "./views/SettingsView.vue";
 
 export default createRouter({
@@ -23,6 +24,7 @@ export default createRouter({
     { path: "/automation", component: AutomationView },
     { path: "/automation/new", component: WorkflowCanvasView },
     { path: "/automation/:workflowId", component: WorkflowCanvasView },
+    { path: "/permissions", component: PermissionsView },
     { path: "/plugins", component: PluginsView },
     { path: "/memes", component: MemesView },
     { path: "/ai", component: AiView },

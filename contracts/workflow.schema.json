@@ -1228,7 +1228,6 @@
                     "enum": ["disabled", "auto"]
                   },
                   "webSearchSources": {
-                    "default": "full",
                     "type": "string",
                     "enum": ["full", "compact", "hidden"]
                   },
@@ -1246,7 +1245,6 @@
                   "maxOutputTokens",
                   "targetOutputCharacters",
                   "temperature",
-                  "webSearchSources",
                   "outputFormat"
                 ],
                 "additionalProperties": false

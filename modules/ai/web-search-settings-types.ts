@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import type { WebSearchFailurePolicy } from "./ai-types.js";
+import type {
+  WebSearchFailurePolicy,
+  WebSearchSourceDisplay,
+} from "./ai-types.js";
 
 export interface WebSearchRuntimeSettings {
   maxAttempts: number;
@@ -8,6 +11,7 @@ export interface WebSearchRuntimeSettings {
   retryDelayMs: number;
   maxResults: number;
   failurePolicy: WebSearchFailurePolicy;
+  sourceDisplay?: WebSearchSourceDisplay;
 }
 
 export interface WebSearchSettingsView extends WebSearchRuntimeSettings {
@@ -22,6 +26,7 @@ const runtimeFields = {
   retryDelayMs: z.number().int().min(0).max(5_000),
   maxResults: z.number().int().min(1).max(20),
   failurePolicy: z.enum(["mode-default", "fail", "continue"]),
+  sourceDisplay: z.enum(["full", "compact", "hidden"]).default("full"),
 };
 
 export const webSearchSettingsUpdateSchema = z.object({
