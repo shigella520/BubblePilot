@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 
 import { PostgresInteractionPolicyRepository } from "../modules/capabilities/index.js";
 
@@ -14,6 +22,8 @@ describe.runIf(testDatabaseUrl !== undefined)(
     let workflowId: string;
     let chatAId: string;
     let chatBId: string;
+    let providerChatA: string;
+    let providerChatB: string;
 
     beforeAll(() => {
       repository = new PostgresInteractionPolicyRepository(
@@ -26,25 +36,20 @@ describe.runIf(testDatabaseUrl !== undefined)(
       workflowId = randomUUID();
       chatAId = randomUUID();
       chatBId = randomUUID();
-
-      await pool.query("DELETE FROM workflow_interaction_policies");
-      await pool.query("DELETE FROM bot_triggers");
-      await pool.query("DELETE FROM workflows WHERE name LIKE 'fictional-%'");
-      await pool.query(
-        "DELETE FROM chats WHERE provider_chat_id LIKE 'fictional-%'",
-      );
+      providerChatA = `fictional-policy-chat-a-${workflowId}`;
+      providerChatB = `fictional-policy-chat-b-${workflowId}`;
 
       await pool.query(
         `INSERT INTO workflows (id, name, description, status, latest_version)
-         VALUES ($1, 'fictional-policy-workflow', 'Fictional workflow', 'active', 1)`,
-        [workflowId],
+         VALUES ($1, $2, 'Fictional workflow', 'active', 1)`,
+        [workflowId, `fictional-policy-workflow-${workflowId}`],
       );
       await pool.query(
         `INSERT INTO chats (id, provider, provider_chat_id, type, display_name, enabled)
          VALUES
-           ($1, 'bluebubbles', 'fictional-chat-a', 'group', 'Fictional Group A', true),
-           ($2, 'bluebubbles', 'fictional-chat-b', 'direct', 'Fictional Direct B', true)`,
-        [chatAId, chatBId],
+           ($1, 'bluebubbles', $3, 'group', 'Fictional Group A', true),
+           ($2, 'bluebubbles', $4, 'direct', 'Fictional Direct B', true)`,
+        [chatAId, chatBId, providerChatA, providerChatB],
       );
       await pool.query(
         `INSERT INTO bot_triggers (
@@ -52,11 +57,26 @@ describe.runIf(testDatabaseUrl !== undefined)(
            include_from_me, enabled, message_enabled, idle_enabled, scheduled_enabled
          )
          VALUES (
-           $1, 'fictional-trigger', $2, 1, '{}'::jsonb,
+           $1, $2, $3, 1, '{}'::jsonb,
            false, true, true, false, false
          )`,
-        [randomUUID(), workflowId],
+        [randomUUID(), `fictional-policy-trigger-${workflowId}`, workflowId],
       );
+    });
+
+    afterEach(async () => {
+      await pool.query(
+        "DELETE FROM workflow_interaction_policies WHERE workflow_id = $1",
+        [workflowId],
+      );
+      await pool.query("DELETE FROM bot_triggers WHERE workflow_id = $1", [
+        workflowId,
+      ]);
+      await pool.query("DELETE FROM workflows WHERE id = $1", [workflowId]);
+      await pool.query("DELETE FROM chats WHERE id IN ($1, $2)", [
+        chatAId,
+        chatBId,
+      ]);
     });
 
     afterAll(async () => {
@@ -87,7 +107,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         repository.evaluateForProviderChat(
           workflowId,
           "message",
-          "fictional-chat-a",
+          providerChatA,
         ),
       ).resolves.toMatchObject({ hasPolicies: true, enabled: true });
 
@@ -95,7 +115,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
         repository.evaluateForProviderChat(
           workflowId,
           "message",
-          "fictional-chat-b",
+          providerChatB,
         ),
       ).resolves.toMatchObject({ hasPolicies: true, enabled: false });
 
@@ -103,7 +123,8 @@ describe.runIf(testDatabaseUrl !== undefined)(
         workflowId,
         "message",
       );
-      expect(effective?.chatIds).toEqual([chatAId]);
+      expect(effective?.chatIds).toContain(chatAId);
+      expect(effective?.chatIds).not.toContain(chatBId);
 
       await expect(repository.deletePolicy(denyRule.id)).resolves.toBe(true);
 
@@ -160,7 +181,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
 
       const scheduled = await repository.resolveScheduledConfig(
         workflowId,
-        "fictional-chat-a",
+        providerChatA,
       );
       expect(scheduled).toEqual({
         hasPolicies: true,
@@ -170,7 +191,7 @@ describe.runIf(testDatabaseUrl !== undefined)(
 
       const idle = await repository.resolveIdleEffectiveState(workflowId);
       expect(idle.hasPolicies).toBe(true);
-      expect(idle.providerChatIds).toEqual(["fictional-chat-a"]);
+      expect(idle.providerChatIds).toEqual([providerChatA]);
       expect(idle.config.idleMinutes).toBe(45);
       expect(idle.config.dailyLimit).toBe(3);
     });
