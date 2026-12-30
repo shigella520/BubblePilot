@@ -31,30 +31,33 @@ function rule(
 }
 
 describe("authorization view inheritance", () => {
-  it("keeps an explicit denial distinct from a missing default, including after removing a chat override", () => {
-    const global = rule("all", true);
+  it("treats group and direct defaults as deny-by-default roots overridden by chat rules", () => {
     const group = rule("group", false);
     const override = rule("chat", true, "club");
-    const view = policyIndex([override, global, group], (r) => r.key, chats);
+    const view = policyIndex([override, group], (r) => r.key, chats);
     expect(view.overriddenIds).toEqual(new Set(["club"]));
     expect(view.resolve("fictional", "chat", "club")).toMatchObject({
       own: override,
       effective: override,
       fallback: group,
       fallbackSource: "群聊默认",
+      source: "指定聊天覆盖",
     });
     expect(view.resolve("fictional", "group")).toMatchObject({
       own: group,
       effective: group,
-      fallback: global,
+      fallback: null,
+      source: "群聊默认",
     });
+    // Missing direct root defaults to null (deny-by-default), never falls back to a global layer.
     expect(view.resolve("fictional", "chat", "friend")).toMatchObject({
       own: null,
-      effective: global,
-      source: "私聊默认 → 全局兜底",
+      effective: null,
+      fallback: null,
+      source: "私聊默认",
     });
     expect(
-      policyIndex([global, group], (r) => r.key, chats).resolve(
+      policyIndex([group], (r) => r.key, chats).resolve(
         "fictional",
         "chat",
         "club",
@@ -62,17 +65,13 @@ describe("authorization view inheritance", () => {
     ).toBe(group);
   });
 
-  it("inherits the exact type-specific tool exceptions without merging other plugins or the global rule", () => {
+  it("inherits the exact type-specific tool exceptions without merging other plugins", () => {
     const direct = {
       ...rule("direct", true),
       excludedTools: ["fictional/write"],
     };
     const view = policyIndex(
-      [
-        { ...rule("all", true), excludedTools: [] },
-        direct,
-        { ...direct, key: "another", enabled: false },
-      ],
+      [direct, { ...direct, key: "another", enabled: false }],
       (r) => r.key,
       chats,
     );
@@ -84,17 +83,21 @@ describe("authorization view inheritance", () => {
     expect(view.overriddenIds.size).toBe(0);
   });
 
-  it("uses all for unknown chat types and exposes the fallback chain for a revoked chat", () => {
-    const global = rule("all", false);
+  it("denies unknown chat types by default and preserves chat override fallback source", () => {
     const view = policyIndex(
-      [global, rule("direct", true), rule("chat", false, "club")],
+      [rule("direct", true), rule("chat", false, "club")],
       (r) => r.key,
       chats,
     );
-    expect(view.resolve("fictional", "chat", "other").effective).toBe(global);
-    expect(view.resolve("fictional", "chat", "club").fallbackSource).toBe(
-      "群聊默认 → 全局兜底",
-    );
+    expect(view.resolve("fictional", "chat", "other")).toMatchObject({
+      own: null,
+      effective: null,
+      source: "默认禁止",
+    });
+    expect(view.resolve("fictional", "chat", "club")).toMatchObject({
+      fallbackSource: "群聊默认",
+      source: "指定聊天覆盖",
+    });
     expect(view.resolve("fictional", "chat", "club").effective?.chatScope).toBe(
       "chat",
     );

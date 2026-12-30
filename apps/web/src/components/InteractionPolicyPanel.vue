@@ -228,10 +228,6 @@ function capabilityChatOverrides(capability: InteractionCapability) {
     );
 }
 
-const selectedDefaultPolicy = computed(() =>
-  findPolicy(selectedCapability.value, "all"),
-);
-
 const selectedChatOverrides = computed(() =>
   capabilityChatOverrides(selectedCapability.value),
 );
@@ -292,7 +288,7 @@ function matrixValue(
   scope: ChatScope,
   chatId: string | null,
 ): MatrixValue {
-  const { own, effective, source, viaGlobal } = policyLookup.value.resolve(
+  const { own, effective, source } = policyLookup.value.resolve(
     key,
     scope,
     chatId,
@@ -305,8 +301,7 @@ function matrixValue(
         ? "deny"
         : "off",
     source,
-    independent: Boolean(own),
-    viaGlobal,
+    independent: scope !== "chat" || Boolean(own),
   };
 }
 
@@ -500,7 +495,6 @@ async function saveCapabilityConfig(capability: "scheduled" | "idle") {
   error.value = "";
   notice.value = "";
   try {
-    const existing = findPolicy(capability, "all");
     const config =
       capability === "scheduled"
         ? {
@@ -525,7 +519,7 @@ async function saveCapabilityConfig(capability: "scheduled" | "idle") {
         capability,
         chatScope: "all",
         chatId: null,
-        enabled: existing?.enabled ?? false,
+        enabled: false,
         config,
       }),
     });
@@ -590,10 +584,7 @@ async function restoreInheritance(rule: InteractionPolicyRule) {
       method: "DELETE",
     });
     await refreshPoliciesOnly();
-    notice.value =
-      rule.chatScope === "chat"
-        ? "已恢复继承默认策略。"
-        : scopeNames[rule.chatScope] + "已恢复继承全局兜底。";
+    notice.value = "已恢复继承默认策略。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -782,14 +773,7 @@ onMounted(() => void loadAll());
           <p>{{ currentCapabilityMeta.description }}</p>
         </header>
 
-        <PolicyDefaults
-          :rows="defaults"
-          :global-rule="selectedDefaultPolicy"
-          :global-label="editorLabel(selectedDefaultPolicy)"
-          :inheriting="availableMonitoredChats"
-          :disabled="busy || Boolean(savingKey) || configSaving"
-          @restore="restoreInheritance"
-        >
+        <PolicyDefaults :rows="defaults" :inheriting="availableMonitoredChats">
           <template #default="{ scope, rule }">
             <div class="switch-control default-switch">
               <strong>{{ editorLabel(rule) }}</strong>
@@ -1180,7 +1164,7 @@ onMounted(() => void loadAll());
               {{
                 cellDialogForm.chatScope === "chat"
                   ? "关闭后将作为「明确拒绝」覆盖规则生效，不会回退到默认策略。"
-                  : "保存后独立设置该类型的默认策略，不影响已有聊天覆盖。"
+                  : "作为该类型聊天的默认根策略生效（未开启即默认禁止），不影响已单独设置的聊天覆盖。"
               }}
             </small>
           </div>
@@ -1190,7 +1174,10 @@ onMounted(() => void loadAll());
 
       <template #actions>
         <button
-          v-if="cellDialogForm.hasExistingRule"
+          v-if="
+            cellDialogForm.chatScope === 'chat' &&
+            cellDialogForm.hasExistingRule
+          "
           type="button"
           class="button secondary"
           :disabled="cellDialogBusy"

@@ -404,12 +404,6 @@ const selectedPlugin = computed(
   () => pluginMap.value.get(selectedPluginId.value) ?? null,
 );
 
-const selectedDefaultRule = computed(() =>
-  selectedPluginId.value
-    ? index.value.find(selectedPluginId.value, "all")
-    : null,
-);
-
 const selectedChatOverrides = computed(() =>
   selectedPluginId.value
     ? workflowRules.value
@@ -559,7 +553,7 @@ function matrixValue(
   scope: ChatScope,
   chatId: string | null,
 ): MatrixValue {
-  const { own, effective, source, viaGlobal } = index.value.resolve(
+  const { own, effective, source } = index.value.resolve(
     pluginId,
     scope,
     chatId,
@@ -574,8 +568,7 @@ function matrixValue(
           ? "off"
           : summary.tone,
     source,
-    independent: Boolean(own),
-    viaGlobal,
+    independent: scope !== "chat" || Boolean(own),
     custom: summary.hasCustom,
     detail: tricolorTooltip(tricolorFor(effective, pluginId), summary, source),
   };
@@ -713,7 +706,7 @@ async function applyPreset(
   error.value = "";
   notice.value = "";
   try {
-    if (scope === "all" && preset === "off") {
+    if (scope !== "chat" && preset === "off") {
       const existing = index.value.find(pluginId, scope, chatId);
       if (existing) {
         await apiRequest(`/api/v1/plugin-authorizations/${existing.id}`, {
@@ -721,7 +714,7 @@ async function applyPreset(
         });
       }
       await refreshRulesOnly();
-      notice.value = "已关闭默认授权。";
+      notice.value = `${scopeNames[scope]}已设为未授权。`;
       return;
     }
 
@@ -778,10 +771,7 @@ async function restoreInheritance(rule: AuthorizationRule) {
       method: "DELETE",
     });
     await refreshRulesOnly();
-    notice.value =
-      rule.chatScope === "chat"
-        ? "已恢复继承默认策略。"
-        : scopeNames[rule.chatScope] + "已恢复继承全局兜底。";
+    notice.value = "已恢复继承默认策略。";
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -1049,16 +1039,7 @@ onMounted(() => void loadAll());
           </div>
         </header>
 
-        <PolicyDefaults
-          :rows="defaults"
-          :global-rule="selectedDefaultRule"
-          :global-label="
-            effectiveSummary(selectedDefaultRule, selectedPlugin.id).label
-          "
-          :inheriting="availableMonitoredChats"
-          :disabled="busy || Boolean(savingKey)"
-          @restore="restoreInheritance"
-        >
+        <PolicyDefaults :rows="defaults" :inheriting="availableMonitoredChats">
           <template #default="{ scope, rule }">
             <div
               class="preset-group defaults-presets"
@@ -1309,9 +1290,7 @@ onMounted(() => void loadAll());
               {{
                 fineTuneForm.chatScope === "chat"
                   ? "关闭后将作为「明确拒绝」覆盖规则生效，不会回退到默认策略。"
-                  : fineTuneForm.chatScope === "all"
-                    ? "仅影响继承全局兜底的聊天。"
-                    : "保存后将独立设置该类型。关闭会明确拒绝该类型的默认授权。"
+                  : "作为该类型聊天的默认根策略生效（未开启即默认禁止），不影响已单独设置的聊天覆盖。"
               }}
             </small>
           </div>
@@ -1383,13 +1362,15 @@ onMounted(() => void loadAll());
 
       <template #actions>
         <button
-          v-if="fineTuneForm.hasExistingRule"
+          v-if="
+            fineTuneForm.chatScope === 'chat' && fineTuneForm.hasExistingRule
+          "
           type="button"
           class="button secondary"
           :disabled="fineTuneBusy"
           @click="deleteFineTuneRule"
         >
-          {{ fineTuneForm.chatScope === "all" ? "清除全局兜底" : "恢复继承" }}
+          恢复继承
         </button>
         <button
           type="button"

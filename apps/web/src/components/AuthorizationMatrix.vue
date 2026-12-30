@@ -109,7 +109,7 @@ const groups = computed(() => {
       >
     </div>
     <p>
-      点击单元格编辑。实框表示独立设置，虚框表示继承。默认列出已监听或有覆盖的聊天，未监听时授权暂不生效。
+      点击单元格编辑。顶部群聊、私聊默认为根策略（默认禁止）；下方实框表示指定覆盖，虚框表示继承对应默认。默认列出已监听或有覆盖的聊天，未监听时授权暂不生效。
     </p>
     <div
       ref="scroll"
@@ -140,7 +140,7 @@ const groups = computed(() => {
               <button
                 type="button"
                 class="matrix-cell"
-                :class="['tone-' + cell.tone, { inherited: !cell.independent }]"
+                :class="['tone-' + cell.tone]"
                 :disabled="disabled"
                 :aria-label="
                   [
@@ -154,7 +154,7 @@ const groups = computed(() => {
                 @click="$emit('edit', cell.key, row.type, null)"
               >
                 <b>{{ cell.label }}{{ cell.custom ? " · 微调" : "" }}</b>
-                <small>{{ cell.independent ? "独立设置" : "继承全局" }}</small>
+                <small>默认根策略</small>
               </button>
             </td>
           </tr>
@@ -205,11 +205,9 @@ const groups = computed(() => {
                 <small>{{
                   cell.independent
                     ? "指定覆盖"
-                    : "继承" +
-                      (group.type === "unknown"
-                        ? "全局"
-                        : typeNames[group.type]) +
-                      (cell.viaGlobal ? " → 全局" : "")
+                    : group.type === "unknown"
+                      ? "默认禁止"
+                      : "继承" + typeNames[group.type]
                 }}</small>
               </button>
             </td>
