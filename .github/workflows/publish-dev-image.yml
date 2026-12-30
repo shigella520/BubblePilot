@@ -11,7 +11,7 @@ on:
         default: all
         options: [all, app, adapter, app-adapter, image-gen, home-assistant, moviepilot]
       skip_verify:
-        description: Skip redundant verify job for rapid dev-branch iteration (ignored when scope=all)
+        description: Skip redundant verify jobs for rapid dev-branch iteration (ignored when scope=all)
         type: boolean
         default: false
 
@@ -26,7 +26,72 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
+  checks:
+    if: ${{ inputs.scope == 'all' || !inputs.skip_verify }}
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://bubblepilot:bubblepilot_ci@127.0.0.1:5432/bubblepilot_test
+      POSTGRES_PASSWORD: bubblepilot_ci
+      API_ACCESS_TOKEN: ci-api-access-token-with-32-characters
+      APP_LOGIN_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktbG9naW4tc2FsdC0wMQ$cjoTa-eh4qqcTaDtBQl8ieVped-f3uxa_Z5sbTw6sUvhZuCdb3fSgLabQcWAl9RroMuq9Se5NIlhY7AoqVuEng"
+      SENSITIVE_OPERATION_PASSWORD_HASH: "scrypt$16384$8$1$Y2ktc3RlcHVwLXNhbHQtMQ$R1rQq4sKbp_2AHvvZvn3H6drMRvn4lio1lvpc0fAU6Zvg66OjhzgdvmtYaOT_nFYElg5xkD2J9dxpI2q2WtBtw"
+      BLUEBUBBLES_WEBHOOK_SECRET: ci-webhook-secret-with-32-characters
+      BLUEBUBBLES_SERVER_URL: https://bluebubbles.example.test
+      BLUEBUBBLES_ACCESS_TOKEN: fictional-ci-bluebubbles-token
+      SEARXNG_SECRET: ci-searxng-secret-with-32-characters
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Audit production dependencies
+        run: pnpm security:check
+
+      - name: Static checks, contracts, docs, and build
+        run: |
+          pnpm format
+          pnpm lint
+          pnpm typecheck
+          pnpm ops:check
+          pnpm contracts:check
+          pnpm docs:check
+          pnpm build
+
+      - name: Verify scoped plugin servers
+        run: |
+          case "${{ inputs.scope }}" in
+            all)
+              pnpm sandbox:verify
+              pnpm imagegen:verify
+              pnpm ha:verify
+              pnpm mp:verify
+              ;;
+            adapter|app-adapter)
+              pnpm sandbox:verify
+              ;;
+            image-gen)
+              pnpm imagegen:verify
+              ;;
+            home-assistant)
+              pnpm ha:verify
+              ;;
+            moviepilot)
+              pnpm mp:verify
+              ;;
+          esac
+
+      - name: Validate Docker Compose
+        run: docker compose config --quiet
+
+  tests:
     if: ${{ inputs.scope == 'all' || !inputs.skip_verify }}
     runs-on: ubuntu-latest
     services:
@@ -67,22 +132,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Audit production dependencies
-        run: pnpm security:check
-
       - name: Apply database migrations
         run: |
           pnpm db:migrate
           pnpm db:prepare-memory
 
-      - name: Verify application
-        run: pnpm verify
+      - name: Run unit and integration tests
+        run: pnpm test
 
       - name: Verify memory database upgrade
         run: sh scripts/test-memory-upgrade.sh
-
-      - name: Validate Docker Compose
-        run: docker compose config
 
   sandbox-runtime:
     if: inputs.scope == 'all'
@@ -116,8 +175,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.scope == 'moviepilot' && '[{"image":"bubblepilot-moviepilot-mcp","dockerfile":"plugins/moviepilot/server/Dockerfile"}]' || inputs.scope == 'home-assistant' && '[{"image":"bubblepilot-home-assistant-mcp","dockerfile":"plugins/home-assistant/server/Dockerfile"}]' || inputs.scope == 'image-gen' && '[{"image":"bubblepilot-image-gen-mcp","dockerfile":"plugins/image-gen/server/Dockerfile"}]' || inputs.scope == 'adapter' && '[{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]' || inputs.scope == 'app' && '[{"image":"bubblepilot","dockerfile":"Dockerfile"}]' || inputs.scope == 'app-adapter' && '[{"image":"bubblepilot","dockerfile":"Dockerfile"},{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]' || '[{"image":"bubblepilot","dockerfile":"Dockerfile"},{"image":"bubblepilot-sandbox-python","dockerfile":"plugins/opensandbox/runtime/Dockerfile"},{"image":"bubblepilot-opensandbox-mcp","dockerfile":"plugins/opensandbox/server/Dockerfile"}]') }}
     runs-on: ubuntu-latest
-    needs: [verify, sandbox-runtime]
-    if: ${{ always() && (needs.verify.result == 'success' || (inputs.scope != 'all' && inputs.skip_verify && needs.verify.result == 'skipped')) && ((inputs.scope != 'all' && needs.sandbox-runtime.result == 'skipped') || needs.sandbox-runtime.result == 'success') }}
+    needs: [checks, tests, sandbox-runtime]
+    if: ${{ always() && ((needs.checks.result == 'success' && needs.tests.result == 'success') || (inputs.scope != 'all' && inputs.skip_verify && needs.checks.result == 'skipped' && needs.tests.result == 'skipped')) && ((inputs.scope != 'all' && needs.sandbox-runtime.result == 'skipped') || needs.sandbox-runtime.result == 'success') }}
     permissions:
       contents: read
       packages: write
@@ -172,6 +231,7 @@ jobs:
             docker push "$tag"
           done <<< "$IMAGE_TAGS"
       - name: Build and push Docker image
+        id: build
         if: matrix.image != 'bubblepilot-sandbox-python'
         uses: docker/build-push-action@v6
         with:
@@ -181,5 +241,14 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}-dev
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-dev
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Publish image summary
+        if: steps.build.outputs.digest != ''
+        shell: bash
+        run: |
+          {
+            echo "### Published Image (${{ matrix.image }})"
+            echo "- Digest: \`${{ env.REGISTRY }}/shigella520/${{ matrix.image }}@${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
