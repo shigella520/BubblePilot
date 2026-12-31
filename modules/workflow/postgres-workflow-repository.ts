@@ -1186,8 +1186,24 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           sql<ReplyPreview | null>`CASE
             WHEN m.reply_target_guid IS NULL THEN NULL
             WHEN NOT c.enabled OR c.deleted_at IS NOT NULL THEN '{"status":"unavailable"}'::jsonb
-            WHEN chat_history_authorized(m.chat_id) THEN message_reply_preview(m.id, 0, m.message_index)
-            WHEN (e.context_snapshot->>'afterMessageIndex') ~ '^[0-9]+$' THEN message_reply_preview(m.id, (e.context_snapshot->>'afterMessageIndex')::bigint, m.message_index)
+            WHEN chat_history_authorized(m.chat_id) THEN message_reply_preview(
+              m.id,
+              0,
+              CASE
+                WHEN e.history_boundary ? 'upperIndex' THEN (e.history_boundary->>'upperIndex')::bigint
+                WHEN e.history_boundary IS NULL THEN m.message_index
+                ELSE NULL
+              END
+            )
+            WHEN (e.context_snapshot->>'afterMessageIndex') ~ '^[0-9]+$' THEN message_reply_preview(
+              m.id,
+              (e.context_snapshot->>'afterMessageIndex')::bigint,
+              CASE
+                WHEN e.history_boundary ? 'upperIndex' THEN (e.history_boundary->>'upperIndex')::bigint
+                WHEN e.history_boundary IS NULL THEN m.message_index
+                ELSE NULL
+              END
+            )
             ELSE '{"status":"unresolved"}'::jsonb
           END`.as("reply_to"),
           "c.provider_chat_id",

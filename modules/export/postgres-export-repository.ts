@@ -394,7 +394,7 @@ export class PostgresDataExportRepository implements DataExportRepository {
               "m.attachments",
               "m.revision_state",
               "m.edited_at",
-              sql<ReplyPreview | null>`message_reply_preview(m.id,0,m.message_index)`.as(
+              sql<ReplyPreview | null>`message_reply_preview(m.id,0,NULL)`.as(
                 "reply_to",
               ),
               "m.link_preview_status",

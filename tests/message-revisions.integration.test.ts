@@ -715,4 +715,152 @@ describe.runIf(!!url)("archive-only message revisions", () => {
     expect(result.automationEnvelope).toBeNull();
     expect(result.contextTrigger).toBeUndefined();
   });
+  it("resolves late-arriving earlier-sent quoted messages in archive and respects upper bounds while blocking future quotes", async () => {
+    const chat = `fictional-late-quote-${randomUUID()}`;
+    const lateTargetGuid = `late-photo-${randomUUID()}`;
+    const quotingGuid = `quoting-text-${randomUUID()}`;
+    const futureTargetGuid = `future-msg-${randomUUID()}`;
+    const futureQuotingGuid = `future-quoting-${randomUUID()}`;
+    testGuids.add(lateTargetGuid);
+    testGuids.add(quotingGuid);
+    testGuids.add(futureTargetGuid);
+    testGuids.add(futureQuotingGuid);
+
+    // 1. Quoting message arrives FIRST (sent_at = t+10s), before the quoted photo arrives.
+    const quotingRaw = newMessageWebhook({
+      chatGuid: chat,
+      messageGuid: quotingGuid,
+      text: "发了呀 兰博 干！",
+      dateCreated: 1788000010000,
+    });
+    const quotingNormalized = adapter.normalize(
+      {
+        ...quotingRaw,
+        data: {
+          ...quotingRaw.data,
+          threadOriginatorGuid: lateTargetGuid,
+          threadOriginatorPart: "0:0:1",
+        },
+      },
+      randomUUID(),
+    );
+    if (quotingNormalized.kind !== "message") throw new Error("fixture");
+    const quotingSaved = await archive.ingestMessage(
+      quotingNormalized.envelope,
+      true,
+    );
+    // Before target arrives, quote is unavailable.
+    expect(
+      (await archive.findMessage(quotingSaved.messageId!))?.replyTo,
+    ).toEqual({
+      status: "unavailable",
+    });
+
+    // 2. Quoted photo arrives LATE (message_index > quoting.message_index), but sent_at = t+1s < t+10s.
+    const lateTargetRaw = newMessageWebhook({
+      chatGuid: chat,
+      messageGuid: lateTargetGuid,
+      text: "",
+      dateCreated: 1788000001000,
+    });
+    const lateTargetNormalized = adapter.normalize(lateTargetRaw, randomUUID());
+    if (lateTargetNormalized.kind !== "message") throw new Error("fixture");
+    const lateTargetSaved = await archive.ingestMessage(
+      lateTargetNormalized.envelope,
+      true,
+    );
+    await db.query("UPDATE messages SET attachments=$2::jsonb WHERE id=$1", [
+      lateTargetSaved.messageId,
+      JSON.stringify([
+        {
+          providerAttachmentId: "late-photo-att",
+          fileName: "IMG_7001.png",
+          mimeType: "image/png",
+          sizeBytes: 165290,
+        },
+      ]),
+    ]);
+
+    const indices = await db.query<{
+      id: string;
+      message_index: string;
+    }>("SELECT id, message_index FROM messages WHERE id = ANY($1::uuid[])", [
+      [quotingSaved.messageId, lateTargetSaved.messageId],
+    ]);
+    const quotingIdx = Number(
+      indices.rows.find((r) => r.id === quotingSaved.messageId)!.message_index,
+    );
+    const lateTargetIdx = Number(
+      indices.rows.find((r) => r.id === lateTargetSaved.messageId)!
+        .message_index,
+    );
+    expect(lateTargetIdx).toBeGreaterThan(quotingIdx);
+
+    // Archive detail & triggerReplySql now resolve the late-arriving photo cleanly.
+    expect(
+      (await archive.findMessage(quotingSaved.messageId!))?.replyTo,
+    ).toMatchObject({
+      status: "available",
+      message_id: lateTargetGuid,
+      attachments: [
+        { index: 0, file_name: "IMG_7001.png", mime_type: "image/png" },
+      ],
+    });
+    expect(
+      await service.attachReply(quotingNormalized.envelope, "0"),
+    ).toMatchObject({
+      status: "available",
+      message_id: lateTargetGuid,
+    });
+
+    // Frozen execution upper bound BEFORE late target arrival still excludes it;
+    // frozen execution upper bound AFTER late target arrival includes it.
+    const beforeLate = await db.query<{ reply: { status: string } }>(
+      "SELECT message_reply_preview($1, 0, $2) AS reply",
+      [quotingSaved.messageId, lateTargetIdx],
+    );
+    expect(beforeLate.rows[0]?.reply.status).toBe("unavailable");
+    const afterLate = await db.query<{ reply: { status: string } }>(
+      "SELECT message_reply_preview($1, 0, $2) AS reply",
+      [quotingSaved.messageId, lateTargetIdx + 1],
+    );
+    expect(afterLate.rows[0]?.reply.status).toBe("available");
+
+    // 3. A future message (sent_at = t+20s > t+10s) must NEVER be resolved as a quote target.
+    const futureQuoteRaw = newMessageWebhook({
+      chatGuid: chat,
+      messageGuid: futureQuotingGuid,
+      text: "引用未来消息",
+      dateCreated: 1788000010000,
+    });
+    const futureQuoteNorm = adapter.normalize(
+      {
+        ...futureQuoteRaw,
+        data: {
+          ...futureQuoteRaw.data,
+          threadOriginatorGuid: futureTargetGuid,
+          threadOriginatorPart: "0",
+        },
+      },
+      randomUUID(),
+    );
+    if (futureQuoteNorm.kind !== "message") throw new Error("fixture");
+    const futureQuoteSaved = await archive.ingestMessage(
+      futureQuoteNorm.envelope,
+      true,
+    );
+    const futureTargetRaw = newMessageWebhook({
+      chatGuid: chat,
+      messageGuid: futureTargetGuid,
+      text: "未来消息正文",
+      dateCreated: 1788000020000,
+    });
+    const futureTargetNorm = adapter.normalize(futureTargetRaw, randomUUID());
+    if (futureTargetNorm.kind !== "message") throw new Error("fixture");
+    await archive.ingestMessage(futureTargetNorm.envelope, true);
+
+    expect(
+      (await archive.findMessage(futureQuoteSaved.messageId!))?.replyTo,
+    ).toEqual({ status: "unavailable" });
+  });
 });

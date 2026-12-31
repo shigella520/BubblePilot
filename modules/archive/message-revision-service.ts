@@ -33,9 +33,9 @@ export interface RevisionIngestion {
  * context window. $1 trigger provider message ID, $2 window lower index.
  */
 export const triggerReplySql = `SELECT CASE
-    WHEN chat_history_authorized(m.chat_id) THEN message_reply_preview(m.id,0,m.message_index)
+    WHEN chat_history_authorized(m.chat_id) THEN message_reply_preview(m.id,0,NULL)
     WHEN $2::bigint IS NULL THEN '{"status":"unresolved"}'::jsonb
-    ELSE message_reply_preview(m.id,$2,m.message_index) END reply
+    ELSE message_reply_preview(m.id,$2,NULL) END reply
   FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.provider='bluebubbles' AND m.provider_message_id=$1
   AND c.enabled AND c.deleted_at IS NULL`;
 export class MessageRevisionService implements RevisionIngestion {
