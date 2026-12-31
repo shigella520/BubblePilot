@@ -48,13 +48,13 @@ const envSchema = z
       .int()
       .min(5)
       .max(300)
-      .default(90),
+      .default(120),
     MP_CLEANUP_MAX_CONCURRENCY: z.coerce
       .number()
       .int()
       .min(1)
       .max(4)
-      .default(2),
+      .default(1),
     MP_CLEANUP_JOB_TTL_SECONDS: z.coerce
       .number()
       .int()

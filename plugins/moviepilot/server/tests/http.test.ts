@@ -5,6 +5,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
+import { MpAdapterError } from "../src/errors.js";
 import { createMcpHttp } from "../src/http.js";
 import type { JellyfinClient } from "../src/jellyfin-client.js";
 import type { MpClient } from "../src/mp-client.js";
@@ -525,6 +526,99 @@ describe("MoviePilot MCP HTTP server", () => {
       title: "示例剧集",
       watched: false,
       unplayedEpisodes: 8,
+    });
+  });
+
+  it("reconciles MP_TIMEOUT when MoviePilot returns history=not_found on retry", async () => {
+    const token = "test-mp-mcp-bearer-token-reconcile123";
+    const { config } = readConfig({
+      MCP_BEARER_TOKEN: token,
+      MP_BASE_URL: "http://mp.example.local:3001",
+      MP_API_TOKEN: "test-mp-api-token",
+    });
+    const { client: fakeMp } = createFakeMpClient();
+    let callCount = 0;
+    fakeMp.deleteTransferHistory = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.reject(
+          new MpAdapterError(
+            "MP_TIMEOUT",
+            "MoviePilot request timed out after 120s",
+          ),
+        );
+      }
+      return Promise.resolve({
+        success: false,
+        message: "记录不存在",
+        data: {
+          source: { status: "not_requested" },
+          destination: { status: "not_requested" },
+          history: "not_found",
+          message: "记录不存在",
+        },
+      });
+    });
+
+    const cleanupJobs = new CleanupJobManager({
+      maxConcurrency: 1,
+      maxRetries: 1,
+      timeoutRetryDelayMs: 5,
+      retryDelayMs: 5,
+    });
+    const service = createMcpHttp(
+      {
+        client: fakeMp,
+        cleanupJobs,
+        config,
+        log: () => {},
+      },
+      token,
+      { ttlMs: 60_000, maxSessions: 4 },
+    );
+    await new Promise<void>((resolve) =>
+      service.http.listen(0, "127.0.0.1", resolve),
+    );
+    closeServer = () => service.close();
+
+    const { port } = service.http.address() as AddressInfo;
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${port}/mcp`),
+      { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
+    );
+    const mcpClient = new Client({ name: "mp-reconcile", version: "0.1.0" });
+    await mcpClient.connect(transport as Transport);
+    closeClient = () => mcpClient.close();
+
+    const batchRes = await mcpClient.callTool({
+      name: "mp_batch_delete_transfer_history",
+      arguments: { historyIds: [5701], label: "超时复核测试" },
+    });
+    const batchJson = JSON.parse(
+      (batchRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+    ) as { jobId: string };
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const statusRes = await mcpClient.callTool({
+      name: "mp_get_cleanup_job",
+      arguments: { jobId: batchJson.jobId },
+    });
+    const statusJson = JSON.parse(
+      (statusRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+    ) as {
+      job: {
+        status: string;
+        succeeded: number;
+        failed: number;
+        verifiedAfterTimeout: number;
+      };
+    };
+    expect(statusJson.job).toMatchObject({
+      status: "completed",
+      succeeded: 1,
+      failed: 0,
+      verifiedAfterTimeout: 1,
     });
   });
 });

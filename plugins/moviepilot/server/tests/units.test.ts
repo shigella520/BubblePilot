@@ -5,7 +5,7 @@ import {
 } from "../src/cleanup-candidates.js";
 import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
-import type { MpAdapterError } from "../src/errors.js";
+import { MpAdapterError } from "../src/errors.js";
 import {
   createJellyfinClient,
   type JellyfinClient,
@@ -295,7 +295,11 @@ describe("MoviePilot HTTP client", () => {
 
 describe("CleanupJobManager", () => {
   it("returns immediately, respects concurrency limit, deduplicates IDs, and records partial failures", async () => {
-    const manager = new CleanupJobManager({ maxConcurrency: 2, ttlMs: 60_000 });
+    const manager = new CleanupJobManager({
+      maxConcurrency: 2,
+      ttlMs: 60_000,
+      maxRetries: 0,
+    });
     let active = 0;
     let peakActive = 0;
 
@@ -325,7 +329,7 @@ describe("CleanupJobManager", () => {
     // Wait for background job completion
     for (let i = 0; i < 40; i += 1) {
       const snap = manager.get(started.jobId);
-      if (snap && snap.status !== "running") break;
+      if (snap && snap.status !== "running" && snap.status !== "queued") break;
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
 
@@ -335,8 +339,151 @@ describe("CleanupJobManager", () => {
     expect(done!.processed).toBe(4);
     expect(done!.succeeded).toBe(3);
     expect(done!.failed).toBe(1);
-    expect(done!.failedItems).toEqual([{ historyId: 103, error: "disk busy" }]);
+    expect(done!.failedItems).toEqual([
+      { historyId: 103, error: "disk busy", reason: "error", attempts: 1 },
+    ]);
     expect(peakActive).toBeLessThanOrEqual(2);
+  });
+
+  it("enforces global serial queue across multiple simultaneously submitted jobs", async () => {
+    const finishedIds: string[] = [];
+    const manager = new CleanupJobManager({
+      maxConcurrency: 1,
+      maxRetries: 0,
+      onJobFinished: (snap) => finishedIds.push(snap.jobId),
+    });
+
+    let globalActive = 0;
+    let peakGlobalActive = 0;
+    const order: number[] = [];
+
+    const exec = async (id: number) => {
+      globalActive += 1;
+      peakGlobalActive = Math.max(peakGlobalActive, globalActive);
+      order.push(id);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      globalActive -= 1;
+    };
+
+    const j1 = manager.start(
+      {
+        historyIds: [1, 2],
+        deleteSource: true,
+        deleteDestination: true,
+        concurrency: 2,
+      },
+      exec,
+    );
+    const j2 = manager.start(
+      {
+        historyIds: [3, 4],
+        deleteSource: true,
+        deleteDestination: true,
+        concurrency: 2,
+      },
+      exec,
+    );
+    const j3 = manager.start(
+      {
+        historyIds: [5],
+        deleteSource: true,
+        deleteDestination: true,
+        concurrency: 2,
+      },
+      exec,
+    );
+
+    expect(j1.status).toBe("running");
+    expect(j1.queuePosition).toBe(0);
+    expect(j2.status).toBe("queued");
+    expect(j2.queuePosition).toBe(1);
+    expect(j3.status).toBe("queued");
+    expect(j3.queuePosition).toBe(2);
+
+    for (let i = 0; i < 60; i += 1) {
+      const s3 = manager.get(j3.jobId);
+      if (s3 && s3.status === "completed") break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+
+    expect(peakGlobalActive).toBe(1);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
+    expect(finishedIds).toEqual([j1.jobId, j2.jobId, j3.jobId]);
+    expect(manager.get(j2.jobId)?.status).toBe("completed");
+    expect(manager.get(j3.jobId)?.status).toBe("completed");
+  });
+
+  it("reconciles timed-out deletes as verifiedAfterTimeout and retries transient errors idempotently", async () => {
+    const manager = new CleanupJobManager({
+      maxConcurrency: 1,
+      maxRetries: 1,
+      timeoutRetryDelayMs: 5,
+      retryDelayMs: 5,
+    });
+
+    const attempts = new Map<number, number>();
+    const started = manager.start(
+      {
+        historyIds: [201, 202, 203, 204],
+        deleteSource: true,
+        deleteDestination: true,
+        concurrency: 1,
+      },
+      (id) => {
+        const count = (attempts.get(id) ?? 0) + 1;
+        attempts.set(id, count);
+
+        // 201: times out on attempt 1, confirmed already_missing on attempt 2
+        if (id === 201) {
+          if (count === 1) {
+            return Promise.reject(
+              new MpAdapterError("MP_TIMEOUT", "timed out after 120s"),
+            );
+          }
+          return Promise.resolve({ status: "already_missing" });
+        }
+        // 202: transient failure on attempt 1, succeeds on attempt 2
+        if (id === 202) {
+          if (count === 1) {
+            return Promise.reject(new Error("源文件删除失败"));
+          }
+          return Promise.resolve({ status: "deleted" });
+        }
+        // 203: auth failure is non-retryable (must fail on attempt 1)
+        if (id === 203) {
+          return Promise.reject(
+            new MpAdapterError("MP_AUTH_FAILED", "unauthorized"),
+          );
+        }
+        // 204: already missing on attempt 1
+        return Promise.resolve({ status: "already_missing" });
+      },
+    );
+
+    for (let i = 0; i < 60; i += 1) {
+      const snap = manager.get(started.jobId);
+      if (snap && snap.status !== "running" && snap.status !== "queued") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    const done = manager.get(started.jobId);
+    expect(done).not.toBeNull();
+    expect(done!.status).toBe("completed_with_errors");
+    expect(done!.processed).toBe(4);
+    expect(done!.succeeded).toBe(3);
+    expect(done!.failed).toBe(1);
+    expect(done!.verifiedAfterTimeout).toBe(1);
+    expect(done!.retriedSucceeded).toBe(1);
+    expect(done!.alreadyMissing).toBe(1);
+    expect(attempts.get(203)).toBe(1);
+    expect(done!.failedItems).toEqual([
+      {
+        historyId: 203,
+        error: "unauthorized",
+        reason: "error",
+        attempts: 1,
+      },
+    ]);
   });
 });
 

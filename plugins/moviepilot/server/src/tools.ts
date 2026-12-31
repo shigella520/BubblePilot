@@ -1259,12 +1259,23 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
             deleteDestination: args.deleteDestination,
           }),
         );
+        const data = asRecord(raw.data);
+        const historyStatus = pickStr(data, "history");
+        const alreadyMissing = historyStatus === "not_found";
+        if (raw.success !== false || alreadyMissing) {
+          candidateCache.invalidate();
+        }
         return {
-          success: raw.success !== false,
+          success: raw.success !== false || alreadyMissing,
+          alreadyMissing,
           historyId: args.historyId,
           deleteSource: args.deleteSource,
           deleteDestination: args.deleteDestination,
-          message: pickStr(raw, "message") ?? "整理记录及关联文件已清理。",
+          message:
+            pickStr(raw, "message") ??
+            (alreadyMissing
+              ? "整理记录已不存在（视为已清理）。"
+              : "整理记录及关联文件已清理。"),
           data: raw.data ?? null,
         };
       }),
@@ -1274,7 +1285,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     "mp_batch_delete_transfer_history",
     {
       description:
-        "在薄适配层后台启动受控并发的异步批量删片作业（适合多集电视剧如 10～200 集），<1 秒返回 jobId，绝不阻塞 AI 工具超时预算。默认 deleteSource=true 且 deleteDestination=true，逐条调用 MoviePilot 整理记录删除接口清理目标/软链接、源文件与下载器任务。之后可用 mp_get_cleanup_job 查询进度。",
+        "在薄适配层后台启动全局排队、受控并发（默认全局串行并发 1）的异步批量删片作业（适合多集电视剧如 10～200 集），<1 秒返回 jobId，绝不阻塞 AI 工具超时预算。多批作业会自动全局串行排队，避免并发压垮 MoviePilot 或触发同目录删文件竞态；超时或偶发失败会自动复核并做 1 次幂等重试。之后可用 mp_get_cleanup_job 查询进度。",
       inputSchema: {
         historyIds: z
           .array(z.number().int().positive())
@@ -1296,7 +1307,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           .max(4)
           .optional()
           .describe(
-            "后台并发度（默认受服务端 MP_CLEANUP_MAX_CONCURRENCY 限制，建议 2）",
+            "可选作业并发度（默认受服务端全局 MP_CLEANUP_MAX_CONCURRENCY 限制，推荐保持默认 1 串行最稳）",
           ),
         label: z
           .string()
@@ -1319,21 +1330,52 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
             ...(args.label ? { label: args.label } : {}),
           },
           async (historyId, opts) => {
-            const raw = asRecord(
-              await client.deleteTransferHistory(historyId, opts),
-            );
-            if (raw.success === false) {
-              throw new Error(
-                pickStr(raw, "message") ??
-                  `MoviePilot refused deletion for historyId=${historyId}`,
+            try {
+              const raw = asRecord(
+                await client.deleteTransferHistory(historyId, opts),
               );
+              const data = asRecord(raw.data);
+              const historyStatus = pickStr(data, "history");
+              if (historyStatus === "not_found") {
+                return { status: "already_missing" } as const;
+              }
+              if (raw.success === false) {
+                const srcStep = asRecord(data.source);
+                const destStep = asRecord(data.destination);
+                const stepParts = [
+                  pickStr(srcStep, "status") === "failed"
+                    ? `source:${pickStr(srcStep, "message") ?? "failed"}`
+                    : null,
+                  pickStr(destStep, "status") === "failed"
+                    ? `destination:${pickStr(destStep, "message") ?? "failed"}`
+                    : null,
+                ].filter((part): part is string => Boolean(part));
+                const baseMsg =
+                  pickStr(raw, "message") ??
+                  `MoviePilot refused deletion for historyId=${historyId}`;
+                throw new Error(
+                  stepParts.length > 0
+                    ? `${baseMsg} (${stepParts.join("; ")})`
+                    : baseMsg,
+                );
+              }
+              return { status: "deleted" } as const;
+            } catch (cause) {
+              if (isMpAdapterError(cause) && cause.code === "MP_NOT_FOUND") {
+                return { status: "already_missing" } as const;
+              }
+              throw cause;
             }
           },
         );
+        const statusHint =
+          snapshot.status === "queued"
+            ? `已加入全局清理队列（排第 ${snapshot.queuePosition} 位）`
+            : `已启动后台清理作业`;
         return Promise.resolve({
           accepted: true,
           ...snapshot,
-          message: `已启动后台清理作业 ${snapshot.jobId}，共 ${snapshot.total} 条记录（并发 ${snapshot.concurrency}）。可随时调用 mp_get_cleanup_job 查询进度。`,
+          message: `${statusHint} ${snapshot.jobId}，共 ${snapshot.total} 条记录（全局并发上限 ${snapshot.globalConcurrency}）。可随时调用 mp_get_cleanup_job 查询进度。`,
         });
       }),
   );

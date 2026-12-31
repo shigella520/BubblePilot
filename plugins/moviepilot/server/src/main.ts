@@ -31,11 +31,18 @@ function main() {
           timeoutMs: config.JELLYFIN_TIMEOUT_SECONDS * 1000,
         })
       : undefined;
+  const candidateCache = new CleanupCandidateCache();
   const cleanupJobs = new CleanupJobManager({
     ttlMs: config.MP_CLEANUP_JOB_TTL_SECONDS * 1000,
     maxConcurrency: config.MP_CLEANUP_MAX_CONCURRENCY,
+    maxRetries: 1,
+    timeoutRetryDelayMs: 4_000,
+    retryDelayMs: 1_500,
+    interItemDelayMs: 250,
+    onJobFinished: () => {
+      candidateCache.invalidate();
+    },
   });
-  const candidateCache = new CleanupCandidateCache();
   const service = createMcpHttp(
     {
       client,
