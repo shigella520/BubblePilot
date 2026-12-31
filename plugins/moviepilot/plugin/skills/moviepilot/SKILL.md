@@ -36,5 +36,5 @@ description: 通过 MoviePilot 查询家庭影音库、管理追剧/电影订阅
 3. **等待用户回复确认**（如“确认删除”“删吧”）。确认前绝对不要调用任何删除工具。
 4. 用户确认后：
    - **1～3 条记录**（例如单部电影）：直接调用 `mp_delete_transfer_history`（默认 `deleteSource=true`、`deleteDestination=true`）。
-   - **4 条及以上记录**（例如整季/多季电视剧）：**必须**调用 `mp_batch_delete_transfer_history`，一次性传入所有 `historyIds`（最多 200 条）与 `label`；该工具会在薄适配层后台受控并发逐条清理并立刻返回 `jobId`，避免耗尽单次对话超时预算。
-5. 返回 `jobId` 给用户，告知后台已开始清理；当用户追问进度时，调用 `mp_get_cleanup_job(jobId)` 汇报已处理/成功/失败条数及失败明细。
+   - **4 条及以上记录**（例如整季/多季电视剧）：**必须**调用 `mp_batch_delete_transfer_history`，一次性传入所有 `historyIds`（最多 200 条）与 `label`；该工具会在薄适配层后台全局串行排队（默认全局并发 1，多批作业自动顺次排队，避免同目录/同种子并发冲突），并对超时或偶发失败自动复核与 1 次幂等重试，且立刻返回 `jobId`，避免耗尽单次对话超时预算。
+5. 返回 `jobId` 给用户，告知后台已开始清理（若同时提交多批则按队列顺序依次执行）；当用户追问进度时，调用 `mp_get_cleanup_job(jobId)` 汇报作业状态（`queued` / `running` / `completed` / `completed_with_errors`）、已处理/成功/超时复核通过/重试成功/失败条数及失败明细。

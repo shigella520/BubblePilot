@@ -510,4 +510,8 @@ export class CleanupCandidateCache {
     this.cached = { snapshot, expiresAt: now + this.ttlMs };
     return { snapshot, fromCache: false };
   }
+
+  invalidate(): void {
+    this.cached = null;
+  }
 }
