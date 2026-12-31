@@ -7,6 +7,10 @@ import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
 import type { MpAdapterError } from "../src/errors.js";
 import {
+  createJellyfinClient,
+  type JellyfinClient,
+} from "../src/jellyfin-client.js";
+import {
   createMpClient,
   normalizeMediaSource,
   normalizeMediaType,
@@ -35,6 +39,202 @@ describe("MoviePilot config & normalization", () => {
     expect(normalizeMediaType("音乐")).toBe("音乐");
     expect(normalizeMediaSource("tmdb")).toBe("themoviedb");
     expect(normalizeMediaSource("Douban")).toBe("douban");
+  });
+
+  it("parses optional Jellyfin bypass config and enforces URL + API key pairing", () => {
+    const withJf = readConfig({
+      MCP_BEARER_TOKEN: "test-bearer-token-0123456789abcdef",
+      MP_BASE_URL: "http://moviepilot.example.local:3001",
+      MP_API_TOKEN: "test-mp-token-1234",
+      JELLYFIN_BASE_URL: "http://jellyfin.example.local:8096/",
+      JELLYFIN_API_KEY: "test-jf-api-key-1234",
+      JELLYFIN_USER: "viewer404",
+    });
+    expect(withJf.config.JELLYFIN_BASE_URL).toBe(
+      "http://jellyfin.example.local:8096",
+    );
+    expect(withJf.config.JELLYFIN_USER).toBe("viewer404");
+    expect(withJf.jellyfinApiKey).toBe("test-jf-api-key-1234");
+
+    // Empty strings behave as unset (compose default `${VAR:-}`)
+    const emptyJf = readConfig({
+      MCP_BEARER_TOKEN: "test-bearer-token-0123456789abcdef",
+      MP_BASE_URL: "http://moviepilot.example.local:3001",
+      MP_API_TOKEN: "test-mp-token-1234",
+      JELLYFIN_BASE_URL: "",
+      JELLYFIN_API_KEY: "",
+      JELLYFIN_USER: "",
+    });
+    expect(emptyJf.config.JELLYFIN_BASE_URL).toBeUndefined();
+    expect(emptyJf.jellyfinApiKey).toBeUndefined();
+
+    // Missing API key when URL is set fails fast
+    expect(() =>
+      readConfig({
+        MCP_BEARER_TOKEN: "test-bearer-token-0123456789abcdef",
+        MP_BASE_URL: "http://moviepilot.example.local:3001",
+        MP_API_TOKEN: "test-mp-token-1234",
+        JELLYFIN_BASE_URL: "http://jellyfin.example.local:8096",
+      }),
+    ).toThrow(/JELLYFIN_BASE_URL and JELLYFIN_API_KEY/u);
+  });
+});
+
+describe("Jellyfin read-only client", () => {
+  it("resolves target user by username and maps resume/nextUp/recentlyPlayed/library watch status", async () => {
+    const fetchMock = vi.fn<typeof fetch>((url, init) => {
+      const target =
+        typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      expect(init?.method).toBe("GET");
+      expect((init?.headers as Record<string, string>)["X-Emby-Token"]).toBe(
+        "jf-key-12345678",
+      );
+
+      if (target.endsWith("/Users")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              { Id: "aaaa1111", Name: "admin", Policy: { IsDisabled: false } },
+              {
+                Id: "bbbb2222",
+                Name: "viewer404",
+                Policy: { IsDisabled: false },
+              },
+            ]),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.includes("/Users/bbbb2222/Items/Resume")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              Items: [
+                {
+                  Id: "ep-1",
+                  Name: "第三集",
+                  SeriesName: "示例剧集",
+                  ParentIndexNumber: 1,
+                  IndexNumber: 3,
+                  ProductionYear: 2025,
+                  Type: "Episode",
+                  RunTimeTicks: 40 * 600_000_000,
+                  UserData: {
+                    Played: false,
+                    PlaybackPositionTicks: 20 * 600_000_000,
+                    LastPlayedDate: "2026-12-30T12:00:00Z",
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.includes("/Shows/NextUp")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              Items: [
+                {
+                  Id: "ep-2",
+                  Name: "第四集",
+                  SeriesName: "示例剧集",
+                  ParentIndexNumber: 1,
+                  IndexNumber: 4,
+                  Type: "Episode",
+                  UserData: { Played: false },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.includes("Filters=IsPlayed")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              Items: [
+                {
+                  Id: "mov-1",
+                  Name: "已看电影",
+                  ProductionYear: 2024,
+                  Type: "Movie",
+                  UserData: {
+                    Played: true,
+                    PlayCount: 1,
+                    LastPlayedDate: "2026-12-29T10:00:00Z",
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.includes("IncludeItemTypes=Movie%2CSeries")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              TotalRecordCount: 1,
+              Items: [
+                {
+                  Name: "保留影片",
+                  ProductionYear: 2024,
+                  Type: "Movie",
+                  UserData: { Played: true },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 404 }));
+    });
+
+    const jf = createJellyfinClient({
+      baseUrl: "http://jf.example.local:8096",
+      apiKey: "jf-key-12345678",
+      user: "viewer404",
+      timeoutMs: 5000,
+      fetchImpl: fetchMock,
+    });
+
+    const resume = await jf.getResumeItems(5);
+    expect(resume.user).toEqual({ id: "bbbb2222", name: "viewer404" });
+    expect(resume.items[0]).toMatchObject({
+      title: "第三集",
+      seriesName: "示例剧集",
+      seasonNumber: 1,
+      episodeNumber: 3,
+      playedPercentage: 50,
+      positionMinutes: 20,
+      runtimeMinutes: 40,
+    });
+
+    const nextUp = await jf.getNextUpItems(5);
+    expect(nextUp.items[0]?.title).toBe("第四集");
+
+    const recent = await jf.getRecentlyPlayedItems(5);
+    expect(recent.items[0]).toMatchObject({
+      title: "已看电影",
+      played: true,
+      playCount: 1,
+    });
+
+    const lib = await jf.listLibraryWatchStatus();
+    expect(lib.items).toEqual([
+      {
+        title: "保留影片",
+        year: "2024",
+        mediaType: "电影",
+        played: true,
+        unplayedCount: null,
+        playedPercentage: 100,
+      },
+    ]);
   });
 });
 
@@ -219,5 +419,65 @@ describe("cleanup candidates aggregation", () => {
     });
     expect(includeMissing).toHaveLength(2);
     expect(includeMissing[0]?.title).toBe("已删除旧片");
+  });
+
+  it("uses Jellyfin per-user watch status when Jellyfin client is provided", async () => {
+    const fakeClient = {
+      listTransferHistory: () =>
+        Promise.resolve({
+          data: {
+            total: 1,
+            list: [
+              {
+                id: 1,
+                title: "妈妈追完的剧",
+                year: "2025",
+                type: "电视剧",
+                mode: "link",
+                date: "2025-05-01 12:00:00",
+                src_fileitem: { fileid: "44:1", size: 25 * 1024 ** 3 },
+              },
+            ],
+          },
+        }),
+    } as unknown as MpClient;
+
+    const fakeJellyfin: JellyfinClient = {
+      resolveUser: () => Promise.resolve({ id: "u404", name: "viewer404" }),
+      getResumeItems: () =>
+        Promise.resolve({ user: { id: "u404", name: "viewer404" }, items: [] }),
+      getNextUpItems: () =>
+        Promise.resolve({ user: { id: "u404", name: "viewer404" }, items: [] }),
+      getRecentlyPlayedItems: () =>
+        Promise.resolve({ user: { id: "u404", name: "viewer404" }, items: [] }),
+      listLibraryWatchStatus: () =>
+        Promise.resolve({
+          user: { id: "u404", name: "viewer404" },
+          items: [
+            {
+              title: "妈妈追完的剧",
+              year: "2025",
+              mediaType: "电视剧",
+              played: true,
+              unplayedCount: 0,
+              playedPercentage: 100,
+            },
+          ],
+        }),
+    };
+
+    const snap = await buildCleanupCandidatesSnapshot(
+      fakeClient,
+      Date.parse("2026-01-02T12:00:00Z"),
+      fakeJellyfin,
+    );
+    expect(snap.watchStatusSource).toBe("jellyfin");
+    expect(snap.watchStatusUser).toBe("viewer404");
+    expect(snap.items[0]).toMatchObject({
+      title: "妈妈追完的剧",
+      watched: true,
+      unplayedEpisodes: 0,
+      watchedPercent: 100,
+    });
   });
 });

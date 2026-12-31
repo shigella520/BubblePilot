@@ -40,6 +40,10 @@ export interface MpClient {
     limit?: number;
   }): Promise<unknown>;
   listLatestMedia(params: { server: string; count?: number }): Promise<unknown>;
+  listPlayingMedia(params: {
+    server: string;
+    count?: number;
+  }): Promise<unknown>;
   getDashboardStatistic(server?: string): Promise<unknown>;
   getDashboardStorage(): Promise<unknown>;
   listSubscriptions(): Promise<unknown>;
@@ -248,6 +252,13 @@ export function createMpClient(options: MpClientOptions): MpClient {
         count: params.count ?? 15,
       });
       return request("GET", `/api/v1/mediaserver/latest${qs}`);
+    },
+    listPlayingMedia(params) {
+      const qs = buildQuery({
+        server: params.server,
+        count: params.count ?? 12,
+      });
+      return request("GET", `/api/v1/mediaserver/playing${qs}`);
     },
     getDashboardStatistic(server) {
       return request(

@@ -28,6 +28,11 @@ services:
       MP_TIMEZONE: ${MP_TIMEZONE:-Asia/Shanghai}
       MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:?Set a random bearer token of at least 24 characters}
       MP_API_TOKEN: ${MP_API_TOKEN:?Set the MoviePilot API_TOKEN}
+      # Optional read-only Jellyfin bypass for per-user watch history & cleanup watched status.
+      JELLYFIN_BASE_URL: ${JELLYFIN_BASE_URL:-}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      JELLYFIN_USER: ${JELLYFIN_USER:-}
+      JELLYFIN_TIMEOUT_SECONDS: ${JELLYFIN_TIMEOUT_SECONDS:-15}
     networks:
       mcp_clients:
         aliases: [moviepilot-mcp]

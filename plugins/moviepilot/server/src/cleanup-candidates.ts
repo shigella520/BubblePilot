@@ -1,3 +1,4 @@
+import type { JellyfinClient } from "./jellyfin-client.js";
 import { normalizeMediaType, type MpClient } from "./mp-client.js";
 
 export interface CleanupCandidateItem {
@@ -36,6 +37,8 @@ export interface CleanupCandidatesQuery {
 export interface CleanupCandidatesSnapshot {
   snapshotAt: string;
   server: string | null;
+  watchStatusSource: "jellyfin" | "moviepilot";
+  watchStatusUser?: string;
   scannedTransferRecords: number;
   totalTransferRecords: number;
   transferTruncated: boolean;
@@ -117,16 +120,37 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-async function fetchAllLibraryItems(client: MpClient): Promise<{
+async function fetchAllLibraryItems(
+  client: MpClient,
+  jellyfin?: JellyfinClient,
+): Promise<{
   server: string | null;
+  watchStatusSource: "jellyfin" | "moviepilot";
+  watchStatusUser?: string;
   items: LibraryEntry[];
 }> {
+  if (jellyfin) {
+    const res = await jellyfin.listLibraryWatchStatus();
+    return {
+      server: "Jellyfin",
+      watchStatusSource: "jellyfin",
+      watchStatusUser: res.user.name,
+      items: res.items,
+    };
+  }
+
   const clientsRaw = await client.listMediaServerClients().catch(() => null);
   const server =
     asArray(unwrapData(clientsRaw))
       .map((c) => pickStr(c, "name"))
       .find((v): v is string => Boolean(v)) ?? null;
-  if (!server) return { server: null, items: [] };
+  if (!server) {
+    return {
+      server: null,
+      watchStatusSource: "moviepilot",
+      items: [],
+    };
+  }
 
   const libsRaw = await client
     .listMediaServerLibraries(server)
@@ -177,7 +201,7 @@ async function fetchAllLibraryItems(client: MpClient): Promise<{
     }
   }
 
-  return { server, items: entries };
+  return { server, watchStatusSource: "moviepilot", items: entries };
 }
 
 async function fetchAllSuccessfulTransfers(client: MpClient): Promise<{
@@ -267,9 +291,10 @@ function buildLibraryMatcher(entries: readonly LibraryEntry[]) {
 export async function buildCleanupCandidatesSnapshot(
   client: MpClient,
   nowMs = Date.now(),
+  jellyfin?: JellyfinClient,
 ): Promise<CleanupCandidatesSnapshot> {
   const [libResult, transferResult] = await Promise.all([
-    fetchAllLibraryItems(client),
+    fetchAllLibraryItems(client, jellyfin),
     fetchAllSuccessfulTransfers(client),
   ]);
   const matchLibrary = buildLibraryMatcher(libResult.items);
@@ -399,6 +424,10 @@ export async function buildCleanupCandidatesSnapshot(
   return {
     snapshotAt: new Date(nowMs).toISOString(),
     server: libResult.server,
+    watchStatusSource: libResult.watchStatusSource,
+    ...(libResult.watchStatusUser
+      ? { watchStatusUser: libResult.watchStatusUser }
+      : {}),
     scannedTransferRecords: transferResult.records.length,
     totalTransferRecords: transferResult.total,
     transferTruncated: transferResult.truncated,
@@ -467,12 +496,17 @@ export class CleanupCandidateCache {
   async getSnapshot(
     client: MpClient,
     refresh = false,
+    jellyfin?: JellyfinClient,
   ): Promise<{ snapshot: CleanupCandidatesSnapshot; fromCache: boolean }> {
     const now = Date.now();
     if (!refresh && this.cached && this.cached.expiresAt > now) {
       return { snapshot: this.cached.snapshot, fromCache: true };
     }
-    const snapshot = await buildCleanupCandidatesSnapshot(client, now);
+    const snapshot = await buildCleanupCandidatesSnapshot(
+      client,
+      now,
+      jellyfin,
+    );
     this.cached = { snapshot, expiresAt: now + this.ttlMs };
     return { snapshot, fromCache: false };
   }

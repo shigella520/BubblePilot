@@ -7,6 +7,7 @@ import {
 import type { CleanupJobManager } from "./cleanup-jobs.js";
 import type { MpServerConfig } from "./config.js";
 import { isMpAdapterError } from "./errors.js";
+import type { JellyfinClient } from "./jellyfin-client.js";
 import {
   normalizeMediaSource,
   normalizeMediaType,
@@ -21,6 +22,7 @@ export const jsonLogger: Logger = (entry) => {
 
 export interface ToolDeps {
   client: MpClient;
+  jellyfin?: JellyfinClient;
   cleanupJobs: CleanupJobManager;
   candidateCache?: CleanupCandidateCache;
   config: MpServerConfig;
@@ -241,7 +243,7 @@ function projectLibraryItem(item: Record<string, unknown>) {
 }
 
 export function registerTools(server: McpServer, deps: ToolDeps): void {
-  const { client, cleanupJobs, config, log } = deps;
+  const { client, jellyfin, cleanupJobs, config, log } = deps;
   const candidateCache = deps.candidateCache ?? new CleanupCandidateCache();
 
   async function runTool(
@@ -598,6 +600,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
         const { snapshot, fromCache } = await candidateCache.getSnapshot(
           client,
           args.refresh === true,
+          jellyfin,
         );
         const candidates = filterCleanupCandidates(snapshot, {
           ...(args.mediaType ? { mediaType: args.mediaType } : {}),
@@ -618,8 +621,16 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           Math.round(
             candidates.reduce((sum, item) => sum + item.sizeGb, 0) * 100,
           ) / 100;
+        const watchSourceNote =
+          snapshot.watchStatusSource === "jellyfin"
+            ? `观看状态直连 Jellyfin 读取用户「${snapshot.watchStatusUser ?? "默认用户"}」。`
+            : "观看状态来自 MoviePilot 绑定的媒体服务器账号（多家庭账号时可能存在差异）。";
         return {
           server: snapshot.server,
+          watchStatusSource: snapshot.watchStatusSource,
+          ...(snapshot.watchStatusUser
+            ? { watchStatusUser: snapshot.watchStatusUser }
+            : {}),
           snapshotAt: snapshot.snapshotAt,
           cached: fromCache,
           scannedTransferRecords: snapshot.scannedTransferRecords,
@@ -628,8 +639,109 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           libraryItemsCount: snapshot.libraryItemsCount,
           matchedCount: candidates.length,
           candidatesTotalSizeGb: totalSizeGb,
-          note: "体积基于整理记录中的源文件大小并按 fileid（硬链接 inode）去重统计；观看状态来自 MoviePilot 绑定的媒体服务器账号（多家庭账号时可能存在差异）；实际清理时使用 deleteSource=true & deleteDestination=true 可释放去重体积并联动清种。",
+          note: `体积基于整理记录中的源文件大小并按 fileid（硬链接 inode）去重统计；${watchSourceNote}实际清理时使用 deleteSource=true & deleteDestination=true 可释放去重体积并联动清种。`,
           candidates,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "mp_get_watch_history",
+    {
+      description:
+        "查询个人实时观影动态：包含正在追/继续观看的影片与播放进度（resume）、剧集下一集（nextUp）以及按播放时间倒序的最近已看完列表（recentlyPlayed）。仅反映观影记录；若查媒体库最近新入库请用 mp_list_latest_library，若查空间占用清理榜请用 mp_get_cleanup_candidates。",
+      inputSchema: {
+        include: z
+          .enum(["all", "resume", "next_up", "recently_played"])
+          .optional()
+          .describe(
+            "查询范围：all（全部三类，默认）/ resume（正在追）/ next_up（下一集）/ recently_played（最近刚看完）",
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(30)
+          .optional()
+          .describe("每类最多返回条数，默认 10，最大 30"),
+      },
+      annotations: READ_ANNOTATIONS,
+      _meta: RISK_READ,
+    },
+    async (args) =>
+      runTool("mp_get_watch_history", async () => {
+        const include = args.include ?? "all";
+        const limit = args.limit ?? 10;
+
+        if (jellyfin) {
+          const wantResume = include === "all" || include === "resume";
+          const wantNextUp = include === "all" || include === "next_up";
+          const wantRecent = include === "all" || include === "recently_played";
+
+          const [resumeRes, nextUpRes, recentRes] = await Promise.all([
+            wantResume ? jellyfin.getResumeItems(limit) : Promise.resolve(null),
+            wantNextUp ? jellyfin.getNextUpItems(limit) : Promise.resolve(null),
+            wantRecent
+              ? jellyfin.getRecentlyPlayedItems(limit)
+              : Promise.resolve(null),
+          ]);
+          const user =
+            resumeRes?.user ??
+            nextUpRes?.user ??
+            recentRes?.user ??
+            (await jellyfin.resolveUser());
+
+          return {
+            source: "jellyfin",
+            user: user.name,
+            ...(resumeRes ? { resume: resumeRes.items } : {}),
+            ...(nextUpRes ? { nextUp: nextUpRes.items } : {}),
+            ...(recentRes ? { recentlyPlayed: recentRes.items } : {}),
+          };
+        }
+
+        // Fallback when Jellyfin direct read-only config is not set:
+        // query MoviePilot's /api/v1/mediaserver/playing (resume list of MP-bound user).
+        const clientsRaw = await client.listMediaServerClients();
+        const availableServers = asArray(unwrapData(clientsRaw))
+          .map((c) => pickStr(c, "name"))
+          .filter((v): v is string => Boolean(v));
+        const serverName = availableServers[0];
+        if (!serverName) {
+          return {
+            source: "moviepilot",
+            server: null,
+            resume: [],
+            note: "MoviePilot 未配置可用的媒体服务器。",
+          };
+        }
+
+        const wantResume = include === "all" || include === "resume";
+        const playingRaw = wantResume
+          ? await client.listPlayingMedia({ server: serverName, count: limit })
+          : [];
+        const resume = asArray(unwrapData(playingRaw))
+          .slice(0, limit)
+          .map((item) => ({
+            id: pickStr(item, "id", "item_id"),
+            title: pickStr(item, "title", "name"),
+            subtitle: pickStr(item, "subtitle"),
+            type: pickStr(item, "type"),
+            playedPercentage: pickNum(item, "percent"),
+            link: pickStr(item, "link"),
+          }));
+
+        return {
+          source: "moviepilot",
+          server: serverName,
+          resume,
+          ...(include === "next_up" || include === "recently_played"
+            ? {
+                note: "当前实例未配置直连 Jellyfin（JELLYFIN_BASE_URL / JELLYFIN_API_KEY），仅通过 MoviePilot 返回默认账号的继续观看（resume）列表；如需按播放时间查看最近已看完或指定其他家庭成员账号，请配置 Jellyfin 只读参数。",
+              }
+            : {
+                note: "当前通过 MoviePilot 返回默认媒体服务器账号的继续观看（resume）列表；如需按播放时间查看最近已看完或下一集（nextUp），可补充可选的 Jellyfin 只读配置。",
+              }),
         };
       }),
   );
