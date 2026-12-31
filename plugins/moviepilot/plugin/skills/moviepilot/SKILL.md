@@ -16,12 +16,13 @@ description: 通过 MoviePilot 查询家庭影音库、管理追剧/电影订阅
 3. **检查是否已在订阅中**：调用 `mp_list_subscriptions(keyword=...)` 避免重复创建。
 4. **提交订阅与立即搜索**：调用 `mp_add_subscription` 创建订阅后，如用户希望尽快下载，可再调用 `mp_search_subscription(subscribeId)` 触发一次后台搜索，并告知订阅已建立、MoviePilot 会在后台寻找资源。
 
-## 二、查看统计、空间清理榜与进度
+## 二、查看观影动态、统计、空间清理榜与进度
 
+- 查“最近在看什么 / 正在追哪部剧 / 看到第几集 / 下一集 / 最近刚看完什么”：`mp_get_watch_history`（不要用 `mp_list_latest_library` 代替观影记录）。
+- 查最近新入库的新片/新剧：`mp_list_latest_library`。
 - 查媒体库总片数、本月新增与存储空间占用：`mp_get_library_stats`。
-- 查大体积/存放较久/已看完的清理候选榜：`mp_get_cleanup_candidates`（自动按整剧聚合与硬链接去重计算真实 GB 占用并关联媒体库观看状态；多用户家庭场景下提醒用户核对其他家庭成员是否看过）。
+- 查大体积/存放较久/已看完的清理候选榜：`mp_get_cleanup_candidates`（自动按整剧聚合与硬链接去重计算真实 GB 占用并关联媒体库观看状态；若返回结果中 `watchStatusSource` 为 `jellyfin`，说明已精确绑定指定家庭成员的已看状态，否则仍提醒用户核对其他家庭成员是否看过）。
 - 查当前下载进度：`mp_list_active_downloads`。
-- 查最近入库新片：`mp_list_latest_library`。
 - 查整理历史或失败记录：`mp_list_transfer_history`（可传 `status=false` 排查失败项）。
 - 单条整理失败需重整：`mp_redo_transfer(historyId)`。
 

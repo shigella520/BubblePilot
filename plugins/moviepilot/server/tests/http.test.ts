@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
 import { createMcpHttp } from "../src/http.js";
+import type { JellyfinClient } from "../src/jellyfin-client.js";
 import type { MpClient } from "../src/mp-client.js";
 
 function createFakeMpClient() {
@@ -68,6 +69,17 @@ function createFakeMpClient() {
     ),
     listLatestMedia: vi.fn(() =>
       Promise.resolve([{ title: "新入库电影", year: "2026" }]),
+    ),
+    listPlayingMedia: vi.fn(() =>
+      Promise.resolve([
+        {
+          id: "play-1",
+          title: "示例剧集",
+          subtitle: "第 1 季 第 2 集",
+          type: "电视剧",
+          percent: 45,
+        },
+      ]),
     ),
     getDashboardStatistic: vi.fn(() =>
       Promise.resolve({
@@ -204,7 +216,7 @@ describe("MoviePilot MCP HTTP server", () => {
     }
   });
 
-  it("enforces auth, exposes 15 risk-tiered tools, and runs batch async cleanup", async () => {
+  it("enforces auth, exposes 18 risk-tiered tools, and runs batch async cleanup", async () => {
     const token = "test-mp-mcp-bearer-token-1234567890";
     const { config } = readConfig({
       MCP_BEARER_TOKEN: token,
@@ -254,7 +266,7 @@ describe("MoviePilot MCP HTTP server", () => {
     closeClient = () => mcpClient.close();
 
     const listed = await mcpClient.listTools();
-    expect(listed.tools).toHaveLength(17);
+    expect(listed.tools).toHaveLength(18);
 
     const riskCounts = { read: 0, write: 0, destructive: 0 };
     for (const tool of listed.tools) {
@@ -262,7 +274,29 @@ describe("MoviePilot MCP HTTP server", () => {
       expect(["read", "write", "destructive"]).toContain(risk);
       riskCounts[risk as keyof typeof riskCounts] += 1;
     }
-    expect(riskCounts).toEqual({ read: 10, write: 4, destructive: 3 });
+    expect(riskCounts).toEqual({ read: 11, write: 4, destructive: 3 });
+
+    const watchFallbackRes = await mcpClient.callTool({
+      name: "mp_get_watch_history",
+      arguments: { limit: 5 },
+    });
+    const watchFallbackText = (
+      watchFallbackRes.content as Array<{ text: string }>
+    )[0]?.text;
+    const watchFallbackJson = JSON.parse(watchFallbackText ?? "{}") as {
+      source: string;
+      resume: Array<{ title: string; playedPercentage: number }>;
+    };
+    expect(watchFallbackJson.source).toBe("moviepilot");
+    expect(watchFallbackJson.resume).toEqual([
+      {
+        id: "play-1",
+        title: "示例剧集",
+        subtitle: "第 1 季 第 2 集",
+        type: "电视剧",
+        playedPercentage: 45,
+      },
+    ]);
 
     const statsRes = await mcpClient.callTool({
       name: "mp_get_library_stats",
@@ -341,5 +375,156 @@ describe("MoviePilot MCP HTTP server", () => {
     expect(statusJson.job.succeeded).toBe(2);
     expect(statusJson.job.failed).toBe(0);
     expect(deleteTransferHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses Jellyfin direct client for mp_get_watch_history and cleanup candidates when configured", async () => {
+    const token = "test-mp-mcp-bearer-token-9876543210";
+    const { config } = readConfig({
+      MCP_BEARER_TOKEN: token,
+      MP_BASE_URL: "http://mp.example.local:3001",
+      MP_API_TOKEN: "test-mp-api-token",
+      JELLYFIN_BASE_URL: "http://jf.example.local:8096",
+      JELLYFIN_API_KEY: "test-jf-api-key",
+      JELLYFIN_USER: "viewer404",
+    });
+    const { client: fakeMp } = createFakeMpClient();
+    const fakeJf: JellyfinClient = {
+      resolveUser: vi.fn(() =>
+        Promise.resolve({ id: "u404", name: "viewer404" }),
+      ),
+      getResumeItems: vi.fn(() =>
+        Promise.resolve({
+          user: { id: "u404", name: "viewer404" },
+          items: [
+            {
+              title: "第 5 集",
+              seriesName: "示例剧集",
+              seasonNumber: 1,
+              episodeNumber: 5,
+              type: "电视剧",
+              played: false,
+              playedPercentage: 62.5,
+            },
+          ],
+        }),
+      ),
+      getNextUpItems: vi.fn(() =>
+        Promise.resolve({
+          user: { id: "u404", name: "viewer404" },
+          items: [
+            {
+              title: "第 6 集",
+              seriesName: "示例剧集",
+              seasonNumber: 1,
+              episodeNumber: 6,
+              type: "电视剧",
+              played: false,
+            },
+          ],
+        }),
+      ),
+      getRecentlyPlayedItems: vi.fn(() =>
+        Promise.resolve({
+          user: { id: "u404", name: "viewer404" },
+          items: [
+            {
+              title: "第 4 集",
+              seriesName: "示例剧集",
+              seasonNumber: 1,
+              episodeNumber: 4,
+              type: "电视剧",
+              played: true,
+              lastPlayedAt: "2026-12-30T14:00:00Z",
+            },
+          ],
+        }),
+      ),
+      listLibraryWatchStatus: vi.fn(() =>
+        Promise.resolve({
+          user: { id: "u404", name: "viewer404" },
+          items: [
+            {
+              title: "示例剧集",
+              year: "2025",
+              mediaType: "电视剧",
+              played: false,
+              unplayedCount: 8,
+              playedPercentage: 33.3,
+            },
+          ],
+        }),
+      ),
+    };
+
+    const service = createMcpHttp(
+      {
+        client: fakeMp,
+        jellyfin: fakeJf,
+        cleanupJobs: new CleanupJobManager({ maxConcurrency: 2 }),
+        config,
+        log: () => {},
+      },
+      token,
+      { ttlMs: 60_000, maxSessions: 4 },
+    );
+    await new Promise<void>((resolve) =>
+      service.http.listen(0, "127.0.0.1", resolve),
+    );
+    closeServer = () => service.close();
+
+    const { port } = service.http.address() as AddressInfo;
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${port}/mcp`),
+      { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
+    );
+    const mcpClient = new Client({ name: "mp-jf-test", version: "0.1.0" });
+    await mcpClient.connect(transport as Transport);
+    closeClient = () => mcpClient.close();
+
+    const watchRes = await mcpClient.callTool({
+      name: "mp_get_watch_history",
+      arguments: { limit: 5 },
+    });
+    const watchText = (watchRes.content as Array<{ text: string }>)[0]?.text;
+    const watchJson = JSON.parse(watchText ?? "{}") as {
+      source: string;
+      user: string;
+      resume: Array<{ seriesName: string; episodeNumber: number }>;
+      nextUp: Array<{ episodeNumber: number }>;
+      recentlyPlayed: Array<{ episodeNumber: number; played: boolean }>;
+    };
+    expect(watchJson.source).toBe("jellyfin");
+    expect(watchJson.user).toBe("viewer404");
+    expect(watchJson.resume[0]).toMatchObject({
+      seriesName: "示例剧集",
+      episodeNumber: 5,
+    });
+    expect(watchJson.nextUp[0]).toMatchObject({ episodeNumber: 6 });
+    expect(watchJson.recentlyPlayed[0]).toMatchObject({
+      episodeNumber: 4,
+      played: true,
+    });
+
+    const candRes = await mcpClient.callTool({
+      name: "mp_get_cleanup_candidates",
+      arguments: { watched: "unplayed" },
+    });
+    const candText = (candRes.content as Array<{ text: string }>)[0]?.text;
+    const candJson = JSON.parse(candText ?? "{}") as {
+      watchStatusSource: string;
+      watchStatusUser: string;
+      candidates: Array<{
+        title: string;
+        watched: boolean;
+        unplayedEpisodes: number;
+      }>;
+    };
+    expect(candJson.watchStatusSource).toBe("jellyfin");
+    expect(candJson.watchStatusUser).toBe("viewer404");
+    expect(candJson.candidates[0]).toMatchObject({
+      title: "示例剧集",
+      watched: false,
+      unplayedEpisodes: 8,
+    });
   });
 });
