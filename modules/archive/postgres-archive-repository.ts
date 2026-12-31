@@ -91,7 +91,7 @@ function selectMessageBase(db: DbOrTrx) {
       "m.revision_state",
       "m.edited_at",
       "m.retracted_body",
-      sql<ReplyPreview | null>`message_reply_preview(m.id, 0, m.message_index)`.as(
+      sql<ReplyPreview | null>`message_reply_preview(m.id, 0, NULL)`.as(
         "reply_to",
       ),
       "m.content_type",
@@ -924,7 +924,7 @@ export class PostgresArchiveRepository implements ArchiveRepository {
             "m.sent_at",
             "m.revision_state",
             "m.edited_at",
-            sql<ReplyPreview | null>`message_reply_preview(m.id, 0, m.message_index)`.as(
+            sql<ReplyPreview | null>`message_reply_preview(m.id, 0, NULL)`.as(
               "reply_to",
             ),
             sql<string>`LEFT(COALESCE(m.body, ''), ${options.maxCharacters})`.as(
