@@ -217,7 +217,7 @@ describe("MoviePilot MCP HTTP server", () => {
     }
   });
 
-  it("enforces auth, exposes 18 risk-tiered tools, and runs batch async cleanup", async () => {
+  it("enforces auth, exposes 19 risk-tiered tools, and runs batch async cleanup", async () => {
     const token = "test-mp-mcp-bearer-token-1234567890";
     const { config } = readConfig({
       MCP_BEARER_TOKEN: token,
@@ -267,7 +267,7 @@ describe("MoviePilot MCP HTTP server", () => {
     closeClient = () => mcpClient.close();
 
     const listed = await mcpClient.listTools();
-    expect(listed.tools).toHaveLength(18);
+    expect(listed.tools).toHaveLength(19);
 
     const riskCounts = { read: 0, write: 0, destructive: 0 };
     for (const tool of listed.tools) {
@@ -275,7 +275,7 @@ describe("MoviePilot MCP HTTP server", () => {
       expect(["read", "write", "destructive"]).toContain(risk);
       riskCounts[risk as keyof typeof riskCounts] += 1;
     }
-    expect(riskCounts).toEqual({ read: 11, write: 4, destructive: 3 });
+    expect(riskCounts).toEqual({ read: 12, write: 4, destructive: 3 });
 
     const watchFallbackRes = await mcpClient.callTool({
       name: "mp_get_watch_history",
@@ -449,8 +449,13 @@ describe("MoviePilot MCP HTTP server", () => {
               year: "2025",
               mediaType: "电视剧",
               played: false,
+              totalEpisodes: 12,
+              playedEpisodes: 4,
+              inProgressEpisodes: 1,
               unplayedCount: 8,
               playedPercentage: 33.3,
+              lastPlayedAt: "2025-07-01T10:00:00Z",
+              lastWatchedEpisode: "S01E05",
             },
           ],
         }),
@@ -508,25 +513,48 @@ describe("MoviePilot MCP HTTP server", () => {
 
     const candRes = await mcpClient.callTool({
       name: "mp_get_cleanup_candidates",
-      arguments: { watched: "unplayed" },
+      arguments: { watchState: "abandoned", inactiveDays: 90 },
     });
     const candText = (candRes.content as Array<{ text: string }>)[0]?.text;
     const candJson = JSON.parse(candText ?? "{}") as {
       watchStatusSource: string;
       watchStatusUser: string;
+      byWatchState: { abandoned: number };
       candidates: Array<{
         title: string;
+        watchState: string;
         watched: boolean;
         unplayedEpisodes: number;
+        lastWatchedEpisode: string;
       }>;
     };
     expect(candJson.watchStatusSource).toBe("jellyfin");
     expect(candJson.watchStatusUser).toBe("viewer404");
+    expect(candJson.byWatchState.abandoned).toBe(1);
     expect(candJson.candidates[0]).toMatchObject({
       title: "示例剧集",
+      watchState: "abandoned",
       watched: false,
       unplayedEpisodes: 8,
+      lastWatchedEpisode: "S01E05",
     });
+
+    const prepRes = await mcpClient.callTool({
+      name: "mp_prepare_cleanup",
+      arguments: { titles: ["示例剧集"] },
+    });
+    const prepJson = JSON.parse(
+      (prepRes.content as Array<{ text: string }>)[0]?.text ?? "{}",
+    ) as {
+      matchedCount: number;
+      totalRecords: number;
+      totalSizeGb: number;
+      recommendedBatches: Array<{ historyIds: number[] }>;
+    };
+    expect(prepJson.matchedCount).toBe(1);
+    expect(prepJson.totalRecords).toBe(2);
+    expect(prepJson.totalSizeGb).toBe(45);
+    expect(prepJson.recommendedBatches[0]?.historyIds).toEqual([501, 502]);
   });
 
   it("reconciles MP_TIMEOUT when MoviePilot returns history=not_found on retry", async () => {

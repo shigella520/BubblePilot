@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   CleanupCandidateCache,
   filterCleanupCandidates,
+  prepareCleanupPlan,
+  summarizeWatchStates,
 } from "./cleanup-candidates.js";
 import type { CleanupJobManager } from "./cleanup-jobs.js";
 import type { MpServerConfig } from "./config.js";
@@ -545,17 +547,37 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     "mp_get_cleanup_candidates",
     {
       description:
-        "生成按空间占用或入库时长排序的影视清理候选榜：自动整剧聚合并按硬链接 fileid 去重计算真实占用（GB），关联媒体服务器（Jellyfin/Emby）的已看/未看集数状态，并标记是否含硬链接与下载记录。纯只读分析，不删除任何文件。",
+        "生成按空间占用、入库时长或停看时长排序的影视清理候选榜：自动整剧聚合并按硬链接 fileid 去重计算真实占用（GB），精确关联媒体服务器（配置 Jellyfin 时自动聚合至单集层）的观看四态（completed 已看完 / abandoned 看了弃剧超 N 天 / in_progress 近期在追 / never_watched 从未看过）、最后观看日期与停看天数。支持 watchState='stale' 一键筛出已看完+弃剧超 N 天+入库超 N 天未看的高优先清理项。纯只读分析，不删除任何文件。",
       inputSchema: {
         mediaType: z
           .enum(["all", "movie", "tv"])
           .optional()
           .describe("类型筛选：all（全部，默认）/ movie（电影）/ tv（电视剧）"),
+        watchState: z
+          .enum([
+            "all",
+            "completed",
+            "abandoned",
+            "in_progress",
+            "never_watched",
+            "stale",
+          ])
+          .optional()
+          .describe(
+            "精细观看状态筛选（推荐）：all（全部，默认）/ completed（已看完）/ abandoned（看过或试看过但停看>=inactiveDays 天）/ in_progress（近期仍在追）/ never_watched（从未看过）/ stale（一键汇总：已看完 + 弃剧超 N 天 + 入库超 N 天从未看过）",
+          ),
+        inactiveDays: z
+          .number()
+          .int()
+          .min(7)
+          .max(1825)
+          .optional()
+          .describe("判定弃剧/长期未看的停看天数阈值，默认 90 天（约 3 个月）"),
         watched: z
           .enum(["all", "played", "unplayed"])
           .optional()
           .describe(
-            "观看状态筛选：all（全部，默认）/ played（已看完）/ unplayed（未看完）",
+            "兼容旧版布尔观看筛选：all（全部，默认）/ played（已看完）/ unplayed（未看完）；优先使用 watchState",
           ),
         minSizeGb: z
           .number()
@@ -575,10 +597,10 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           .optional()
           .describe("是否只列出目前仍在媒体库中的影片（默认 true）"),
         sortBy: z
-          .enum(["size", "age"])
+          .enum(["size", "age", "inactive"])
           .optional()
           .describe(
-            "排序方式：size（按占用降序，默认）/ age（按入库最久优先）",
+            "排序方式：size（按占用降序，默认）/ age（按入库最久优先）/ inactive（按停看最久/最久未碰优先）",
           ),
         limit: z
           .number()
@@ -597,6 +619,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     },
     async (args) =>
       runTool("mp_get_cleanup_candidates", async () => {
+        const inactiveDays = args.inactiveDays ?? 90;
         const { snapshot, fromCache } = await candidateCache.getSnapshot(
           client,
           args.refresh === true,
@@ -604,6 +627,8 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
         );
         const candidates = filterCleanupCandidates(snapshot, {
           ...(args.mediaType ? { mediaType: args.mediaType } : {}),
+          ...(args.watchState ? { watchState: args.watchState } : {}),
+          inactiveDays,
           ...(args.watched ? { watched: args.watched } : {}),
           ...(args.minSizeGb !== undefined
             ? { minSizeGb: args.minSizeGb }
@@ -621,16 +646,23 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           Math.round(
             candidates.reduce((sum, item) => sum + item.sizeGb, 0) * 100,
           ) / 100;
+        const byWatchState = summarizeWatchStates(
+          snapshot.items,
+          inactiveDays,
+          args.inLibraryOnly !== false,
+        );
         const watchSourceNote =
           snapshot.watchStatusSource === "jellyfin"
-            ? `观看状态直连 Jellyfin 读取用户「${snapshot.watchStatusUser ?? "默认用户"}」。`
-            : "观看状态来自 MoviePilot 绑定的媒体服务器账号（多家庭账号时可能存在差异）。";
+            ? `观看状态直连 Jellyfin 读取用户「${snapshot.watchStatusUser ?? "默认用户"}」（已聚合至单集级最后播放日期与半看进度）。`
+            : "观看状态来自 MoviePilot 绑定的媒体服务器账号（不含单集级最后播放日期，多家庭账号时可能存在差异）。";
         return {
           server: snapshot.server,
           watchStatusSource: snapshot.watchStatusSource,
           ...(snapshot.watchStatusUser
             ? { watchStatusUser: snapshot.watchStatusUser }
             : {}),
+          inactiveDaysThreshold: inactiveDays,
+          byWatchState,
           snapshotAt: snapshot.snapshotAt,
           cached: fromCache,
           scannedTransferRecords: snapshot.scannedTransferRecords,
@@ -639,8 +671,64 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
           libraryItemsCount: snapshot.libraryItemsCount,
           matchedCount: candidates.length,
           candidatesTotalSizeGb: totalSizeGb,
-          note: `体积基于整理记录中的源文件大小并按 fileid（硬链接 inode）去重统计；${watchSourceNote}实际清理时使用 deleteSource=true & deleteDestination=true 可释放去重体积并联动清种。`,
+          note: `体积基于整理记录中的源文件大小并按 fileid（硬链接 inode）去重统计；${watchSourceNote}准备批量删除前可直接调用 mp_prepare_cleanup 一次收齐多部作品的 historyIds 与防误删预警。`,
           candidates,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "mp_prepare_cleanup",
+    {
+      description:
+        "按片名列表（最多 20 部）一次批量核对并收齐待清理作品的全部整理记录 historyIds、去重占用体积（GB）、观看进度/停看天数、防误删预警（若近期 30 天内看过会自动告警）以及按 200 条上限切分好的 recommendedBatches。纯只读准备工具，不执行任何删除；用来替代逐部反复调用 mp_list_transfer_history。",
+      inputSchema: {
+        titles: z
+          .array(z.string().trim().min(1).max(120))
+          .min(1)
+          .max(20)
+          .describe("待准备清理的影视片名列表（1～20 部）"),
+        inactiveDays: z
+          .number()
+          .int()
+          .min(7)
+          .max(1825)
+          .optional()
+          .describe("判定弃剧的停看天数阈值，默认 90 天"),
+        protectRecentDays: z
+          .number()
+          .int()
+          .min(0)
+          .max(365)
+          .optional()
+          .describe("近期观看防误删保护天数（默认 30 天，0 关闭）"),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe("是否跳过 3 分钟缓存强制重新拉取，默认 false"),
+      },
+      annotations: READ_ANNOTATIONS,
+      _meta: RISK_READ,
+    },
+    async (args) =>
+      runTool("mp_prepare_cleanup", async () => {
+        const { snapshot, fromCache } = await candidateCache.getSnapshot(
+          client,
+          args.refresh === true,
+          jellyfin,
+        );
+        const plan = prepareCleanupPlan(snapshot, args.titles, {
+          ...(args.inactiveDays !== undefined
+            ? { inactiveDays: args.inactiveDays }
+            : {}),
+          ...(args.protectRecentDays !== undefined
+            ? { protectRecentDays: args.protectRecentDays }
+            : {}),
+        });
+        return {
+          cached: fromCache,
+          ...plan,
+          note: "以上仅完成只读核对与批次拆分，尚未删除任何文件。向用户展示清单（特别是 warnings 中的近期观看警告）并获得明确确认后，可将 recommendedBatches 中的 historyIds 直接传给 mp_batch_delete_transfer_history 执行清理。",
         };
       }),
   );

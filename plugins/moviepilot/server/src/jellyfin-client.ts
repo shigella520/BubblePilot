@@ -36,8 +36,13 @@ export interface JellyfinLibraryWatchItem {
   year?: string;
   mediaType: string;
   played: boolean;
+  totalEpisodes: number | null;
+  playedEpisodes: number | null;
+  inProgressEpisodes: number | null;
   unplayedCount: number | null;
   playedPercentage: number | null;
+  lastPlayedAt?: string;
+  lastWatchedEpisode?: string;
 }
 
 export interface JellyfinClient {
@@ -63,7 +68,22 @@ export interface JellyfinClient {
 const USER_CACHE_TTL_MS = 300_000;
 const LIBRARY_PAGE_SIZE = 200;
 const MAX_LIBRARY_PAGES = 20;
+const EPISODE_PAGE_SIZE = 500;
+const MAX_EPISODE_PAGES = 10;
 const TICKS_PER_MINUTE = 600_000_000;
+
+function formatEpisodeCode(
+  seasonNumber: number | undefined,
+  episodeNumber: number | undefined,
+): string | undefined {
+  if (episodeNumber === undefined) return undefined;
+  const ep = String(episodeNumber).padStart(2, "0");
+  if (seasonNumber !== undefined) {
+    const s = String(seasonNumber).padStart(2, "0");
+    return `S${s}E${ep}`;
+  }
+  return `E${ep}`;
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -358,55 +378,224 @@ export function createJellyfinClient(
 
     async listLibraryWatchStatus() {
       const user = await resolveUser();
+
+      // Fetch Movie/Series library items and touched Episodes (played + resumable)
+      // in parallel so Series get accurate lastPlayedAt, playedEpisodes, and
+      // inProgressEpisodes (Jellyfin Series.UserData omits LastPlayedDate and
+      // misses half-watched pilot episodes).
+      const fetchTopLevel = async () => {
+        const rawItems: Record<string, unknown>[] = [];
+        let startIndex = 0;
+        for (let page = 0; page < MAX_LIBRARY_PAGES; page += 1) {
+          const raw = await requestGet(
+            `/Users/${encodeURIComponent(user.id)}/Items`,
+            {
+              Recursive: true,
+              IncludeItemTypes: "Movie,Series",
+              StartIndex: startIndex,
+              Limit: LIBRARY_PAGE_SIZE,
+              Fields:
+                "OriginalTitle,ProductionYear,RecursiveItemCount,UserData",
+              EnableImageTypes: "None",
+            },
+          );
+          const rec = asRecord(raw);
+          const batch = asArray(rec.Items);
+          if (batch.length === 0) break;
+          rawItems.push(...batch);
+          startIndex += batch.length;
+          const total = pickNum(rec, "TotalRecordCount");
+          if (
+            batch.length < LIBRARY_PAGE_SIZE ||
+            (total !== undefined && startIndex >= total)
+          ) {
+            break;
+          }
+        }
+        return rawItems;
+      };
+
+      const fetchTouchedEpisodes = async (
+        filter: "IsPlayed" | "IsResumable",
+      ) => {
+        const rawItems: Record<string, unknown>[] = [];
+        let startIndex = 0;
+        for (let page = 0; page < MAX_EPISODE_PAGES; page += 1) {
+          const raw = await requestGet(
+            `/Users/${encodeURIComponent(user.id)}/Items`,
+            {
+              Recursive: true,
+              IncludeItemTypes: "Episode",
+              Filters: filter,
+              StartIndex: startIndex,
+              Limit: EPISODE_PAGE_SIZE,
+              Fields: "SeriesId,ParentIndexNumber,IndexNumber,UserData",
+              EnableImageTypes: "None",
+            },
+          );
+          const rec = asRecord(raw);
+          const batch = asArray(rec.Items);
+          if (batch.length === 0) break;
+          rawItems.push(...batch);
+          startIndex += batch.length;
+          const total = pickNum(rec, "TotalRecordCount");
+          if (
+            batch.length < EPISODE_PAGE_SIZE ||
+            (total !== undefined && startIndex >= total)
+          ) {
+            break;
+          }
+        }
+        return rawItems;
+      };
+
+      const [topLevelItems, playedEpisodesRaw, resumableEpisodesRaw] =
+        await Promise.all([
+          fetchTopLevel(),
+          fetchTouchedEpisodes("IsPlayed").catch(() => []),
+          fetchTouchedEpisodes("IsResumable").catch(() => []),
+        ]);
+
+      interface SeriesEpisodeAgg {
+        playedIds: Set<string>;
+        inProgressIds: Set<string>;
+        lastPlayedAt?: string;
+        lastPlayedMs: number;
+        lastWatchedEpisode?: string;
+        highestOrder: number;
+        highestEpisodeCode?: string;
+      }
+
+      const seriesAgg = new Map<string, SeriesEpisodeAgg>();
+      const recordEpisode = (
+        ep: Record<string, unknown>,
+        source: "played" | "resumable",
+      ) => {
+        const seriesId = pickStr(ep, "SeriesId");
+        if (!seriesId) return;
+        const epId =
+          pickStr(ep, "Id") ??
+          `${pickNum(ep, "ParentIndexNumber") ?? 0}:${pickNum(ep, "IndexNumber") ?? 0}`;
+        let agg = seriesAgg.get(seriesId);
+        if (!agg) {
+          agg = {
+            playedIds: new Set<string>(),
+            inProgressIds: new Set<string>(),
+            lastPlayedMs: -1,
+            highestOrder: -1,
+          };
+          seriesAgg.set(seriesId, agg);
+        }
+
+        const userData = asRecord(ep.UserData);
+        const isPlayed = source === "played" || userData.Played === true;
+        if (isPlayed) {
+          agg.playedIds.add(epId);
+          agg.inProgressIds.delete(epId);
+        } else if (
+          source === "resumable" ||
+          (pickNum(userData, "PlaybackPositionTicks") ?? 0) > 0
+        ) {
+          if (!agg.playedIds.has(epId)) {
+            agg.inProgressIds.add(epId);
+          }
+        }
+
+        const seasonNum = pickNum(ep, "ParentIndexNumber");
+        const episodeNum = pickNum(ep, "IndexNumber");
+        const code = formatEpisodeCode(seasonNum, episodeNum);
+        const order = (seasonNum ?? 0) * 10_000 + (episodeNum ?? 0);
+        if (code && order > agg.highestOrder) {
+          agg.highestOrder = order;
+          agg.highestEpisodeCode = code;
+        }
+
+        const lastDate = pickStr(userData, "LastPlayedDate");
+        if (lastDate) {
+          const ms = Date.parse(lastDate);
+          if (Number.isFinite(ms) && ms > agg.lastPlayedMs) {
+            agg.lastPlayedMs = ms;
+            agg.lastPlayedAt = lastDate;
+            if (code) agg.lastWatchedEpisode = code;
+          }
+        }
+      };
+
+      for (const ep of playedEpisodesRaw) recordEpisode(ep, "played");
+      for (const ep of resumableEpisodesRaw) recordEpisode(ep, "resumable");
+
       const entries: JellyfinLibraryWatchItem[] = [];
-      let startIndex = 0;
+      for (const item of topLevelItems) {
+        const title = pickStr(item, "Name");
+        if (!title) continue;
+        const id = pickStr(item, "Id");
+        const originalTitle = pickStr(item, "OriginalTitle");
+        const year = pickStr(item, "ProductionYear");
+        const itemType = pickStr(item, "Type");
+        const isSeries = itemType === "Series";
+        const userData = asRecord(item.UserData);
+        const agg = isSeries && id ? seriesAgg.get(id) : undefined;
 
-      for (let page = 0; page < MAX_LIBRARY_PAGES; page += 1) {
-        const raw = await requestGet(
-          `/Users/${encodeURIComponent(user.id)}/Items`,
-          {
-            Recursive: true,
-            IncludeItemTypes: "Movie,Series",
-            StartIndex: startIndex,
-            Limit: LIBRARY_PAGE_SIZE,
-            Fields: "OriginalTitle,ProductionYear,UserData",
-            EnableImageTypes: "None",
-          },
-        );
-        const rec = asRecord(raw);
-        const batch = asArray(rec.Items);
-        if (batch.length === 0) break;
+        const played = userData.Played === true;
+        const unplayedCount = pickNum(userData, "UnplayedItemCount") ?? null;
+        const playedPercentageRaw = pickNum(userData, "PlayedPercentage");
 
-        for (const item of batch) {
-          const title = pickStr(item, "Name");
-          if (!title) continue;
-          const originalTitle = pickStr(item, "OriginalTitle");
-          const year = pickStr(item, "ProductionYear");
-          const itemType = pickStr(item, "Type");
-          const userData = asRecord(item.UserData);
-          const played = userData.Played === true;
-          const unplayedCount = pickNum(userData, "UnplayedItemCount") ?? null;
-          const playedPercentage =
-            pickNum(userData, "PlayedPercentage") ?? (played ? 100 : null);
+        if (isSeries) {
+          const playedEpisodes = agg ? agg.playedIds.size : 0;
+          const inProgressEpisodes = agg ? agg.inProgressIds.size : 0;
+          const totalEpisodes =
+            pickNum(item, "RecursiveItemCount") ??
+            (unplayedCount !== null ? unplayedCount + playedEpisodes : null);
+          const computedPct =
+            playedPercentageRaw !== undefined
+              ? round1(playedPercentageRaw)
+              : played
+                ? 100
+                : totalEpisodes !== null && totalEpisodes > 0
+                  ? round1((playedEpisodes / totalEpisodes) * 100)
+                  : null;
+          const lastPlayedAt =
+            agg?.lastPlayedAt ?? pickStr(userData, "LastPlayedDate");
+          const lastWatchedEpisode =
+            agg?.lastWatchedEpisode ?? agg?.highestEpisodeCode;
 
           entries.push({
             title,
             ...(originalTitle ? { originalTitle } : {}),
             ...(year ? { year } : {}),
-            mediaType: itemType === "Series" ? "电视剧" : "电影",
+            mediaType: "电视剧",
             played,
+            totalEpisodes,
+            playedEpisodes,
+            inProgressEpisodes,
             unplayedCount,
-            playedPercentage,
+            playedPercentage: computedPct,
+            ...(lastPlayedAt ? { lastPlayedAt } : {}),
+            ...(lastWatchedEpisode ? { lastWatchedEpisode } : {}),
           });
-        }
-
-        startIndex += batch.length;
-        const total = pickNum(rec, "TotalRecordCount");
-        if (
-          batch.length < LIBRARY_PAGE_SIZE ||
-          (total !== undefined && startIndex >= total)
-        ) {
-          break;
+        } else {
+          const posTicks = pickNum(userData, "PlaybackPositionTicks") ?? 0;
+          const inProgress =
+            !played && (posTicks > 0 || (playedPercentageRaw ?? 0) > 0);
+          const lastPlayedAt = pickStr(userData, "LastPlayedDate");
+          entries.push({
+            title,
+            ...(originalTitle ? { originalTitle } : {}),
+            ...(year ? { year } : {}),
+            mediaType: "电影",
+            played,
+            totalEpisodes: null,
+            playedEpisodes: played ? 1 : 0,
+            inProgressEpisodes: inProgress ? 1 : 0,
+            unplayedCount: played ? 0 : 1,
+            playedPercentage:
+              playedPercentageRaw !== undefined
+                ? round1(playedPercentageRaw)
+                : played
+                  ? 100
+                  : 0,
+            ...(lastPlayedAt ? { lastPlayedAt } : {}),
+          });
         }
       }
 

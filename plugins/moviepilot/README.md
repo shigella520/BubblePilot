@@ -5,13 +5,13 @@ BubblePilot 专用的 MoviePilot v3 薄封装 MCP 适配服务与便携插件包
 ## 为什么采用薄封装适配层
 
 - MoviePilot v3 原生 MCP 将 200+ REST 操作折叠进单个 `moviepilot_api` 工具，Schema 超过 256 KiB 且包含自定义 JSON Schema 关键字，同时无法按读写/高危做精细授权。
-- 本适配层仅暴露 18 个强类型、字段裁剪后的业务工具，并显式标注 `_meta["bubblepilot/risk"]`（`read` / `write` / `destructive`），配合 BubblePilot「能力授权 → 外部插件授权」按工作流 × 聊天 × 行为分层灵活放行。
+- 本适配层仅暴露 19 个强类型、字段裁剪后的业务工具，并显式标注 `_meta["bubblepilot/risk"]`（`read` / `write` / `destructive`），配合 BubblePilot「能力授权 → 外部插件授权」按工作流 × 聊天 × 行为分层灵活放行。
 - MoviePilot 后端 `DELETE /api/v1/history/transfer` 为单条同步接口；本适配层额外封装了全局串行排队（默认全局并发 1）的后台批量清理作业（`mp_batch_delete_transfer_history` + `mp_get_cleanup_job`），多批作业自动共享同一全局队列避免压垮 MoviePilot 或触发同目录删文件竞态，并内置超时后幂等复核与有限重试，批量删整季剧集时 `< 1s` 返回 `jobId`，避免阻塞 AI 节点的工具调用预算。
-- 支持可选的 **Jellyfin 直连只读旁路**（配置 `JELLYFIN_BASE_URL`、`JELLYFIN_API_KEY`、`JELLYFIN_USER`）：不改动 MoviePilot 管理员管理链路、不给家庭成员账号提权，即可直接读取指定 Jellyfin 用户的正在追进度、下一集与最近已看完记录，并自动让 `mp_get_cleanup_candidates` 精准关联该用户的已看状态；未配置时自动沿用 MoviePilot 默认逻辑。
+- 支持可选的 **Jellyfin 直连只读旁路**（配置 `JELLYFIN_BASE_URL`、`JELLYFIN_API_KEY`、`JELLYFIN_USER`）：不改动 MoviePilot 管理员管理链路、不给家庭成员账号提权，即可直接读取指定 Jellyfin 用户的正在追进度、下一集与最近已看完记录，并聚合至单集层为 `mp_get_cleanup_candidates` 提供精确的观看四态（`completed` / `abandoned` / `in_progress` / `never_watched`）与停看天数；配合 `mp_prepare_cleanup` 一次批量收齐待删 `historyIds` 与近期观看防误删预警。
 
 ## 工具分层清单
 
-- **只读（`read`，11 个）**：`mp_search_media`、`mp_get_media_detail`、`mp_check_library`、`mp_get_library_stats`、`mp_get_cleanup_candidates`、`mp_get_watch_history`、`mp_list_latest_library`、`mp_list_subscriptions`、`mp_list_active_downloads`、`mp_list_transfer_history`、`mp_get_cleanup_job`
+- **只读（`read`，12 个）**：`mp_search_media`、`mp_get_media_detail`、`mp_check_library`、`mp_get_library_stats`、`mp_get_cleanup_candidates`、`mp_prepare_cleanup`、`mp_get_watch_history`、`mp_list_latest_library`、`mp_list_subscriptions`、`mp_list_active_downloads`、`mp_list_transfer_history`、`mp_get_cleanup_job`
 - **写入（`write`，4 个）**：`mp_add_subscription`、`mp_search_subscription`、`mp_update_subscription`、`mp_redo_transfer`
 - **高危（`destructive`，3 个）**：`mp_delete_subscription`、`mp_delete_transfer_history`、`mp_batch_delete_transfer_history`
 

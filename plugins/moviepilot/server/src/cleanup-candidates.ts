@@ -1,6 +1,12 @@
 import type { JellyfinClient } from "./jellyfin-client.js";
 import { normalizeMediaType, type MpClient } from "./mp-client.js";
 
+export type WatchState =
+  "completed" | "abandoned" | "in_progress" | "never_watched" | "unknown";
+
+export type WatchStateFilter =
+  "all" | "completed" | "abandoned" | "in_progress" | "never_watched" | "stale";
+
 export interface CleanupCandidateItem {
   title: string;
   year?: string;
@@ -16,20 +22,37 @@ export interface CleanupCandidateItem {
   ageDays: number | null;
   inLibrary: boolean;
   watched: boolean | null;
+  totalEpisodes: number | null;
+  playedEpisodes: number | null;
+  inProgressEpisodes: number | null;
   unplayedEpisodes: number | null;
   watchedPercent: number | null;
+  lastPlayedAt?: string;
+  daysSinceLastPlayed: number | null;
+  lastWatchedEpisode?: string;
   hasHardlink: boolean;
   hasDownloadHash: boolean;
   transferModes: string[];
+  /** Sorted transfer history IDs backing this grouped title (stripped from list views, exposed by mp_prepare_cleanup). */
+  historyIds: number[];
+}
+
+export interface CleanupCandidateView extends Omit<
+  CleanupCandidateItem,
+  "historyIds"
+> {
+  watchState: WatchState;
 }
 
 export interface CleanupCandidatesQuery {
   mediaType?: "all" | "movie" | "tv";
   watched?: "all" | "played" | "unplayed";
+  watchState?: WatchStateFilter;
+  inactiveDays?: number;
   minSizeGb?: number;
   minAgeDays?: number;
   inLibraryOnly?: boolean;
-  sortBy?: "size" | "age";
+  sortBy?: "size" | "age" | "inactive";
   limit?: number;
   refresh?: boolean;
 }
@@ -46,14 +69,63 @@ export interface CleanupCandidatesSnapshot {
   items: CleanupCandidateItem[];
 }
 
+export interface PreparedCleanupEntry {
+  requestedTitle: string;
+  title: string;
+  year?: string;
+  mediaType: string;
+  seasons: string[];
+  sizeGb: number;
+  ageDays: number | null;
+  inLibrary: boolean;
+  watchState: WatchState;
+  watched: boolean | null;
+  totalEpisodes: number | null;
+  playedEpisodes: number | null;
+  inProgressEpisodes: number | null;
+  unplayedEpisodes: number | null;
+  watchedPercent: number | null;
+  lastPlayedAt?: string;
+  daysSinceLastPlayed: number | null;
+  lastWatchedEpisode?: string;
+  recordCount: number;
+  historyIds: number[];
+  warnings: string[];
+}
+
+export interface PreparedCleanupPlan {
+  watchStatusSource: "jellyfin" | "moviepilot";
+  watchStatusUser?: string;
+  transferTruncated: boolean;
+  inactiveDays: number;
+  protectRecentDays: number;
+  matchedCount: number;
+  totalRecords: number;
+  totalSizeGb: number;
+  entries: PreparedCleanupEntry[];
+  unmatchedTitles: string[];
+  ambiguousTitles: Array<{ requestedTitle: string; candidates: string[] }>;
+  recommendedBatches: Array<{
+    batchIndex: number;
+    label: string;
+    count: number;
+    historyIds: number[];
+  }>;
+}
+
 interface LibraryEntry {
   title: string;
   originalTitle?: string;
   year?: string;
   mediaType: string;
   played: boolean;
+  totalEpisodes: number | null;
+  playedEpisodes: number | null;
+  inProgressEpisodes: number | null;
   unplayedCount: number | null;
   playedPercentage: number | null;
+  lastPlayedAt?: string;
+  lastWatchedEpisode?: string;
 }
 
 const MAX_TRANSFER_PAGES = 50;
@@ -61,6 +133,8 @@ const TRANSFER_PAGE_SIZE = 100;
 const MAX_BROWSE_PAGES_PER_LIBRARY = 20;
 const BROWSE_PAGE_SIZE = 100;
 const GIB = 1024 ** 3;
+const DEFAULT_INACTIVE_DAYS = 90;
+const MAX_BATCH_IDS = 200;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -107,10 +181,9 @@ function normalizeTitleKey(raw: string): string {
     .replace(/[\s:：·\-—_,.，。!?！？()（）[\]【】'"]+/gu, "");
 }
 
-function parseMpDateMs(raw: string | undefined): number | null {
+function parseDateMs(raw: string | undefined): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  // MoviePilot returns local timestamps like "2026-12-18 17:17:24" or ISO strings.
   const isoLike = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
   const ms = Date.parse(isoLike);
   return Number.isFinite(ms) ? ms : null;
@@ -118,6 +191,72 @@ function parseMpDateMs(raw: string | undefined): number | null {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+export function classifyWatchState(
+  item: Pick<
+    CleanupCandidateItem,
+    | "inLibrary"
+    | "watched"
+    | "playedEpisodes"
+    | "inProgressEpisodes"
+    | "watchedPercent"
+    | "lastPlayedAt"
+    | "daysSinceLastPlayed"
+    | "ageDays"
+  >,
+  inactiveDays = DEFAULT_INACTIVE_DAYS,
+): WatchState {
+  if (!item.inLibrary || item.watched === null) return "unknown";
+  if (item.watched === true) return "completed";
+
+  const hasWatchActivity =
+    (item.playedEpisodes ?? 0) > 0 ||
+    (item.inProgressEpisodes ?? 0) > 0 ||
+    (item.watchedPercent ?? 0) > 0 ||
+    Boolean(item.lastPlayedAt);
+
+  if (!hasWatchActivity) return "never_watched";
+
+  if (item.daysSinceLastPlayed !== null) {
+    return item.daysSinceLastPlayed >= inactiveDays
+      ? "abandoned"
+      : "in_progress";
+  }
+  if (item.ageDays !== null && item.ageDays >= inactiveDays) {
+    return "abandoned";
+  }
+  return "in_progress";
+}
+
+export function summarizeWatchStates(
+  items: readonly CleanupCandidateItem[],
+  inactiveDays = DEFAULT_INACTIVE_DAYS,
+  inLibraryOnly = true,
+): Record<WatchState | "stale", number> {
+  const summary: Record<WatchState | "stale", number> = {
+    completed: 0,
+    abandoned: 0,
+    in_progress: 0,
+    never_watched: 0,
+    unknown: 0,
+    stale: 0,
+  };
+  for (const item of items) {
+    if (inLibraryOnly && !item.inLibrary) continue;
+    const state = classifyWatchState(item, inactiveDays);
+    summary[state] += 1;
+    if (
+      state === "completed" ||
+      state === "abandoned" ||
+      (state === "never_watched" &&
+        item.ageDays !== null &&
+        item.ageDays >= inactiveDays)
+    ) {
+      summary.stale += 1;
+    }
+  }
+  return summary;
 }
 
 async function fetchAllLibraryItems(
@@ -185,12 +324,16 @@ async function fetchAllLibraryItems(
           (pickStr(item, "item_type")?.toLowerCase() === "series"
             ? "电视剧"
             : "电影");
+        const played = item.played === true;
         entries.push({
           title,
           ...(originalTitle ? { originalTitle } : {}),
           ...(year ? { year } : {}),
           mediaType: normalizeMediaType(rawType),
-          played: item.played === true,
+          played,
+          totalEpisodes: null,
+          playedEpisodes: null,
+          inProgressEpisodes: null,
           unplayedCount: pickNum(item, "unplayed_count") ?? null,
           playedPercentage: pickNum(item, "played_percentage") ?? null,
         });
@@ -306,6 +449,7 @@ export async function buildCleanupCandidatesSnapshot(
     mediaSource?: string;
     mediaId?: string;
     recordCount: number;
+    historyIds: Set<number>;
     seasons: Set<string>;
     seenFiles: Map<string, number>;
     firstMs: number | null;
@@ -340,6 +484,7 @@ export async function buildCleanupCandidatesSnapshot(
         ...(mediaSource ? { mediaSource } : {}),
         ...(mediaId ? { mediaId } : {}),
         recordCount: 0,
+        historyIds: new Set<number>(),
         seasons: new Set<string>(),
         seenFiles: new Map<string, number>(),
         firstMs: null,
@@ -351,6 +496,10 @@ export async function buildCleanupCandidatesSnapshot(
     }
 
     acc.recordCount += 1;
+    const recId = pickNum(rec, "id");
+    if (recId !== undefined && Number.isInteger(recId) && recId > 0) {
+      acc.historyIds.add(recId);
+    }
     const season = pickStr(rec, "seasons");
     if (season) acc.seasons.add(season);
     const mode = pickStr(rec, "mode");
@@ -366,14 +515,14 @@ export async function buildCleanupCandidatesSnapshot(
       pickStr(rec, "src") ??
       pickStr(destItem, "path") ??
       pickStr(rec, "dest") ??
-      `rec:${pickNum(rec, "id") ?? acc.recordCount}`;
+      `rec:${recId ?? acc.recordCount}`;
     const prevSize = acc.seenFiles.get(dedupKey) ?? 0;
     if (size > prevSize || !acc.seenFiles.has(dedupKey)) {
       acc.seenFiles.set(dedupKey, size);
     }
 
     const dateStr = pickStr(rec, "date");
-    const dateMs = parseMpDateMs(dateStr);
+    const dateMs = parseDateMs(dateStr);
     if (dateMs !== null && dateStr) {
       if (acc.firstMs === null || dateMs < acc.firstMs) {
         acc.firstMs = dateMs;
@@ -397,6 +546,11 @@ export async function buildCleanupCandidatesSnapshot(
       acc.lastMs !== null
         ? Math.max(0, Math.floor((nowMs - acc.lastMs) / 86_400_000))
         : null;
+    const lastPlayedMs = parseDateMs(matched?.lastPlayedAt);
+    const daysSinceLastPlayed =
+      lastPlayedMs !== null
+        ? Math.max(0, Math.floor((nowMs - lastPlayedMs) / 86_400_000))
+        : null;
 
     items.push({
       title: acc.title,
@@ -413,11 +567,20 @@ export async function buildCleanupCandidatesSnapshot(
       ageDays,
       inLibrary: matched !== null,
       watched: matched ? matched.played : null,
+      totalEpisodes: matched ? matched.totalEpisodes : null,
+      playedEpisodes: matched ? matched.playedEpisodes : null,
+      inProgressEpisodes: matched ? matched.inProgressEpisodes : null,
       unplayedEpisodes: matched ? matched.unplayedCount : null,
       watchedPercent: matched ? matched.playedPercentage : null,
+      ...(matched?.lastPlayedAt ? { lastPlayedAt: matched.lastPlayedAt } : {}),
+      daysSinceLastPlayed,
+      ...(matched?.lastWatchedEpisode
+        ? { lastWatchedEpisode: matched.lastWatchedEpisode }
+        : {}),
       hasHardlink: acc.modes.has("link"),
       hasDownloadHash: acc.hasDownloadHash,
       transferModes: [...acc.modes].sort(),
+      historyIds: [...acc.historyIds].sort((a, b) => a - b),
     });
   }
 
@@ -439,7 +602,7 @@ export async function buildCleanupCandidatesSnapshot(
 export function filterCleanupCandidates(
   snapshot: CleanupCandidatesSnapshot,
   query: CleanupCandidatesQuery,
-): CleanupCandidateItem[] {
+): CleanupCandidateView[] {
   const wantedType =
     query.mediaType === "movie"
       ? "电影"
@@ -450,25 +613,83 @@ export function filterCleanupCandidates(
   const minSizeGb = query.minSizeGb ?? 0;
   const minAgeDays = query.minAgeDays ?? 0;
   const watched = query.watched ?? "all";
+  const watchStateFilter = query.watchState ?? "all";
+  const inactiveDays = Math.max(1, query.inactiveDays ?? DEFAULT_INACTIVE_DAYS);
   const sortBy = query.sortBy ?? "size";
   const limit = Math.max(1, Math.min(50, query.limit ?? 15));
 
-  const filtered = snapshot.items.filter((item) => {
-    if (inLibraryOnly && !item.inLibrary) return false;
-    if (wantedType && item.mediaType !== wantedType) return false;
-    if (item.sizeGb < minSizeGb) return false;
+  const enriched: CleanupCandidateView[] = [];
+  for (const item of snapshot.items) {
+    if (inLibraryOnly && !item.inLibrary) continue;
+    if (wantedType && item.mediaType !== wantedType) continue;
+    if (item.sizeGb < minSizeGb) continue;
     if (
       minAgeDays > 0 &&
       (item.ageDays === null || item.ageDays < minAgeDays)
     ) {
-      return false;
+      continue;
     }
-    if (watched === "played" && item.watched !== true) return false;
-    if (watched === "unplayed" && item.watched !== false) return false;
-    return true;
-  });
+    if (watched === "played" && item.watched !== true) continue;
+    if (watched === "unplayed" && item.watched !== false) continue;
 
-  filtered.sort((a, b) => {
+    const watchState = classifyWatchState(item, inactiveDays);
+    if (watchStateFilter === "stale") {
+      const isStale =
+        watchState === "completed" ||
+        watchState === "abandoned" ||
+        (watchState === "never_watched" &&
+          item.ageDays !== null &&
+          item.ageDays >= inactiveDays);
+      if (!isStale) continue;
+    } else if (watchStateFilter !== "all" && watchState !== watchStateFilter) {
+      continue;
+    }
+
+    const viewBase: CleanupCandidateView = {
+      title: item.title,
+      ...(item.year ? { year: item.year } : {}),
+      mediaType: item.mediaType,
+      ...(item.mediaSource ? { mediaSource: item.mediaSource } : {}),
+      ...(item.mediaId ? { mediaId: item.mediaId } : {}),
+      recordCount: item.recordCount,
+      seasons: item.seasons,
+      sizeBytes: item.sizeBytes,
+      sizeGb: item.sizeGb,
+      ...(item.firstTransferredAt
+        ? { firstTransferredAt: item.firstTransferredAt }
+        : {}),
+      ...(item.lastTransferredAt
+        ? { lastTransferredAt: item.lastTransferredAt }
+        : {}),
+      ageDays: item.ageDays,
+      inLibrary: item.inLibrary,
+      watchState,
+      watched: item.watched,
+      totalEpisodes: item.totalEpisodes,
+      playedEpisodes: item.playedEpisodes,
+      inProgressEpisodes: item.inProgressEpisodes,
+      unplayedEpisodes: item.unplayedEpisodes,
+      watchedPercent: item.watchedPercent,
+      ...(item.lastPlayedAt ? { lastPlayedAt: item.lastPlayedAt } : {}),
+      daysSinceLastPlayed: item.daysSinceLastPlayed,
+      ...(item.lastWatchedEpisode
+        ? { lastWatchedEpisode: item.lastWatchedEpisode }
+        : {}),
+      hasHardlink: item.hasHardlink,
+      hasDownloadHash: item.hasDownloadHash,
+      transferModes: item.transferModes,
+    };
+    enriched.push(viewBase);
+  }
+
+  enriched.sort((a, b) => {
+    if (sortBy === "inactive") {
+      const aInactive = a.daysSinceLastPlayed ?? a.ageDays ?? -1;
+      const bInactive = b.daysSinceLastPlayed ?? b.ageDays ?? -1;
+      const diff = bInactive - aInactive;
+      if (diff !== 0) return diff;
+      return b.sizeBytes - a.sizeBytes;
+    }
     if (sortBy === "age") {
       const ageDiff = (b.ageDays ?? -1) - (a.ageDays ?? -1);
       if (ageDiff !== 0) return ageDiff;
@@ -479,7 +700,179 @@ export function filterCleanupCandidates(
     return (b.ageDays ?? -1) - (a.ageDays ?? -1);
   });
 
-  return filtered.slice(0, limit);
+  return enriched.slice(0, limit);
+}
+
+export function prepareCleanupPlan(
+  snapshot: CleanupCandidatesSnapshot,
+  titles: readonly string[],
+  options?: { inactiveDays?: number; protectRecentDays?: number },
+): PreparedCleanupPlan {
+  const inactiveDays = Math.max(
+    1,
+    options?.inactiveDays ?? DEFAULT_INACTIVE_DAYS,
+  );
+  const protectRecentDays = Math.max(0, options?.protectRecentDays ?? 30);
+
+  const entries: PreparedCleanupEntry[] = [];
+  const unmatchedTitles: string[] = [];
+  const ambiguousTitles: Array<{
+    requestedTitle: string;
+    candidates: string[];
+  }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawTitle of titles) {
+    const requestedTitle = rawTitle.trim();
+    const norm = normalizeTitleKey(requestedTitle);
+    if (!norm) continue;
+
+    // 1. Exact normalized title match (prefer in-library items if duplicates exist)
+    let matches = snapshot.items.filter(
+      (item) => normalizeTitleKey(item.title) === norm,
+    );
+    if (matches.length === 0) {
+      // 2. Substring match fallback
+      matches = snapshot.items.filter((item) =>
+        normalizeTitleKey(item.title).includes(norm),
+      );
+    }
+    if (matches.length > 1) {
+      const inLibMatches = matches.filter((m) => m.inLibrary);
+      if (inLibMatches.length === 1) {
+        matches = inLibMatches;
+      }
+    }
+
+    if (matches.length === 0) {
+      unmatchedTitles.push(requestedTitle);
+      continue;
+    }
+    if (matches.length > 1) {
+      ambiguousTitles.push({
+        requestedTitle,
+        candidates: matches.map((m) =>
+          m.year ? `${m.title} (${m.year})` : m.title,
+        ),
+      });
+      continue;
+    }
+
+    const item = matches[0]!;
+    const dedupKey = `${item.mediaType}|${normalizeTitleKey(item.title)}|${item.year ?? ""}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    const watchState = classifyWatchState(item, inactiveDays);
+    const warnings: string[] = [];
+    if (
+      protectRecentDays > 0 &&
+      item.watched !== true &&
+      item.daysSinceLastPlayed !== null &&
+      item.daysSinceLastPlayed < protectRecentDays
+    ) {
+      warnings.push(
+        `最近 ${item.daysSinceLastPlayed} 天内观看过（${item.lastWatchedEpisode ?? "有播放进度"}），请再次确认不要误删在追内容`,
+      );
+    } else if (watchState === "in_progress") {
+      warnings.push("该作品当前处于近期追剧状态，请确认后再删除");
+    }
+    if (snapshot.transferTruncated) {
+      warnings.push(
+        "整理历史总数超过扫描上限，建议删除前用 mp_list_transfer_history 抽核记录数",
+      );
+    }
+
+    entries.push({
+      requestedTitle,
+      title: item.title,
+      ...(item.year ? { year: item.year } : {}),
+      mediaType: item.mediaType,
+      seasons: item.seasons,
+      sizeGb: item.sizeGb,
+      ageDays: item.ageDays,
+      inLibrary: item.inLibrary,
+      watchState,
+      watched: item.watched,
+      totalEpisodes: item.totalEpisodes,
+      playedEpisodes: item.playedEpisodes,
+      inProgressEpisodes: item.inProgressEpisodes,
+      unplayedEpisodes: item.unplayedEpisodes,
+      watchedPercent: item.watchedPercent,
+      ...(item.lastPlayedAt ? { lastPlayedAt: item.lastPlayedAt } : {}),
+      daysSinceLastPlayed: item.daysSinceLastPlayed,
+      ...(item.lastWatchedEpisode
+        ? { lastWatchedEpisode: item.lastWatchedEpisode }
+        : {}),
+      recordCount: item.historyIds.length,
+      historyIds: item.historyIds,
+      warnings,
+    });
+  }
+
+  const totalRecords = entries.reduce((sum, e) => sum + e.historyIds.length, 0);
+  const totalSizeGb = round2(entries.reduce((sum, e) => sum + e.sizeGb, 0));
+
+  // Pack matched shows into <=200-ID batches ready for mp_batch_delete_transfer_history
+  const recommendedBatches: PreparedCleanupPlan["recommendedBatches"] = [];
+  let currentIds: number[] = [];
+  let currentTitles: string[] = [];
+
+  const flushBatch = () => {
+    if (currentIds.length === 0) return;
+    recommendedBatches.push({
+      batchIndex: recommendedBatches.length + 1,
+      label: currentTitles.join("、").slice(0, 110),
+      count: currentIds.length,
+      historyIds: currentIds,
+    });
+    currentIds = [];
+    currentTitles = [];
+  };
+
+  for (const entry of entries) {
+    if (entry.historyIds.length === 0) continue;
+    if (entry.historyIds.length > MAX_BATCH_IDS) {
+      flushBatch();
+      for (let i = 0; i < entry.historyIds.length; i += MAX_BATCH_IDS) {
+        const chunk = entry.historyIds.slice(i, i + MAX_BATCH_IDS);
+        recommendedBatches.push({
+          batchIndex: recommendedBatches.length + 1,
+          label:
+            `${entry.title} (第 ${Math.floor(i / MAX_BATCH_IDS) + 1} 批)`.slice(
+              0,
+              110,
+            ),
+          count: chunk.length,
+          historyIds: chunk,
+        });
+      }
+      continue;
+    }
+    if (currentIds.length + entry.historyIds.length > MAX_BATCH_IDS) {
+      flushBatch();
+    }
+    currentIds.push(...entry.historyIds);
+    currentTitles.push(entry.title);
+  }
+  flushBatch();
+
+  return {
+    watchStatusSource: snapshot.watchStatusSource,
+    ...(snapshot.watchStatusUser
+      ? { watchStatusUser: snapshot.watchStatusUser }
+      : {}),
+    transferTruncated: snapshot.transferTruncated,
+    inactiveDays,
+    protectRecentDays,
+    matchedCount: entries.length,
+    totalRecords,
+    totalSizeGb,
+    entries,
+    unmatchedTitles,
+    ambiguousTitles,
+    recommendedBatches,
+  };
 }
 
 export class CleanupCandidateCache {

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildCleanupCandidatesSnapshot,
   filterCleanupCandidates,
+  prepareCleanupPlan,
+  summarizeWatchStates,
 } from "../src/cleanup-candidates.js";
 import { CleanupJobManager } from "../src/cleanup-jobs.js";
 import { readConfig } from "../src/config.js";
@@ -151,7 +153,10 @@ describe("Jellyfin read-only client", () => {
           ),
         );
       }
-      if (target.includes("Filters=IsPlayed")) {
+      if (
+        target.includes("IncludeItemTypes=Movie%2CEpisode") &&
+        target.includes("Filters=IsPlayed")
+      ) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
@@ -177,13 +182,90 @@ describe("Jellyfin read-only client", () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              TotalRecordCount: 1,
+              TotalRecordCount: 2,
               Items: [
                 {
+                  Id: "mov-keep",
                   Name: "保留影片",
                   ProductionYear: 2024,
                   Type: "Movie",
-                  UserData: { Played: true },
+                  UserData: {
+                    Played: true,
+                    LastPlayedDate: "2026-06-01T10:00:00Z",
+                  },
+                },
+                {
+                  Id: "ser-drop",
+                  Name: "弃剧示例",
+                  ProductionYear: 2025,
+                  Type: "Series",
+                  RecursiveItemCount: 20,
+                  UserData: {
+                    Played: false,
+                    UnplayedItemCount: 18,
+                    PlayedPercentage: 10,
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (
+        target.includes("IncludeItemTypes=Episode") &&
+        target.includes("Filters=IsPlayed")
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              TotalRecordCount: 2,
+              Items: [
+                {
+                  Id: "ep-1",
+                  SeriesId: "ser-drop",
+                  ParentIndexNumber: 1,
+                  IndexNumber: 1,
+                  UserData: {
+                    Played: true,
+                    LastPlayedDate: "2026-05-01T10:00:00Z",
+                  },
+                },
+                {
+                  Id: "ep-2",
+                  SeriesId: "ser-drop",
+                  ParentIndexNumber: 1,
+                  IndexNumber: 2,
+                  UserData: {
+                    Played: true,
+                    LastPlayedDate: "2026-05-02T12:00:00Z",
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (
+        target.includes("IncludeItemTypes=Episode") &&
+        target.includes("Filters=IsResumable")
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              TotalRecordCount: 1,
+              Items: [
+                {
+                  Id: "ep-3",
+                  SeriesId: "ser-drop",
+                  ParentIndexNumber: 1,
+                  IndexNumber: 3,
+                  UserData: {
+                    Played: false,
+                    PlaybackPositionTicks: 600_000_000,
+                    LastPlayedDate: "2026-05-10T08:00:00Z",
+                  },
                 },
               ],
             }),
@@ -231,8 +313,25 @@ describe("Jellyfin read-only client", () => {
         year: "2024",
         mediaType: "电影",
         played: true,
-        unplayedCount: null,
+        totalEpisodes: null,
+        playedEpisodes: 1,
+        inProgressEpisodes: 0,
+        unplayedCount: 0,
         playedPercentage: 100,
+        lastPlayedAt: "2026-06-01T10:00:00Z",
+      },
+      {
+        title: "弃剧示例",
+        year: "2025",
+        mediaType: "电视剧",
+        played: false,
+        totalEpisodes: 20,
+        playedEpisodes: 2,
+        inProgressEpisodes: 1,
+        unplayedCount: 18,
+        playedPercentage: 10,
+        lastPlayedAt: "2026-05-10T08:00:00Z",
+        lastWatchedEpisode: "S01E03",
       },
     ]);
   });
@@ -568,21 +667,57 @@ describe("cleanup candidates aggregation", () => {
     expect(includeMissing[0]?.title).toBe("已删除旧片");
   });
 
-  it("uses Jellyfin per-user watch status when Jellyfin client is provided", async () => {
+  it("classifies completed/abandoned/in_progress/never_watched and builds prepareCleanupPlan", async () => {
     const fakeClient = {
       listTransferHistory: () =>
         Promise.resolve({
           data: {
-            total: 1,
+            total: 4,
             list: [
               {
-                id: 1,
-                title: "妈妈追完的剧",
+                id: 10,
+                title: "已看完老剧",
                 year: "2025",
                 type: "电视剧",
                 mode: "link",
-                date: "2025-05-01 12:00:00",
-                src_fileitem: { fileid: "44:1", size: 25 * 1024 ** 3 },
+                date: "2026-01-01 12:00:00",
+                src_fileitem: { fileid: "44:10", size: 25 * 1024 ** 3 },
+              },
+              {
+                id: 20,
+                title: "弃剧三个月",
+                year: "2025",
+                type: "电视剧",
+                mode: "link",
+                date: "2026-02-01 12:00:00",
+                src_fileitem: { fileid: "44:20", size: 40 * 1024 ** 3 },
+              },
+              {
+                id: 21,
+                title: "弃剧三个月",
+                year: "2025",
+                type: "电视剧",
+                mode: "link",
+                date: "2026-02-01 12:05:00",
+                src_fileitem: { fileid: "44:21", size: 40 * 1024 ** 3 },
+              },
+              {
+                id: 30,
+                title: "正在追的新剧",
+                year: "2026",
+                type: "电视剧",
+                mode: "link",
+                date: "2026-12-01 12:00:00",
+                src_fileitem: { fileid: "44:30", size: 30 * 1024 ** 3 },
+              },
+              {
+                id: 40,
+                title: "吃灰半年没看",
+                year: "2024",
+                type: "电影",
+                mode: "link",
+                date: "2026-05-01 12:00:00",
+                src_fileitem: { fileid: "44:40", size: 15 * 1024 ** 3 },
               },
             ],
           },
@@ -602,12 +737,54 @@ describe("cleanup candidates aggregation", () => {
           user: { id: "u404", name: "viewer404" },
           items: [
             {
-              title: "妈妈追完的剧",
+              title: "已看完老剧",
               year: "2025",
               mediaType: "电视剧",
               played: true,
+              totalEpisodes: 24,
+              playedEpisodes: 24,
+              inProgressEpisodes: 0,
               unplayedCount: 0,
               playedPercentage: 100,
+              lastPlayedAt: "2026-06-01T12:00:00Z",
+              lastWatchedEpisode: "S01E24",
+            },
+            {
+              title: "弃剧三个月",
+              year: "2025",
+              mediaType: "电视剧",
+              played: false,
+              totalEpisodes: 40,
+              playedEpisodes: 5,
+              inProgressEpisodes: 1,
+              unplayedCount: 35,
+              playedPercentage: 12.5,
+              lastPlayedAt: "2026-07-01T12:00:00Z",
+              lastWatchedEpisode: "S01E06",
+            },
+            {
+              title: "正在追的新剧",
+              year: "2026",
+              mediaType: "电视剧",
+              played: false,
+              totalEpisodes: 20,
+              playedEpisodes: 3,
+              inProgressEpisodes: 1,
+              unplayedCount: 17,
+              playedPercentage: 15,
+              lastPlayedAt: "2026-12-25T12:00:00Z",
+              lastWatchedEpisode: "S01E04",
+            },
+            {
+              title: "吃灰半年没看",
+              year: "2024",
+              mediaType: "电影",
+              played: false,
+              totalEpisodes: null,
+              playedEpisodes: 0,
+              inProgressEpisodes: 0,
+              unplayedCount: 1,
+              playedPercentage: 0,
             },
           ],
         }),
@@ -615,16 +792,74 @@ describe("cleanup candidates aggregation", () => {
 
     const snap = await buildCleanupCandidatesSnapshot(
       fakeClient,
-      Date.parse("2026-01-02T12:00:00Z"),
+      Date.parse("2026-12-31T12:00:00Z"),
       fakeJellyfin,
     );
     expect(snap.watchStatusSource).toBe("jellyfin");
     expect(snap.watchStatusUser).toBe("viewer404");
-    expect(snap.items[0]).toMatchObject({
-      title: "妈妈追完的剧",
-      watched: true,
-      unplayedEpisodes: 0,
-      watchedPercent: 100,
+
+    const summary = summarizeWatchStates(snap.items, 90, true);
+    expect(summary).toEqual({
+      completed: 1,
+      abandoned: 1,
+      in_progress: 1,
+      never_watched: 1,
+      unknown: 0,
+      stale: 3,
     });
+
+    const abandoned = filterCleanupCandidates(snap, {
+      watchState: "abandoned",
+      inactiveDays: 90,
+    });
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0]).toMatchObject({
+      title: "弃剧三个月",
+      watchState: "abandoned",
+      lastWatchedEpisode: "S01E06",
+      daysSinceLastPlayed: 183,
+      sizeGb: 80,
+    });
+    // Ensure historyIds are omitted from candidate list view
+    expect("historyIds" in abandoned[0]!).toBe(false);
+
+    const staleByInactive = filterCleanupCandidates(snap, {
+      watchState: "stale",
+      inactiveDays: 90,
+      sortBy: "inactive",
+    });
+    expect(staleByInactive.map((i) => i.title)).toEqual([
+      "吃灰半年没看",
+      "已看完老剧",
+      "弃剧三个月",
+    ]);
+
+    const plan = prepareCleanupPlan(
+      snap,
+      ["弃剧三个月", "正在追的新剧", "不存在片名"],
+      {
+        inactiveDays: 90,
+        protectRecentDays: 30,
+      },
+    );
+    expect(plan.matchedCount).toBe(2);
+    expect(plan.totalRecords).toBe(3);
+    expect(plan.totalSizeGb).toBe(110);
+    expect(plan.unmatchedTitles).toEqual(["不存在片名"]);
+    expect(plan.entries[0]).toMatchObject({
+      title: "弃剧三个月",
+      watchState: "abandoned",
+      historyIds: [20, 21],
+      warnings: [],
+    });
+    expect(plan.entries[1]?.warnings.length).toBeGreaterThan(0);
+    expect(plan.recommendedBatches).toEqual([
+      {
+        batchIndex: 1,
+        label: "弃剧三个月、正在追的新剧",
+        count: 3,
+        historyIds: [20, 21, 30],
+      },
+    ]);
   });
 });
