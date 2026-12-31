@@ -6,13 +6,20 @@ import AdminDetailDialog from "../components/AdminDetailDialog.vue";
 import { confirmAction } from "../services/confirm";
 import { formatDateTime } from "../utils/format";
 import { retainedApprovals } from "../utils/plugin-tool-approval";
-import PluginOverviewCard from "../components/PluginOverviewCard.vue";
-import type { PluginListItem } from "../utils/plugin-overview";
+import PluginPackageCard from "../components/PluginPackageCard.vue";
+import type {
+  PluginListItem,
+  PluginPackageSummary,
+} from "../utils/plugin-overview";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
+  Boxes,
+  CircleAlert,
+  CircleCheck,
+  History,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -52,6 +59,44 @@ interface Tool {
   riskTier?: ToolRiskTier;
   riskSource?: "meta" | "annotations" | "default";
 }
+interface MatchingInstance {
+  id: string;
+  name: string;
+  packageName: string;
+  displayName: string | null;
+  instanceNote: string | null;
+  version: number;
+  packageVersion: string;
+}
+interface ExistingPackageSummary {
+  packageName: string;
+  activeHash: string;
+  activeVersion: string;
+  version: number;
+  source: Record<string, unknown>;
+  instanceCount: number;
+}
+interface PackageDetailView {
+  packageName: string;
+  activeHash: string;
+  activeVersion: string;
+  source: {
+    type?: string;
+    url?: string;
+    ref?: string;
+    directory?: string;
+    sha?: string;
+  };
+  metadata: { description?: string; skills?: number; servers?: number };
+  version: number;
+  package: Package;
+  versions: Array<{
+    hash: string;
+    packageVersion: string;
+    createdAt: string;
+  }>;
+  instances: PluginListItem[];
+}
 interface Package {
   name: string;
   version: string;
@@ -63,6 +108,8 @@ interface Package {
     url: string;
     headers: Record<string, string>;
   }>;
+  existingPackage?: ExistingPackageSummary | null;
+  matchingInstances?: MatchingInstance[];
 }
 interface ToolSyncRecord {
   checkedAt: string;
@@ -83,6 +130,17 @@ interface Detail {
   pendingReview?: string[];
   id: string;
   name: string;
+  packageName?: string;
+  displayName?: string | null;
+  instanceNote?: string | null;
+  packageActiveHash?: string;
+  packageActiveVersion?: string;
+  outdated?: boolean;
+  latestPackageServers?: Array<{
+    name: string;
+    url: string;
+    headers: Record<string, string>;
+  }>;
   version: number;
   enabled: boolean;
   revision: string;
@@ -106,12 +164,15 @@ interface ImportTask {
   error_code?: string;
   source?: { url?: string; ref?: string; directory?: string; sha?: string };
 }
-const items = ref<PluginListItem[]>([]),
+const packages = ref<PluginPackageSummary[]>([]),
+  items = ref<PluginListItem[]>([]),
   busy = ref(false),
   error = ref(""),
   notice = ref(""),
   budgetOpen = ref(false),
   showImport = ref(false),
+  packageDetailModal = ref<PackageDetailView | null>(null),
+  creatingFromPackage = ref<PackageDetailView | null>(null),
   url = ref(""),
   gitRef = ref(""),
   gitDirectory = ref(""),
@@ -128,9 +189,99 @@ const items = ref<PluginListItem[]>([]),
   disabledTools = ref<string[]>([]),
   tested = ref(false);
 const previous = ref<Detail | null>(null);
+const installMode = ref<"package" | "create" | "upgrade">("create");
+const targetPluginId = ref("");
+const instanceName = ref("");
+const instanceDisplayName = ref("");
+const instanceNote = ref("");
+const upgradeName = ref("");
+const importSource = ref<"git" | "zip">("git");
+const connectionChecked = ref(false);
+const adoptLatestPackage = ref(false);
 const autoSyncTools = ref(false);
 const toolOrdering = ref<Record<string, "chat" | "none">>({});
 const toolRiskOverrides = ref<Record<string, ToolRiskTier>>({});
+const activePackage = computed(
+  () =>
+    preview.value ??
+    creatingFromPackage.value?.package ??
+    selected.value?.package,
+);
+const creating = computed(
+  () =>
+    !!creatingFromPackage.value ||
+    (!!preview.value && installMode.value === "create"),
+);
+const packageUpgrade = computed(
+  () => !!preview.value && installMode.value === "package",
+);
+const hasConnections = computed(
+  () => Object.keys(connections.value).length > 0,
+);
+const identityChanged = computed(
+  () =>
+    selected.value &&
+    (instanceName.value.trim() !== selected.value.name ||
+      instanceDisplayName.value.trim() !== (selected.value.displayName ?? "") ||
+      instanceNote.value.trim() !== (selected.value.instanceNote ?? "")),
+);
+const nameError = computed(() => {
+  const name = instanceName.value.trim();
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name))
+    return "使用 1～64 位小写字母、数字、点、下划线或短横线，以字母或数字开头。";
+  if (
+    items.value.some(
+      (item) => item.name === name && item.id !== selected.value?.id,
+    )
+  )
+    return "该标识已被使用，请换一个。";
+  return "";
+});
+const ready = computed(
+  () =>
+    tested.value &&
+    (!creating.value || !nameError.value) &&
+    (!preview.value ||
+      installMode.value !== "upgrade" ||
+      previous.value?.id === targetPluginId.value),
+);
+// Saving the identity or toggling the instance must not mark a connection draft as saved.
+const configDraft = computed(() => ({
+  connections: connections.value,
+  approved: approved.value,
+  disabledSkills: disabledSkills.value,
+  disabledTools: disabledTools.value,
+  autoSyncTools: autoSyncTools.value,
+  toolOrdering: toolOrdering.value,
+  toolRiskOverrides: toolRiskOverrides.value,
+  adoptLatestPackage: adoptLatestPackage.value,
+}));
+const savedConfig = ref("");
+const dialogDraft = computed(() =>
+  selected.value
+    ? {
+        identityChanged: identityChanged.value,
+        configChanged: JSON.stringify(configDraft.value) !== savedConfig.value,
+      }
+    : {
+        ...configDraft.value,
+        url: url.value,
+        gitRef: gitRef.value,
+        gitDirectory: gitDirectory.value,
+        directory: directory.value,
+        instanceName: instanceName.value,
+        instanceDisplayName: instanceDisplayName.value,
+        instanceNote: instanceNote.value,
+      },
+);
+const submitText = computed(() => {
+  if (busy.value) return "处理中…";
+  if (creatingFromPackage.value) return "创建实例";
+  if (selected.value)
+    return adoptLatestPackage.value ? "保存并同步版本" : "保存配置与授权";
+  if (packageUpgrade.value) return "升级插件包";
+  return installMode.value === "upgrade" ? "升级所选实例" : "确认安装";
+});
 const route = useRoute();
 const router = useRouter();
 onMounted(() => {
@@ -204,13 +355,14 @@ onBeforeUnmount(() => {
 });
 async function load() {
   // Names are a convenience; references still render with ids if this fails.
-  const [plugins, workflows] = await Promise.all([
-    apiRequest<PluginListItem[]>("/api/v1/plugins"),
+  const [pkgList, workflows] = await Promise.all([
+    apiRequest<PluginPackageSummary[]>("/api/v1/plugins/packages"),
     apiRequest<Array<{ id: string; name: string }>>("/api/v1/workflows").catch(
       () => null,
     ),
   ]);
-  items.value = plugins;
+  packages.value = pkgList;
+  items.value = pkgList.flatMap((pkg) => pkg.instances);
   if (workflows) {
     workflowNames.value = Object.fromEntries(
       workflows.map((workflow) => [workflow.id, workflow.name]),
@@ -235,6 +387,13 @@ function reset() {
   progress.value = 0;
   directory.value = "";
   showImport.value = true;
+  upgradeName.value = "";
+  importSource.value = "git";
+  url.value = "";
+  gitRef.value = "";
+  gitDirectory.value = "";
+  packageDetailModal.value = null;
+  creatingFromPackage.value = null;
   task.value = null;
   preview.value = null;
   selected.value = null;
@@ -247,17 +406,65 @@ function reset() {
   toolOrdering.value = {};
   toolRiskOverrides.value = {};
   previous.value = null;
+  installMode.value = "create";
+  targetPluginId.value = "";
+  instanceName.value = "";
+  instanceDisplayName.value = "";
+  instanceNote.value = "";
+  adoptLatestPackage.value = false;
+}
+function openUpgradePackage(
+  pkg: Pick<PluginPackageSummary, "source" | "packageName">,
+) {
+  reset();
+  upgradeName.value = pkg.packageName;
+  importSource.value = pkg.source?.type === "zip" ? "zip" : "git";
+  url.value =
+    pkg.source?.type === "git" && pkg.source.url ? pkg.source.url : "";
+  gitRef.value =
+    pkg.source?.type === "git" && pkg.source.ref ? pkg.source.ref : "";
+  gitDirectory.value =
+    pkg.source?.type === "git" && pkg.source.directory
+      ? pkg.source.directory
+      : "";
+}
+async function openAddInstance(packageName: string) {
+  await action(async () => {
+    const detail = await apiRequest<PackageDetailView>(
+      `/api/v1/plugins/packages/${encodeURIComponent(packageName)}`,
+    );
+    reset();
+    showImport.value = false;
+    creatingFromPackage.value = detail;
+    instanceName.value = suggestInstanceName(detail.packageName);
+    setup(detail.package);
+  });
+}
+async function openPackageDetail(packageName: string) {
+  await action(async () => {
+    const detail = await apiRequest<PackageDetailView>(
+      `/api/v1/plugins/packages/${encodeURIComponent(packageName)}`,
+    );
+    showImport.value = false;
+    preview.value = null;
+    selected.value = null;
+    creatingFromPackage.value = null;
+    packageDetailModal.value = detail;
+  });
+}
+function clearPreview() {
+  preview.value = null;
+  previous.value = null;
+  connections.value = {};
+  tools.value = [];
+  approved.value = [];
+  tested.value = false;
 }
 async function stage(file?: File) {
   await action(async () => {
     task.value = null;
-    preview.value = null;
+    clearPreview();
     directory.value = "";
-    previous.value = null;
-    connections.value = {};
-    tools.value = [];
-    approved.value = [];
-    tested.value = false;
     progress.value = 0;
     task.value = file
       ? await apiUpload<ImportTask>(
@@ -297,7 +504,8 @@ function upload(event: Event) {
   input.value = "";
   if (file) void stage(file);
 }
-function setup(pkg: Package) {
+function setup(pkg: Pick<Package, "servers">) {
+  connectionChecked.value = false;
   connections.value = Object.fromEntries(
     pkg.servers.map((s) => [
       s.name,
@@ -316,6 +524,76 @@ function setup(pkg: Package) {
   );
   tested.value = !pkg.servers.length;
 }
+function suggestInstanceName(base: string) {
+  const taken = new Set(items.value.map((p) => p.name));
+  if (!taken.has(base)) return base;
+  for (let i = 2; i <= taken.size + 1; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = base.slice(0, 64 - suffix.length) + suffix;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
+}
+async function applyUpgradeTarget(pluginId: string) {
+  if (!preview.value) return;
+  previous.value = null;
+  connections.value = {};
+  tested.value = false;
+  tools.value = [];
+  approved.value = [];
+  previous.value = pluginId
+    ? await apiRequest<Detail>(`/api/v1/plugins/${pluginId}`)
+    : null;
+  setup(preview.value);
+  for (const [name, c] of Object.entries(
+    previous.value?.config.connections ?? {},
+  ))
+    if (connections.value[name])
+      connections.value[name] = {
+        url: c.url,
+        allowPrivate: c.allowPrivate,
+        auth: c.auth,
+        header: c.header,
+        callTimeoutSeconds: c.callTimeoutSeconds ?? 45,
+        ...(c.secretConfigured ? { secretConfigured: true } : {}),
+      };
+  approved.value =
+    previous.value && hasConnections.value
+      ? previous.value.config.tools.map(
+          (t) => `${t.server}/${t.definition.name}#${t.hash}`,
+        )
+      : [];
+}
+async function switchInstallMode(mode: "package" | "create" | "upgrade") {
+  if (installMode.value === mode || busy.value) return;
+  installMode.value = mode;
+  if (!preview.value) return;
+  if (mode === "package") {
+    previous.value = null;
+    connections.value = {};
+    tools.value = [];
+    approved.value = [];
+    tested.value = true;
+    return;
+  }
+  if (mode === "upgrade") {
+    const first =
+      targetPluginId.value || preview.value.matchingInstances?.[0]?.id || "";
+    targetPluginId.value = first;
+    await action(() => applyUpgradeTarget(first));
+  } else {
+    previous.value = null;
+    if (
+      !instanceName.value ||
+      items.value.some((p) => p.name === instanceName.value)
+    ) {
+      instanceName.value = suggestInstanceName(preview.value.name);
+    }
+    setup(preview.value);
+    tools.value = [];
+    approved.value = [];
+  }
+}
 async function inspect() {
   if (!canInspectPlugin(task.value, directory.value)) return;
   await action(async () => {
@@ -323,50 +601,61 @@ async function inspect() {
       `/api/v1/plugins/imports/${task.value!.id}/inspect`,
       { method: "POST", body: JSON.stringify({ directory: directory.value }) },
     );
-    const old = items.value.find((p) => p.name === preview.value!.name);
-    previous.value = old
-      ? await apiRequest<Detail>(`/api/v1/plugins/${old.id}`)
-      : null;
-    setup(preview.value!);
-    // An upgrade starts from the current connection settings; an unchanged
-    // address and auth method keep the saved secret on the server.
-    for (const [name, c] of Object.entries(
-      previous.value?.config.connections ?? {},
-    ))
-      if (connections.value[name])
-        connections.value[name] = {
-          url: c.url,
-          allowPrivate: c.allowPrivate,
-          auth: c.auth,
-          header: c.header,
-          callTimeoutSeconds: c.callTimeoutSeconds ?? 45,
-          ...(c.secretConfigured ? { secretConfigured: true } : {}),
-        };
+    const pkg = preview.value!;
+    if (upgradeName.value && pkg.name !== upgradeName.value) {
+      preview.value = null;
+      throw new Error(
+        `所选目录包含「${pkg.name}」，请选择「${upgradeName.value}」的插件目录。`,
+      );
+    }
+    installMode.value = pkg.existingPackage ? "package" : "create";
+    targetPluginId.value = pkg.matchingInstances?.[0]?.id ?? "";
+    instanceName.value = suggestInstanceName(pkg.name);
+    instanceDisplayName.value = "";
+    instanceNote.value = "";
+    previous.value = null;
+    tools.value = [];
+    approved.value = [];
+    setup(pkg.existingPackage ? { servers: [] } : pkg);
   });
+}
+function editInstance(detail: Detail) {
+  selected.value = detail;
+  preview.value = null;
+  showImport.value = false;
+  packageDetailModal.value = null;
+  creatingFromPackage.value = null;
+  previous.value = null;
+  instanceName.value = detail.name;
+  instanceDisplayName.value = detail.displayName ?? "";
+  instanceNote.value = detail.instanceNote ?? "";
+  loadConfiguration(detail);
+}
+function loadConfiguration(detail: Detail) {
+  adoptLatestPackage.value = false;
+  connectionChecked.value = false;
+  connections.value = Object.fromEntries(
+    Object.entries(detail.config.connections).map(([name, c]) => [
+      name,
+      { ...c, callTimeoutSeconds: c.callTimeoutSeconds ?? 45 },
+    ]),
+  );
+  autoSyncTools.value = detail.config.autoSyncTools ?? false;
+  tools.value = detail.config.tools;
+  approved.value = tools.value.map(
+    (t) => `${t.server}/${t.definition.name}#${t.hash}`,
+  );
+  disabledSkills.value = [...detail.config.disabledSkills];
+  disabledTools.value = [...detail.config.disabledTools];
+  toolOrdering.value = { ...(detail.config.toolOrdering ?? {}) };
+  toolRiskOverrides.value = { ...(detail.config.toolRiskOverrides ?? {}) };
+  tested.value = true;
+  content.value = "";
+  savedConfig.value = JSON.stringify(configDraft.value);
 }
 async function open(id: string) {
   await action(async () => {
-    selected.value = await apiRequest(`/api/v1/plugins/${id}`);
-    preview.value = null;
-    showImport.value = false;
-    connections.value = JSON.parse(
-      JSON.stringify(selected.value!.config.connections),
-    ) as Record<string, Connection>;
-    for (const c of Object.values(connections.value))
-      c.callTimeoutSeconds ??= 45;
-    autoSyncTools.value = selected.value!.config.autoSyncTools ?? false;
-    tools.value = selected.value!.config.tools;
-    approved.value = tools.value.map(
-      (t) => `${t.server}/${t.definition.name}#${t.hash}`,
-    );
-    disabledSkills.value = [...selected.value!.config.disabledSkills];
-    disabledTools.value = [...selected.value!.config.disabledTools];
-    toolOrdering.value = { ...(selected.value!.config.toolOrdering ?? {}) };
-    toolRiskOverrides.value = {
-      ...(selected.value!.config.toolRiskOverrides ?? {}),
-    };
-    tested.value = true;
-    content.value = "";
+    editInstance(await apiRequest<Detail>(`/api/v1/plugins/${id}`));
   });
 }
 function connectionPayload() {
@@ -386,6 +675,7 @@ function connectionPayload() {
 }
 async function test() {
   await action(async () => {
+    tested.value = false;
     const approvedBefore = [...approved.value];
     tools.value = await apiRequest("/api/v1/plugins/connections/test", {
       method: "POST",
@@ -396,17 +686,66 @@ async function test() {
     });
     // Keys include the definition hash: unchanged tools stay approved, changed
     // or new tools need an explicit review. Never silently revoke everything.
+    connectionChecked.value = true;
     approved.value = retainedApprovals(approvedBefore, tools.value);
     tested.value = true;
   });
 }
 async function install() {
+  if (!ready.value) return;
   await action(async () => {
-    const existing = items.value.find((p) => p.name === preview.value!.name);
+    if (installMode.value === "package" && preview.value) {
+      const existingPkg = preview.value.existingPackage;
+      if (
+        existingPkg &&
+        !(await confirmAction(
+          `将把插件包「${preview.value.name}」升级至 v${preview.value.version}，并同步 ${existingPkg.instanceCount} 个实例中连接兼容的实例。缺少服务连接的实例将保留原版本。确认继续？`,
+          { title: "升级插件包？", confirmText: "确认升级", danger: false },
+        ))
+      )
+        return;
+      const result = await apiRequest<{
+        package: PackageDetailView;
+        syncedInstances: Array<{
+          id: string;
+          name: string;
+          displayName: string | null;
+        }>;
+        pendingInstances: Array<{
+          id: string;
+          name: string;
+          displayName: string | null;
+          missingServers: string[];
+        }>;
+      }>(`/api/v1/plugins/imports/${task.value!.id}/install-package`, {
+        method: "POST",
+        body: JSON.stringify({
+          directory: directory.value,
+          ...(existingPkg ? { expectedVersion: existingPkg.version } : {}),
+        }),
+      });
+      showImport.value = false;
+      preview.value = null;
+      await load();
+      const syncedNames = result.syncedInstances
+        .map((i) => i.displayName || i.name)
+        .join("、");
+      const pendingNames = result.pendingInstances
+        .map(
+          (i) =>
+            `${i.displayName || i.name}（缺少新服务：${i.missingServers.join("、")}）`,
+        )
+        .join("；");
+      notice.value = `插件包「${result.package.packageName}」已更新至 v${result.package.activeVersion}${
+        syncedNames ? `，已同步更新实例：${syncedNames}` : ""
+      }${pendingNames ? `；以下实例需补配新 MCP 连接后切新版：${pendingNames}` : ""}。`;
+      return;
+    }
+    const isUpgrade = installMode.value === "upgrade" && !!previous.value;
     if (
-      existing &&
+      isUpgrade &&
       !(await confirmAction(
-        "将安装新版本并切换后续执行。请确认已检查 Skill、工具和服务地址变化。",
+        `将升级实例「${previous.value!.displayName || previous.value!.name}」并切换后续执行。请确认已检查 Skill、工具和服务地址变化。`,
       ))
     )
       return;
@@ -418,21 +757,127 @@ async function install() {
           directory: directory.value,
           connections: connectionPayload(),
           approved: approved.value,
-          expectedVersion: existing?.version,
+          installMode: isUpgrade ? "upgrade" : "create",
+          ...(isUpgrade
+            ? {
+                targetPluginId: previous.value!.id,
+                expectedVersion: previous.value!.version,
+              }
+            : {
+                instanceName: instanceName.value.trim() || preview.value!.name,
+                displayName: instanceDisplayName.value.trim() || null,
+                instanceNote: instanceNote.value.trim() || null,
+              }),
         }),
       },
     );
-    showImport.value = false;
-    preview.value = null;
-    selected.value = data;
+    editInstance(data);
     await load();
-    notice.value = `插件「${data.name}」已安装，后续执行将使用此版本。`;
+    notice.value = isUpgrade
+      ? `实例「${data.displayName || data.name}」已升级，后续执行将使用此版本。`
+      : `新实例「${data.displayName || data.name}」已安装，后续执行将使用此版本。`;
+  });
+}
+async function createInstanceFromActivePackage() {
+  if (!creatingFromPackage.value || !ready.value) return;
+  await action(async () => {
+    const pkgName = creatingFromPackage.value!.packageName;
+    const data = await apiRequest<Detail>(
+      `/api/v1/plugins/packages/${encodeURIComponent(pkgName)}/instances`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          instanceName: instanceName.value.trim(),
+          displayName: instanceDisplayName.value.trim() || null,
+          instanceNote: instanceNote.value.trim() || null,
+          connections: connectionPayload(),
+          approved: approved.value,
+        }),
+      },
+    );
+    editInstance(data);
+    await load();
+    notice.value = `已基于插件包「${pkgName}」创建新实例「${data.displayName || data.name}」。`;
+  });
+}
+async function rollbackPackageVersion({
+  hash,
+  packageVersion,
+}: PackageDetailView["versions"][number]) {
+  if (!packageDetailModal.value) return;
+  const pkg = packageDetailModal.value;
+  if (
+    !(await confirmAction(
+      `将把插件包「${pkg.packageName}」回退至 v${packageVersion}，并同步更新其下所有兼容实例。确认继续？`,
+      { title: "回退插件包版本？", confirmText: "回退包版本", danger: false },
+    ))
+  )
+    return;
+  await action(async () => {
+    const res = await apiRequest<{
+      package: PackageDetailView;
+      syncedInstances: Array<{ name: string; displayName: string | null }>;
+      pendingInstances: Array<{ name: string; displayName: string | null }>;
+    }>(
+      `/api/v1/plugins/packages/${encodeURIComponent(pkg.packageName)}/rollback`,
+      {
+        method: "POST",
+        body: JSON.stringify({ expectedVersion: pkg.version, hash }),
+      },
+    );
+    packageDetailModal.value = res.package;
+    await load();
+    notice.value = `插件包「${pkg.packageName}」已回退至 v${res.package.activeVersion}，已同步 ${res.syncedInstances.length} 个实例。${res.pendingInstances.length ? "待补配连接：" + res.pendingInstances.map((i) => i.displayName || i.name).join("、") : ""}`;
+  });
+}
+async function removePackage() {
+  if (!packageDetailModal.value) return;
+  const pkg = packageDetailModal.value;
+  if (
+    !(await confirmAction(
+      `确认卸载插件包「${pkg.packageName}」？仅当包下无任何实例时允许卸载。`,
+      { title: "卸载插件包？", confirmText: "卸载插件包", danger: true },
+    ))
+  )
+    return;
+  await action(async () => {
+    await apiRequest(
+      `/api/v1/plugins/packages/${encodeURIComponent(pkg.packageName)}`,
+      {
+        method: "DELETE",
+        body: JSON.stringify({ expectedVersion: pkg.version }),
+      },
+    );
+    packageDetailModal.value = null;
+    await load();
+    notice.value = `插件包「${pkg.packageName}」已卸载。`;
+  });
+}
+function prepareAdoptLatestPackage() {
+  if (!selected.value?.latestPackageServers) return;
+  adoptLatestPackage.value = true;
+  const current = connections.value;
+  setup({ servers: selected.value.latestPackageServers });
+  for (const name of Object.keys(connections.value)) {
+    if (Object.hasOwn(current, name)) connections.value[name] = current[name]!;
+  }
+  if (!hasConnections.value) {
+    tools.value = [];
+    approved.value = [];
+  }
+}
+async function saveInstanceIdentity() {
+  if (!selected.value || nameError.value) return;
+  await update({
+    name: instanceName.value.trim(),
+    displayName: instanceDisplayName.value.trim() || null,
+    instanceNote: instanceNote.value.trim() || null,
   });
 }
 async function rollback(revision: string) {
   if (
     !(await confirmAction(
-      "后续执行将改用该版本的 Skill 与工具定义；工具授权需与该版本一致，必要时请重新测试连接。",
+      "后续执行将改用该版本的 Skill 与工具定义，未保存的连接和授权修改将丢失。请在回退后核对工具授权。",
       { title: "回退到此版本？", confirmText: "回退版本", danger: false },
     ))
   )
@@ -448,15 +893,16 @@ async function update(body: Record<string, unknown>) {
         ...body,
       }),
     });
+    if ("revision" in body) loadConfiguration(selected.value!);
     await load();
     notice.value =
       "revision" in body
         ? "已回退到所选版本。"
         : "enabled" in body
           ? body.enabled
-            ? "插件已启用。"
-            : "插件已停用，引用它的工作流将无法调用其工具。"
-          : "插件已更新。";
+            ? "实例已启用。"
+            : "实例已停用，引用它的工作流将无法调用其工具。"
+          : "实例信息已保存。";
   });
 }
 async function save() {
@@ -482,14 +928,11 @@ async function save() {
           autoSyncTools: autoSyncTools.value,
           toolOrdering: toolOrdering.value,
           toolRiskOverrides: toolRiskOverrides.value,
+          ...(adoptLatestPackage.value ? { adoptPackageRevision: true } : {}),
         }),
       },
     );
-    connections.value = JSON.parse(
-      JSON.stringify(selected.value!.config.connections),
-    ) as Record<string, Connection>;
-    for (const c of Object.values(connections.value))
-      c.callTimeoutSeconds ??= 45;
+    loadConfiguration(selected.value!);
     await load();
     notice.value = "配置与工具授权已保存。";
   });
@@ -505,7 +948,7 @@ async function view(file: string) {
 async function remove() {
   if (
     !(await confirmAction(
-      "卸载插件？有工作流引用时将阻止卸载，历史文件仍保留。",
+      `卸载实例「${selected.value!.displayName || selected.value!.name}」？插件包和其他实例将保留。有工作流引用时无法卸载。`,
     ))
   )
     return;
@@ -516,7 +959,7 @@ async function remove() {
     });
     selected.value = null;
     await load();
-    notice.value = "插件已卸载，历史文件仍保留。";
+    notice.value = "实例已卸载，插件包和历史文件仍保留。";
   });
 }
 </script>
@@ -551,13 +994,13 @@ async function remove() {
             >
               <ShieldCheck :size="16" />外部插件授权</RouterLink
             ><button class="button primary" :disabled="busy" @click="reset">
-              <Plus :size="16" />安装插件
+              <Plus :size="16" />导入插件包
             </button>
           </div>
         </div>
         <p class="panel-description">
-          按需扩展外部能力，支持声明式 Skill 与 HTTP
-          MCP。在「外部插件授权」中设置各角色可用的工具、沙箱附件与回图权限。
+          插件包提供 Skill 和 MCP
+          服务定义。每个实例独立配置连接、启停和工具权限，工作流与聊天权限在「外部插件授权」中设置。
         </p>
         <DismissibleMessage v-if="notice" @close="notice = ''">{{
           notice
@@ -568,229 +1011,626 @@ async function remove() {
         <div class="plugin-status" role="status">
           <span v-if="busy">正在处理，请稍候…</span>
         </div>
-        <div class="plugin-grid">
-          <PluginOverviewCard
-            v-for="item in items"
-            :key="item.id"
-            :item="item"
+        <div class="package-stack">
+          <PluginPackageCard
+            v-for="pkg in packages"
+            :key="pkg.packageName"
+            :pkg="pkg"
             :disabled="busy"
-            @open="open"
+            @open-instance="open"
+            @add-instance="openAddInstance"
+            @upgrade-package="openUpgradePackage"
+            @open-package="openPackageDetail"
           />
         </div>
-        <p v-if="!items.length && !busy" class="empty-cell">
-          还没有安装插件。导入后检查能力、配置服务，再前往「能力授权 →
-          外部插件授权」为工作流与聊天放行。
+        <p v-if="!packages.length && !busy" class="empty-cell">
+          还没有安装插件包。选择「导入插件包」，从 Git 或 ZIP 安装第一个实例。
         </p>
       </section>
     </div>
     <AdminFormDialog
-      v-if="showImport || preview || selected"
+      v-if="
+        showImport ||
+        preview ||
+        selected ||
+        creatingFromPackage ||
+        packageDetailModal
+      "
+      :key="
+        selected?.id ??
+        (creatingFromPackage ? 'create' : showImport ? 'import' : 'detail')
+      "
+      fixed-actions
       :sensitive-required="true"
-      :title="showImport ? '安装插件' : '管理插件'"
+      :title="
+        creatingFromPackage
+          ? '添加实例'
+          : packageDetailModal
+            ? '插件包详情'
+            : showImport
+              ? upgradeName
+                ? '升级插件包'
+                : '导入插件包'
+              : '管理插件实例'
+      "
       :busy="busy"
-      :saved-version="selected?.version"
-      :draft="{
-        connections,
-        approved,
-        disabledSkills,
-        disabledTools,
-        autoSyncTools,
-        toolOrdering,
-        toolRiskOverrides,
-        url,
-        gitRef,
-        directory,
-      }"
+      :draft="dialogDraft"
       @close="
         showImport = false;
         preview = null;
         selected = null;
+        creatingFromPackage = null;
+        packageDetailModal = null;
         connections = {};
+        previous = null;
         content = '';
       "
     >
-      <section v-if="showImport" class="plugin-panel">
-        <h2>安装向导</h2>
-        <p>支持公开 HTTPS Git 仓库或 ZIP。不会运行包内代码。</p>
-        <fieldset :disabled="busy">
-          <label
-            >Git 仓库或插件目录链接<input
-              v-model="url"
-              placeholder="https://github.com/example/repo/tree/main/plugins/demo"
-          /></label>
-          <p>
-            支持 GitHub tree／blob
-            目录链接，自动识别分支与目录；普通仓库链接仍可选择插件。
-          </p>
-          <details>
-            <summary>高级选项（可选）</summary>
-            <label
-              >分支／标签／提交<input
-                v-model="gitRef"
-                placeholder="自动识别，普通仓库默认为 HEAD"
-            /></label>
-            <label
-              >插件目录<input
-                v-model="gitDirectory"
-                placeholder="普通仓库链接可填，例如 plugins/firecrawl"
-            /></label>
-          </details>
-          <button
-            class="button secondary"
-            :disabled="!url.trim()"
-            @click="stage()"
-          >
-            读取插件</button
-          ><label class="plugin-upload">
-            <UploadCloud :size="28" /><strong>选择 ZIP 插件包</strong>
-            <span>仅打包插件目录 · 最大 10 MiB</span>
-            <input
-              class="plugin-file-input"
-              type="file"
-              accept=".zip"
-              aria-label="选择 ZIP 插件包"
-              @change="upload"
-            /> </label
-          ><progress v-if="progress > 0" :value="progress" max="100" />
-          <template v-if="task?.state === 'staged' && task.directories.length"
-            ><p v-if="task.source?.sha">
-              已读取：{{ task.source.url }} · {{ task.source.directory
-              }}<br />提交：{{ task.source.sha }}
-            </p>
-            <label
-              >插件目录<select v-model="directory">
-                <option v-for="d in task.directories" :key="d">{{ d }}</option>
-              </select></label
-            ><button
-              class="button secondary"
-              :disabled="!canInspectPlugin(task, directory)"
-              @click="inspect"
+      <div class="plugin-panel">
+        <section v-if="showImport && !preview" class="block">
+          <h3>
+            {{
+              upgradeName
+                ? "选择 " + upgradeName + " 的新版本来源"
+                : "选择插件包来源"
+            }}
+          </h3>
+          <div class="segments" role="group" aria-label="插件包来源">
+            <button
+              v-for="source in ['git', 'zip'] as const"
+              :key="source"
+              type="button"
+              :aria-pressed="source === importSource"
+              @click="
+                if (importSource !== source) {
+                  importSource = source;
+                  task = null;
+                  progress = 0;
+                }
+              "
             >
-              检查兼容性
-            </button></template
-          >
-        </fieldset>
-      </section>
-      <section v-if="preview || selected" class="plugin-panel">
-        <h2>
-          {{ (preview ?? selected?.package)?.name }}
-          <small>{{ (preview ?? selected?.package)?.version }}</small>
-        </h2>
-        <p>{{ (preview ?? selected?.package)?.description }}</p>
-        <fieldset :disabled="busy">
-          <template v-for="(c, name) in connections" :key="name"
-            ><h3>MCP · {{ name }}</h3>
-            <label
-              >服务地址<input v-model="c.url" @input="tested = false" /></label
-            ><label
-              ><input
-                v-model="c.allowPrivate"
-                type="checkbox"
-                @change="tested = false"
-              />明确允许访问此目标的内网地址</label
-            ><label
-              >工具调用超时（秒）<input
-                v-model.number="c.callTimeoutSeconds"
-                type="number"
-                min="5"
-                max="180"
-                step="1"
-                @input="tested = false"
-              /><small
-                >5～180 秒，默认 45
-                秒；仍受本轮工具剩余时间限制。连接测试只握手并发现工具。</small
-              ></label
-            ><label
-              >认证方式<select v-model="c.auth" @change="tested = false">
-                <option value="none">无需认证</option>
-                <option value="bearer">Bearer Token</option>
-                <option value="header">API Key 请求头</option>
-              </select></label
-            ><label v-if="c.auth === 'header'"
-              >请求头<input v-model="c.header" @input="tested = false" /></label
-            ><label v-if="c.auth !== 'none'"
-              >凭据<input
-                v-model="c.secret"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="
-                  c.secretConfigured ? '已配置，留空保留' : '填写服务凭据'
-                "
-                @input="tested = false" /></label
-          ></template>
-          <button
-            v-if="Object.keys(connections).length"
-            class="button secondary"
-            @click="test"
-          >
-            测试连接并发现工具
-          </button>
-          <section v-if="selected && !preview" class="tool-sync-panel">
-            <div class="tool-sync-heading">
-              <strong>自动同步已授权工具</strong>
-              <ToggleSwitch
-                v-model="autoSyncTools"
-                label="自动同步已授权工具"
-                :disabled="busy"
-              />
-            </div>
-            <p>
-              保存后生效。每小时及调用前检查，自动同步已授权工具的兼容参数/输出扩展、枚举追加与说明文案微调并记录审计；不新增工具、不改变服务地址或宿主传输授权，必填/类型破坏与工具删除仍需人工复核。
-            </p>
-            <p v-if="selected.toolSyncLastCheck">
-              最近检查：{{ formatDateTime(selected.toolSyncLastCheck) }}
-            </p>
-            <p v-if="selected.pendingReview?.length" class="tool-sync-warning">
-              待审核：{{
-                selected.pendingReview.join("、")
-              }}。请重新发现工具、核对后保存授权。
-            </p>
-            <details v-if="selected.toolSyncHistory?.length">
-              <summary>最近同步记录</summary>
-              <article
-                v-for="record in selected.toolSyncHistory"
-                :key="record.checkedAt"
-                class="tool-sync-record"
+              {{ source === "git" ? "Git 仓库" : "ZIP 文件" }}
+            </button>
+          </div>
+          <template v-if="importSource === 'git'">
+            <div class="action-line">
+              <label
+                >公开 HTTPS 仓库或插件目录链接
+                <input
+                  v-model="url"
+                  type="url"
+                  placeholder="https://github.com/example/repo/tree/main/plugins/demo"
+                  @input="task = null"
+                />
+              </label>
+              <button
+                class="button secondary"
+                :disabled="!url.trim()"
+                @click="stage()"
               >
-                <strong>{{ syncStatus[record.status] }}</strong>
-                <small
-                  >{{ formatDateTime(record.checkedAt) }} ·
-                  {{
-                    record.source === "scheduled" ? "定时检查" : "调用前检查"
-                  }}</small
-                >
-                <p v-if="record.errorCode" class="diagnostic-code">
-                  诊断：{{ record.errorCode }}
-                </p>
-                <ul v-if="record.changes.length">
-                  <li v-for="change in record.changes" :key="change.tool">
-                    {{ change.tool }} ·
-                    {{ change.kind === "review" ? "待审核" : "兼容变化" }}
-                    <code>{{ change.paths.join("、") }}</code>
-                  </li>
-                </ul>
-              </article>
+                读取插件包
+              </button>
+            </div>
+            <details>
+              <summary>指定分支和目录（可选）</summary>
+              <div class="fields">
+                <label
+                  >分支、标签或提交<input
+                    v-model="gitRef"
+                    placeholder="自动识别，默认 HEAD"
+                    @input="task = null"
+                /></label>
+                <label
+                  >插件目录<input
+                    v-model="gitDirectory"
+                    placeholder="例如 plugins/firecrawl"
+                    @input="task = null"
+                /></label>
+              </div>
             </details>
+          </template>
+          <template v-else>
+            <label class="plugin-upload">
+              <UploadCloud :size="26" aria-hidden="true" /><strong
+                >选择 ZIP 插件包</strong
+              >
+              <small>仅打包插件目录，最大 10 MiB</small>
+              <input
+                class="plugin-file-input"
+                type="file"
+                accept=".zip"
+                aria-label="选择 ZIP 插件包"
+                @change="upload"
+              />
+            </label>
+            <progress
+              v-if="progress > 0 && busy"
+              :value="progress"
+              max="100"
+              aria-label="上传进度"
+            />
+          </template>
+          <p>读取和检查时不会运行包内代码。</p>
+          <template v-if="task?.state === 'staged' && task.directories.length">
+            <p v-if="task.source?.sha">
+              已读取 {{ task.source.url }} · {{ task.source.directory }} ·
+              <code>{{ task.source.sha.slice(0, 12) }}</code>
+            </p>
+            <div class="action-line">
+              <label
+                >选择插件目录<select v-model="directory">
+                  <option
+                    v-for="dir in task.directories"
+                    :key="dir"
+                    :value="dir"
+                  >
+                    {{ dir === "." ? "根目录" : dir }}
+                  </option>
+                </select></label
+              >
+              <button
+                class="button primary"
+                :disabled="!canInspectPlugin(task, directory)"
+                @click="inspect"
+              >
+                检查兼容性
+              </button>
+            </div>
+          </template>
+        </section>
+        <template v-if="packageDetailModal">
+          <section class="block">
+            <div class="section-head">
+              <h3>
+                <Boxes :size="18" />{{ packageDetailModal.packageName }} · v{{
+                  packageDetailModal.activeVersion
+                }}
+              </h3>
+              <div class="plugin-actions">
+                <button
+                  type="button"
+                  class="button secondary tiny"
+                  @click="openUpgradePackage(packageDetailModal)"
+                >
+                  <RefreshCw :size="14" />升级插件包
+                </button>
+                <button
+                  type="button"
+                  class="button primary tiny"
+                  @click="openAddInstance(packageDetailModal.packageName)"
+                >
+                  <Plus :size="15" />添加实例
+                </button>
+              </div>
+            </div>
+            <p v-if="packageDetailModal.metadata.description">
+              {{ packageDetailModal.metadata.description }}
+            </p>
+            <dl>
+              <dt>来源</dt>
+              <dd>
+                {{
+                  packageDetailModal.source.url ||
+                  (packageDetailModal.source.type === "zip"
+                    ? "本地 ZIP 文件"
+                    : "未记录来源")
+                }}
+              </dd>
+              <template v-if="packageDetailModal.source.directory"
+                ><dt>目录</dt>
+                <dd>{{ packageDetailModal.source.directory }}</dd></template
+              >
+              <template v-if="packageDetailModal.source.ref"
+                ><dt>Git 引用</dt>
+                <dd>{{ packageDetailModal.source.ref }}</dd></template
+              >
+              <template v-if="packageDetailModal.source.sha"
+                ><dt>提交</dt>
+                <dd>
+                  <code>{{ packageDetailModal.source.sha }}</code>
+                </dd></template
+              >
+            </dl>
           </section>
-          <PluginToolPicker
-            v-if="tools.length"
-            :key="preview?.hash ?? selected?.id"
-            v-model="approved"
-            v-model:ordering="toolOrdering"
-            v-model:risk-overrides="toolRiskOverrides"
-            :tools="tools"
-            :disabled="busy"
-          />
-          <section v-if="previous && preview">
+          <section class="block">
             <h3>
-              升级变更 {{ previous.package.version }} → {{ preview.version }}
+              <History :size="17" />版本历史 ·
+              {{ packageDetailModal.versions.length }}
             </h3>
-            <ul>
+            <p>
+              回退会同步所有连接兼容的实例。缺少服务连接的实例将保留原版本。
+            </p>
+            <ul class="versions">
+              <li v-for="v in packageDetailModal.versions" :key="v.hash">
+                <div>
+                  <strong>v{{ v.packageVersion }}</strong>
+                  <code :title="v.hash">{{ v.hash.slice(0, 8) }}</code>
+                  <p>{{ formatDateTime(v.createdAt) }}</p>
+                </div>
+                <span
+                  v-if="v.hash === packageDetailModal.activeHash"
+                  class="success"
+                  ><CircleCheck :size="15" />当前版本</span
+                >
+                <button
+                  v-else
+                  class="button secondary tiny"
+                  @click="rollbackPackageVersion(v)"
+                >
+                  回退到此版本
+                </button>
+              </li>
+            </ul>
+          </section>
+          <section class="block section-head">
+            <p id="remove-package-help">
+              {{
+                packageDetailModal.instances.length
+                  ? "包下还有 " +
+                    packageDetailModal.instances.length +
+                    " 个实例。请先进入各实例的配置页卸载实例，再卸载插件包。"
+                  : "当前没有实例，卸载后需重新导入才能添加实例。"
+              }}
+            </p>
+            <button
+              type="button"
+              class="button danger-ghost tiny"
+              :disabled="!!packageDetailModal.instances.length"
+              aria-describedby="remove-package-help"
+              @click="removePackage"
+            >
+              卸载插件包
+            </button>
+          </section>
+        </template>
+
+        <template v-if="activePackage">
+          <header class="section-head">
+            <div>
+              <h3>
+                <Boxes :size="19" />{{
+                  selected?.displayName || selected?.name || activePackage.name
+                }}
+                · v{{ activePackage.version }}
+              </h3>
+              <p v-if="selected">
+                来源插件包 · {{ selected.packageName || activePackage.name }} ·
+                {{ selected.enabled ? "已启用" : "已停用" }}
+              </p>
+              <p v-else-if="activePackage.description">
+                {{ activePackage.description }}
+              </p>
+              <p v-if="!selected">
+                {{ activePackage.skills.length }} 个 Skill ·
+                {{ activePackage.servers.length }} 个 MCP 服务
+              </p>
+            </div>
+            <button
+              v-if="preview"
+              class="button secondary tiny"
+              @click="clearPreview"
+            >
+              重新选择来源
+            </button>
+          </header>
+          <section v-if="preview?.existingPackage" class="block">
+            <h3>
+              已安装 v{{ preview.existingPackage.activeVersion }} ·
+              {{ preview.existingPackage.instanceCount }} 个实例
+            </h3>
+            <div class="segments" role="group" aria-label="安装方式">
+              <button
+                type="button"
+                :aria-pressed="installMode === 'package'"
+                @click="switchInstallMode('package')"
+              >
+                升级插件包
+              </button>
+              <button
+                type="button"
+                :aria-pressed="installMode === 'create'"
+                @click="switchInstallMode('create')"
+              >
+                作为新实例安装
+              </button>
+              <button
+                v-if="preview.matchingInstances?.length"
+                type="button"
+                :aria-pressed="installMode === 'upgrade'"
+                @click="switchInstallMode('upgrade')"
+              >
+                仅升级单个实例
+              </button>
+            </div>
+            <div v-if="packageUpgrade" class="callout">
+              <strong
+                >同步全部兼容实例 · v{{
+                  preview.existingPackage.activeVersion
+                }}
+                → v{{ preview.version }}</strong
+              >
+              <p>
+                保留同名服务的连接、凭据和工具授权。缺少新服务连接的实例会保留原版本，待补配后再同步。
+              </p>
+              <ul v-if="preview.matchingInstances?.length" class="targets">
+                <li v-for="inst in preview.matchingInstances" :key="inst.id">
+                  {{ inst.displayName || inst.name }} · v{{
+                    inst.packageVersion
+                  }}
+                </li>
+              </ul>
+              <p v-if="preview.servers.length">
+                目标服务 · {{ preview.servers.map((s) => s.name).join("、") }}
+              </p>
+            </div>
+            <template v-else-if="installMode === 'upgrade'">
+              <label
+                >选择要升级的实例<select
+                  v-model="targetPluginId"
+                  @change="action(() => applyUpgradeTarget(targetPluginId))"
+                >
+                  <option
+                    v-for="inst in preview.matchingInstances"
+                    :key="inst.id"
+                    :value="inst.id"
+                  >
+                    {{
+                      inst.displayName
+                        ? inst.displayName + " (" + inst.name + ")"
+                        : inst.name
+                    }}
+                    · v{{ inst.packageVersion }}
+                  </option>
+                </select></label
+              >
+              <button
+                v-if="!previous && !busy"
+                class="button secondary"
+                @click="action(() => applyUpgradeTarget(targetPluginId))"
+              >
+                重新加载实例配置
+              </button>
+              <p>只更新所选实例，其他实例保留原版本。</p>
+            </template>
+            <p v-else>用导入的版本创建独立连接，已有实例保留原版本。</p>
+          </section>
+          <section
+            v-if="selected?.outdated"
+            class="callout warning"
+            role="status"
+          >
+            <strong
+              ><CircleAlert :size="16" />待同步 · v{{
+                selected.package.version
+              }}
+              → v{{ selected.packageActiveVersion }}</strong
+            >
+            <p v-if="!adoptLatestPackage">
+              加载插件包当前声明的 MCP
+              服务，沿用已有的同名连接。保存配置后才会切换版本。
+            </p>
+            <p v-else>
+              {{
+                tested
+                  ? "配置已就绪，核对授权后保存即可切换版本。"
+                  : "已加载新服务配置。请补全连接，重新测试并核对工具授权。"
+              }}
+            </p>
+            <button
+              v-if="!adoptLatestPackage && selected.latestPackageServers"
+              class="button secondary tiny"
+              @click="prepareAdoptLatestPackage"
+            >
+              加载新服务配置
+            </button>
+          </section>
+          <section v-if="creating || selected" class="block">
+            <div class="section-head">
+              <h3><span v-if="creating" class="step">1</span>实例信息</h3>
+              <button
+                v-if="selected"
+                type="button"
+                class="button secondary tiny"
+                :disabled="!!nameError || !identityChanged"
+                @click="saveInstanceIdentity"
+              >
+                保存实例信息
+              </button>
+            </div>
+            <div class="fields">
+              <label
+                >实例标识（全站唯一）
+                <input
+                  v-model="instanceName"
+                  maxlength="64"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  :aria-invalid="!!nameError"
+                  placeholder="例如 moviepilot-guangzhou"
+                />
+                <small v-if="nameError" class="warning-text">{{
+                  nameError
+                }}</small>
+                <small v-else>{{
+                  selected
+                    ? "修改标识会保留凭据、工具审批与能力授权。"
+                    : "以小写字母或数字开头，可包含 . _ -"
+                }}</small>
+              </label>
+              <label
+                >展示名称（可选）<input
+                  v-model="instanceDisplayName"
+                  maxlength="80"
+                  placeholder="例如 广州家里 MP"
+                /><small>在实例列表和授权矩阵中显示。</small></label
+              >
+              <label class="full"
+                >用途备注（可选）<input
+                  v-model="instanceNote"
+                  maxlength="200"
+                  placeholder="例如 广州自用及家庭群"
+                /><small>会随工具说明提供给模型，请勿填写凭据。</small></label
+              >
+            </div>
+          </section>
+          <section
+            v-if="!packageUpgrade && (hasConnections || creating)"
+            class="block"
+          >
+            <h3><span v-if="creating" class="step">2</span>MCP 连接</h3>
+            <p v-if="!hasConnections">
+              此包未声明 MCP 服务，无需测试连接或批准工具，可直接创建实例。
+            </p>
+            <div
+              v-for="(c, name) in connections"
+              :key="name"
+              class="fields server"
+              @input="tested = false"
+              @change="tested = false"
+            >
+              <strong class="full">{{ name }}</strong>
+              <label class="full"
+                >服务地址<input v-model="c.url" type="url" spellcheck="false"
+              /></label>
+              <label class="check full"
+                ><input
+                  v-model="c.allowPrivate"
+                  type="checkbox"
+                />明确允许访问此目标的内网地址</label
+              >
+              <label
+                >认证方式<select v-model="c.auth">
+                  <option value="none">无需认证</option>
+                  <option value="bearer">Bearer Token</option>
+                  <option value="header">API Key 请求头</option>
+                </select></label
+              >
+              <label
+                >工具调用超时（秒）<input
+                  v-model.number="c.callTimeoutSeconds"
+                  type="number"
+                  min="5"
+                  max="180"
+                  step="1"
+                /><small
+                  >5～180 秒，默认 45 秒，受本轮剩余时间限制。</small
+                ></label
+              >
+              <label v-if="c.auth === 'header'"
+                >请求头<input v-model="c.header"
+              /></label>
+              <label v-if="c.auth !== 'none'"
+                >凭据<input
+                  v-model="c.secret"
+                  type="password"
+                  autocomplete="new-password"
+                  :placeholder="
+                    c.secretConfigured
+                      ? '连接及认证未变时，留空保留'
+                      : '填写服务凭据'
+                  "
+              /></label>
+            </div>
+          </section>
+          <section v-if="hasConnections && !packageUpgrade" class="block">
+            <div class="section-head">
+              <h3>
+                <span v-if="creating" class="step">3</span
+                >{{ creating ? "测试并批准工具" : "连接测试与工具授权" }}
+              </h3>
+              <button class="button secondary" @click="test">
+                测试连接并发现工具
+              </button>
+            </div>
+            <p v-if="tested && connectionChecked" class="success" role="status">
+              <CircleCheck :size="15" />连接测试通过，发现
+              {{ tools.length }} 个工具。
+            </p>
+            <p
+              v-else-if="!tested"
+              id="plugin-test-required"
+              class="warning-text"
+            >
+              请先测试连接，通过后才能{{
+                creating ? "创建实例" : "保存"
+              }}。测试只握手并发现工具。
+            </p>
+            <div v-if="selected" class="tool-sync-panel">
+              <div class="section-head">
+                <strong>自动同步已授权工具</strong>
+                <ToggleSwitch
+                  v-model="autoSyncTools"
+                  label="自动同步已授权工具"
+                  :disabled="busy"
+                />
+              </div>
+              <p>
+                保存后每小时及调用前检查，自动同步兼容变化并记录审计。不会新增授权或修改服务地址，工具删除及不兼容变化需人工复核。
+              </p>
+              <p v-if="selected.toolSyncLastCheck">
+                最近检查 · {{ formatDateTime(selected.toolSyncLastCheck) }}
+              </p>
+              <p v-if="selected.pendingReview?.length" class="warning-text">
+                待复核 ·
+                {{
+                  selected.pendingReview.join("、")
+                }}。请重新发现工具，核对后保存授权。
+              </p>
+              <details v-if="selected.toolSyncHistory?.length">
+                <summary>最近同步记录</summary>
+                <article
+                  v-for="record in selected.toolSyncHistory"
+                  :key="record.checkedAt"
+                  class="tool-sync-record"
+                >
+                  <strong>{{ syncStatus[record.status] }}</strong>
+                  <small
+                    >{{ formatDateTime(record.checkedAt) }} ·
+                    {{
+                      record.source === "scheduled" ? "定时检查" : "调用前检查"
+                    }}</small
+                  >
+                  <p v-if="record.errorCode" class="diagnostic-code">
+                    诊断：{{ record.errorCode }}
+                  </p>
+                  <ul v-if="record.changes.length">
+                    <li v-for="change in record.changes" :key="change.tool">
+                      {{ change.tool }} ·
+                      {{ change.kind === "review" ? "待审核" : "兼容变化" }}
+                      <code>{{ change.paths.join("、") }}</code>
+                    </li>
+                  </ul>
+                </article>
+              </details>
+            </div>
+            <PluginToolPicker
+              v-if="tools.length"
+              :key="selected?.id ?? previous?.id ?? activePackage.hash"
+              v-model="approved"
+              :ordering="selected ? toolOrdering : undefined"
+              :risk-overrides="selected ? toolRiskOverrides : undefined"
+              :tools="tools"
+              :disabled="busy || !tested"
+              @update:ordering="toolOrdering = $event"
+              @update:risk-overrides="toolRiskOverrides = $event"
+            />
+            <p
+              v-if="tested && tools.length && !approved.length"
+              class="warning-text"
+            >
+              未批准任何工具，实例将无法调用这些工具。
+            </p>
+          </section>
+          <section v-if="previous && preview" class="block">
+            <h3>
+              升级变更 · v{{ previous.package.version }} → v{{
+                preview.version
+              }}
+            </h3>
+            <ul v-if="changes.length">
               <li v-for="change in changes" :key="change">{{ change }}</li>
             </ul>
-            <p v-if="!changes.length">
-              未发现 Skill 或 MCP 地址变化，请测试连接后复核工具定义。
-            </p>
+            <p v-else>未发现 Skill 或 MCP 地址变化，请核对工具定义。</p>
           </section>
           <details v-if="selected?.references.length" class="reference-panel">
             <summary>
@@ -817,89 +1657,98 @@ async function remove() {
               </div>
             </div>
           </details>
-          <h3>Skills</h3>
-          <article
-            v-for="skill in (preview ?? selected?.package)?.skills"
-            :key="skill.id"
-            class="skill-card"
+          <section
+            v-if="activePackage.skills.length && !creatingFromPackage"
+            class="block"
           >
-            <strong>{{ skill.name }}</strong>
-            <p>{{ skill.description }}</p>
-            <details v-if="skill.body">
-              <summary>查看安装前指令</summary>
-              <pre class="plugin-content">{{ skill.body }}</pre>
+            <h3>Skill · {{ activePackage.skills.length }}</h3>
+            <article
+              v-for="skill in activePackage.skills"
+              :key="skill.id"
+              class="skill-card"
+            >
+              <strong>{{ skill.name }}</strong>
+              <p>{{ skill.description }}</p>
+              <details v-if="skill.body">
+                <summary>查看安装前指令</summary>
+                <pre class="plugin-content">{{ skill.body }}</pre>
+              </details>
+              <div v-if="selected" class="plugin-actions">
+                <label class="check"
+                  ><input
+                    v-model="disabledSkills"
+                    type="checkbox"
+                    :value="skill.id"
+                  />停用</label
+                >
+                <button class="button secondary tiny" @click="view(skill.file)">
+                  查看指令
+                </button>
+                <button
+                  v-for="file in skill.references"
+                  :key="file"
+                  class="button secondary tiny"
+                  @click="view(file)"
+                >
+                  {{ file }}
+                </button>
+              </div>
+            </article>
+            <pre v-if="content" class="plugin-content">{{ content }}</pre>
+          </section>
+          <section v-if="selected" class="block">
+            <details>
+              <summary>实例历史版本与回退</summary>
+              <ul class="versions">
+                <li v-for="v in selected.versions" :key="v.hash">
+                  <strong>v{{ v.package_version }}</strong>
+                  <span v-if="v.hash === selected.revision" class="success"
+                    >当前版本</span
+                  >
+                  <button
+                    v-else
+                    class="button secondary tiny"
+                    @click="rollback(v.hash)"
+                  >
+                    回退到此版本
+                  </button>
+                </li>
+              </ul>
             </details>
-            <template v-if="selected"
-              ><label
-                ><input
-                  v-model="disabledSkills"
-                  type="checkbox"
-                  :value="skill.id"
-                />停用</label
-              ><button class="button secondary tiny" @click="view(skill.file)">
-                查看指令</button
-              ><button
-                v-for="file in skill.references"
-                :key="file"
-                class="button secondary tiny"
-                @click="view(file)"
-              >
-                {{ file }}
-              </button></template
-            >
-          </article>
-          <div class="plugin-actions">
-            <button
-              v-if="preview"
-              class="button primary"
-              :disabled="!tested"
-              :aria-describedby="tested ? undefined : 'plugin-test-required'"
-              @click="install"
-            >
-              确认安装</button
-            ><template v-if="selected"
-              ><button
-                class="button primary"
-                :disabled="!tested"
-                :aria-describedby="tested ? undefined : 'plugin-test-required'"
-                @click="save"
-              >
-                保存配置与授权</button
-              ><button
-                class="button secondary"
-                @click="update({ enabled: !selected.enabled })"
-              >
-                {{ selected.enabled ? "停用插件" : "启用插件" }}</button
-              ><button class="button danger-ghost" @click="remove">
-                卸载
-              </button></template
-            >
-            <small
-              v-if="(preview || selected) && !tested"
-              id="plugin-test-required"
-              class="plugin-test-required"
-              >需先点击上方「测试连接并发现工具」，通过后才能{{
-                preview ? "安装" : "保存"
-              }}；修改连接设置后需重新测试。</small
-            >
-          </div>
-          <details v-if="selected">
-            <summary>历史版本与回退</summary>
-            <p v-for="v in selected.versions" :key="v.hash">
-              {{ v.package_version }}
+            <div class="section-head">
               <button
                 class="button secondary tiny"
-                :disabled="v.hash === selected.revision"
-                @click="rollback(v.hash)"
+                @click="update({ enabled: !selected.enabled })"
               >
-                回退到此版本
+                {{ selected.enabled ? "停用实例" : "启用实例" }}
               </button>
-            </p>
-          </details>
-        </fieldset>
-        <pre v-if="content" class="plugin-content">{{ content }}</pre>
-      </section></AdminFormDialog
-    >
+              <button class="button danger-ghost tiny" @click="remove">
+                卸载实例
+              </button>
+            </div>
+          </section>
+        </template>
+      </div>
+      <template #actions>
+        <button
+          v-if="activePackage"
+          class="button primary submit-action"
+          :disabled="busy || !ready"
+          :aria-describedby="
+            !tested && hasConnections ? 'plugin-test-required' : undefined
+          "
+          @click="
+            creatingFromPackage
+              ? createInstanceFromActivePackage()
+              : selected
+                ? save()
+                : install()
+          "
+        >
+          {{ submitText }}
+        </button>
+      </template>
+    </AdminFormDialog>
     <AdminDetailDialog
       v-if="budgetOpen"
       title="插件工具预算"
@@ -911,40 +1760,12 @@ async function remove() {
   </main>
 </template>
 <style scoped>
-.plugin-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-self: start;
-  width: fit-content;
-  gap: var(--bubblepilot-space-1);
-  padding: var(--bubblepilot-space-1);
-  border-radius: 14px;
-  border: 1px solid var(--bubblepilot-line-strong);
-  background: var(--bubblepilot-surface-subtle);
-  margin-bottom: var(--bubblepilot-space-4);
-}
-.plugin-tab {
-  border: 0;
-  background: transparent;
-  color: var(--bubblepilot-muted);
-  font: inherit;
-  font-size: var(--bubblepilot-text-md);
-  font-weight: 600;
-  padding: var(--bubblepilot-space-2) var(--bubblepilot-space-4);
-  border-radius: 10px;
-  cursor: pointer;
-}
-.plugin-tab.active {
-  background: var(--bubblepilot-surface);
-  color: var(--bubblepilot-text);
-  box-shadow: var(--bubblepilot-shadow-soft);
-}
 .plugin-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--bubblepilot-space-3);
 }
 .plugin-toolbar {
   gap: var(--bubblepilot-space-2);
@@ -975,77 +1796,151 @@ async function remove() {
     font-size: var(--bubblepilot-text-sm);
   }
 }
-.plugin-test-required {
-  flex-basis: 100%;
-  color: var(--bubblepilot-warning);
+.package-stack,
+.plugin-panel,
+.block,
+.fields,
+.tool-sync-panel,
+.callout,
+.skill-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--bubblepilot-space-3);
+  min-width: 0;
+}
+.package-stack {
+  gap: var(--bubblepilot-space-4);
+}
+.plugin-panel {
+  font-size: var(--bubblepilot-text-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding: var(--bubblepilot-space-1);
+}
+.block,
+.reference-panel {
+  padding: var(--bubblepilot-space-4);
+  border: 1px solid var(--bubblepilot-line);
+  border-radius: var(--bubblepilot-radius-sm);
+  background: var(--bubblepilot-surface);
+}
+.plugin-status,
+.plugin-panel p,
+dt,
+code {
+  font-size: var(--bubblepilot-text-sm);
+  color: var(--bubblepilot-muted);
+}
+.plugin-panel p,
+h3,
+dl,
+dd,
+ul {
+  margin: 0;
+}
+.plugin-panel :is(h3, .success, .check, .warning strong) {
+  display: flex;
+  align-items: center;
+  gap: var(--bubblepilot-space-2);
+}
+.plugin-panel svg {
+  flex-shrink: 0;
+}
+.plugin-panel h3 {
+  font-size: var(--bubblepilot-text-lg);
+}
+.plugin-panel .button {
+  font-size: var(--bubblepilot-text-sm);
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.section-head,
+.action-line,
+.versions li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bubblepilot-space-2);
+}
+.action-line {
+  align-items: end;
+}
+.action-line label,
+.section-head > p {
+  flex: 1 1 240px;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+details[open] > summary {
+  margin-bottom: var(--bubblepilot-space-3);
+}
+.fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.full {
+  grid-column: 1/-1;
+}
+.step {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bubblepilot-info-bg);
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 68%,
+    var(--bubblepilot-text)
+  );
   font-size: var(--bubblepilot-text-sm);
 }
-.plugin-panel p {
-  color: var(--bubblepilot-muted, #64748b);
-}
-.plugin-status {
-  min-height: 0;
-  color: var(--bubblepilot-muted);
-}
-.plugin-status:not(:empty) {
-  padding: 8px 0;
-}
-.plugin-grid {
+.segments {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 16px;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--bubblepilot-space-1);
+  background: var(--bubblepilot-surface-subtle);
+  padding: var(--bubblepilot-space-1);
+  border-radius: var(--bubblepilot-radius-sm);
 }
-.plugin-panel {
-  border: 1px solid var(--bubblepilot-line, #dce2ea);
-  border-radius: 16px;
-  background: var(--bubblepilot-surface, #fff);
-  padding: 22px;
+.segments button {
+  cursor: pointer;
+  padding: var(--bubblepilot-space-2);
+  border-radius: 11px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-weight: 600;
+  color: var(--bubblepilot-neutral);
 }
-.plugin-panel {
-  margin-top: 20px;
+.segments button[aria-pressed="true"] {
+  border-color: var(--bubblepilot-info-line);
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-accent) 72%,
+    var(--bubblepilot-text)
+  );
+  background: var(--bubblepilot-surface);
+  box-shadow: 0 2px 5px var(--bubblepilot-line);
 }
-.plugin-panel fieldset {
-  border: 0;
-  padding: 0;
-  display: grid;
-  gap: 14px;
-  min-width: 0;
+.segments button:hover:not(:disabled) {
+  background: var(--bubblepilot-info-bg);
 }
-.plugin-panel label {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.plugin-panel input:not([type="checkbox"]),
-.plugin-panel select {
-  padding: 10px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  min-width: 0;
-  max-width: 100%;
-  flex: 1;
+.segments button:focus-visible,
+.plugin-upload:focus-within {
+  box-shadow: var(--bubblepilot-focus-ring);
 }
 .plugin-upload {
-  padding: 24px;
-  border: 2px dashed #b9c8dd;
-  border-radius: 12px;
-  background: rgba(10, 132, 255, 0.04);
+  padding: var(--bubblepilot-space-5);
+  border: 1px dashed var(--bubblepilot-accent);
+  border-radius: var(--bubblepilot-radius-sm);
+  background: var(--bubblepilot-info-bg);
   position: relative;
-  flex-direction: column;
-  justify-content: center;
+  justify-items: center;
   cursor: pointer;
-  color: var(--bubblepilot-muted);
-}
-.plugin-upload strong {
-  color: var(--bubblepilot-text);
-}
-.plugin-upload span {
-  font-size: 12px;
-}
-.plugin-upload:focus-within {
-  outline: 2px solid #0a84ff;
-  outline-offset: 3px;
 }
 .plugin-panel .plugin-file-input {
   position: absolute;
@@ -1054,127 +1949,121 @@ async function remove() {
   height: 100%;
   opacity: 0;
   cursor: pointer;
+}
+.callout,
+.tool-sync-panel,
+dl {
+  gap: var(--bubblepilot-space-2);
+  padding: var(--bubblepilot-space-3);
+  border-radius: 12px;
+  background: var(--bubblepilot-surface-subtle);
+}
+.callout {
+  background: var(--bubblepilot-info-bg);
+  justify-items: start;
+}
+.callout p {
+  color: var(--bubblepilot-neutral);
+}
+.callout.warning {
+  background: var(--bubblepilot-warning-bg);
+}
+.plugin-panel .warning-text,
+.warning strong {
+  color: var(--bubblepilot-warning);
+}
+.plugin-panel .success {
+  color: color-mix(
+    in srgb,
+    var(--bubblepilot-success) 65%,
+    var(--bubblepilot-text)
+  );
+  font-size: var(--bubblepilot-text-sm);
+}
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+code {
+  font-family: var(--bubblepilot-font-mono);
+}
+.versions,
+.targets {
+  list-style: none;
   padding: 0;
 }
-.plugin-panel input:disabled {
-  cursor: default;
+.versions li {
+  padding-block: var(--bubblepilot-space-2);
+}
+.versions li + li,
+.server + .server,
+.skill-card + .skill-card,
+.tool-sync-record {
+  border-top: 1px solid var(--bubblepilot-line);
+  padding-top: var(--bubblepilot-space-3);
+}
+.plugin-panel .plugin-actions,
+.targets,
+.version-list {
+  display: flex;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: var(--bubblepilot-space-2);
+}
+.targets li,
+.version-list span {
+  padding: var(--bubblepilot-space-1) var(--bubblepilot-space-2);
+  font-size: var(--bubblepilot-text-sm);
+  background: var(--bubblepilot-surface);
+  border-radius: 8px;
+}
+.version-list span {
+  background: var(--bubblepilot-surface-subtle);
+}
+.reference-group,
+.tool-sync-record {
+  display: grid;
+  gap: var(--bubblepilot-space-1);
+  margin-top: var(--bubblepilot-space-2);
+}
+.reference-name {
+  font-weight: 600;
 }
 .plugin-content {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   max-height: 480px;
   overflow: auto;
-  padding: 16px;
-  background: #f1f5f9;
+  padding: var(--bubblepilot-space-4);
+  background: var(--bubblepilot-surface-subtle);
   border-radius: 10px;
 }
-.reference-panel,
-.skill-card {
-  border: 1px solid var(--bubblepilot-line, #dce2ea);
-  border-radius: 12px;
-  padding: 16px;
-  min-width: 0;
-}
-.reference-panel summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.reference-group {
-  display: grid;
-  gap: 10px;
-  margin-top: 16px;
-}
-.reference-name {
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-.version-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.version-list span {
-  background: #f1f5f9;
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 12px;
-}
-.skill-card {
-  line-height: 1.6;
-}
-.skill-card button {
-  margin: 6px 8px 0 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: left;
-}
-@media (max-width: 640px) {
-  .plugin-tabs {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: var(--bubblepilot-space-1);
-    padding: var(--bubblepilot-space-1);
-    border-radius: 14px;
-    border: 1px solid var(--bubblepilot-line-strong);
-    background: var(--bubblepilot-surface-subtle);
-    margin-bottom: var(--bubblepilot-space-4);
+@media (max-width: 680px) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .plugin-tab {
-    border: 0;
-    background: transparent;
-    color: var(--bubblepilot-muted);
-    font: inherit;
+  .block,
+  .reference-panel {
+    padding: var(--bubblepilot-space-3);
+  }
+  .segments button {
+    font-size: var(--bubblepilot-text-sm);
+    padding-inline: var(--bubblepilot-space-1);
+  }
+  .plugin-panel input:not([type="checkbox"]),
+  .plugin-panel select {
+    font-size: var(--bubblepilot-text-lg);
+  }
+  .submit-action {
     font-size: var(--bubblepilot-text-md);
-    font-weight: 600;
-    padding: var(--bubblepilot-space-2) var(--bubblepilot-space-4);
-    border-radius: 10px;
-    cursor: pointer;
-  }
-  .plugin-tab.active {
-    background: var(--bubblepilot-surface);
-    color: var(--bubblepilot-text);
-    box-shadow: var(--bubblepilot-shadow-soft);
-  }
-  .plugin-actions {
-    flex-wrap: wrap;
-  }
-  .plugin-panel {
-    padding: 16px;
+    padding-inline: var(--bubblepilot-space-3);
   }
 }
-</style>
-
-<style scoped>
-.tool-sync-panel {
-  min-width: 0;
-  padding: 1rem;
-  border: 1px solid var(--bubblepilot-line, #ddd);
-  border-radius: 12px;
-  overflow-wrap: anywhere;
-}
-.tool-sync-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-.tool-sync-heading :deep(button) {
-  flex-shrink: 0;
-}
-.tool-sync-panel p {
-  margin: 0.6rem 0;
-}
-.tool-sync-warning {
-  color: #9a5700;
-}
-.tool-sync-record {
-  border-top: 1px solid var(--bubblepilot-line, #ddd);
-  padding-block: 0.75rem;
-}
-.tool-sync-record small,
-.tool-sync-record code {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
+@media (max-width: 460px) {
+  .segments {
+    grid-auto-flow: row;
+  }
+  .action-line .button {
+    width: 100%;
+  }
 }
 </style>

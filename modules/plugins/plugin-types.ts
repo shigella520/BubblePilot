@@ -10,8 +10,53 @@ export const pluginLimits = {
   timeoutMs: 30_000,
   tools: 100,
   catalogueCharacters: 64000,
-  plugins: 10,
+  plugins: 16,
 } as const;
+const noControlChars = (value: string) =>
+  ![...value].some((char) => {
+    const code = char.charCodeAt(0);
+    return code < 32 || code === 127;
+  });
+export const pluginInstanceNameSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
+export const pluginDisplayNameSchema = z
+  .union([
+    z
+      .string()
+      .trim()
+      .max(80)
+      .refine(noControlChars, "展示名不能包含换行或控制字符"),
+    z.null(),
+  ])
+  .transform((value) => (value && value.length > 0 ? value : null));
+export const pluginInstanceNoteSchema = z
+  .union([
+    z
+      .string()
+      .trim()
+      .max(200)
+      .refine(noControlChars, "用途备注不能包含换行或控制字符"),
+    z.null(),
+  ])
+  .transform((value) => (value && value.length > 0 ? value : null));
+export function pluginModelLabel(
+  plugin: Pick<InstalledPlugin, "name" | "displayName" | "instanceNote">,
+): string | null {
+  const display = plugin.displayName?.trim() || "";
+  const note = plugin.instanceNote?.trim() || "";
+  if (!display && !note) return null;
+  if (display && note) return `${display}（${note}）`;
+  if (display) return display;
+  return `${plugin.name}（${note}）`;
+}
+export function pluginToolDescriptionPrefix(
+  plugin: Pick<InstalledPlugin, "name" | "displayName" | "instanceNote">,
+): string {
+  const label = pluginModelLabel(plugin);
+  return label ? `[${label}] ` : `${plugin.name}: `;
+}
 export const pluginRuntimeSettingsSchema = z
   .object({
     catalogueCharacters: z.number().int().min(8000).max(256000),
@@ -135,6 +180,9 @@ export function toolRiskTier(
 export interface InstalledPlugin {
   id: string;
   name: string;
+  packageName?: string;
+  displayName?: string | null;
+  instanceNote?: string | null;
   enabled: boolean;
   version: number;
   revision: string;

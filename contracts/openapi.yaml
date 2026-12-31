@@ -4128,7 +4128,7 @@ paths:
     get:
       operationId: getApiVPlugins
       summary: List installed plugins with configuration overview
-      description: Administrator authentication required; mutations and connection tests also require sensitive verification. Includes description metadata and safe summary counts for enabled tools, skills, declared servers, current active workflow references, and last tool synchronization state. Counts are configuration data, not live health. No connection credentials are returned. See plugin contract in doc/接口与配置契约.md.
+      description: Administrator authentication required; mutations and connection tests also require sensitive verification. Returns multi-instance metadata (`name`, `package_name`, `display_name`, `instance_note`), description metadata, and safe summary counts for enabled tools, skills, declared servers, current active workflow references, and last tool synchronization state. Counts are configuration data, not live health. No connection credentials are returned. See plugin contract in doc/接口与配置契约.md.
       responses:
         "200":
           description: Operation result in data envelope
@@ -4198,7 +4198,7 @@ paths:
     post:
       operationId: postApiVPluginsImportsIdInspect
       summary: Declarative plugin post
-      description: Administrator authentication required; mutations and connection tests also require sensitive verification. See plugin contract in doc/接口与配置契约.md.
+      description: Administrator authentication required; returns package metadata, skills, servers, and `matchingInstances` sharing the same `package_name`. See plugin contract in doc/接口与配置契约.md.
       requestBody:
         required: true
         content:
@@ -4215,6 +4215,137 @@ paths:
           description: Permission or sensitive verification required
         "409":
           description: Version conflict, dependency unavailable or approval changed
+  /api/v1/plugins/packages:
+    get:
+      operationId: getApiVPluginsPackages
+      summary: List installed plugin packages with their child instances
+      description: Administrator authentication required. Returns each installed plugin package (active version, source, metadata) grouped with its configured instances and safe summary counts. No connection credentials are returned.
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Permission required
+  /api/v1/plugins/packages/{packageName}:
+    parameters:
+      - in: path
+        name: packageName
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getApiVPluginsPackagesPackageName
+      summary: Get installed plugin package detail, version history, and instances
+      description: Administrator authentication required. Returns package manifest, skills, declared MCP servers, version history, and configured instances.
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Permission required
+        "404":
+          description: Package not found
+    delete:
+      operationId: deleteApiVPluginsPackagesPackageName
+      summary: Uninstall a plugin package that has no remaining instances
+      description: Administrator authentication with sensitive verification required. Rejects with 409 when any instance still references the package.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Package not found
+        "409":
+          description: Version conflict or package still has instances
+  /api/v1/plugins/packages/{packageName}/instances:
+    parameters:
+      - in: path
+        name: packageName
+        required: true
+        schema: { type: string }
+    post:
+      operationId: postApiVPluginsPackagesPackageNameInstances
+      summary: Create a new configured plugin instance directly from an installed package
+      description: Administrator authentication with sensitive verification required. Creates an independent instance with custom instanceName, displayName, instanceNote, connections, and approved tools against the package's active version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "400":
+          description: Invalid instance configuration
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Package not found
+        "409":
+          description: Instance name conflict or tool contract changed
+  /api/v1/plugins/packages/{packageName}/rollback:
+    parameters:
+      - in: path
+        name: packageName
+        required: true
+        schema: { type: string }
+    post:
+      operationId: postApiVPluginsPackagesPackageNameRollback
+      summary: Roll back a plugin package to a previous version and sync compatible instances
+      description: Administrator authentication with sensitive verification required. Updates the package active version and propagates it to all compatible child instances.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "404":
+          description: Package or version not found
+        "409":
+          description: Version conflict
+  /api/v1/plugins/imports/{id}/install-package:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: postApiVPluginsImportsIdInstallPackage
+      summary: Install or upgrade a plugin package and sync all compatible instances
+      description: Administrator authentication with sensitive verification required. Installs or upgrades the package version in plugin_packages and automatically propagates compatible upgrades to all child instances, reporting syncedInstances and pendingInstances.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Operation result in data envelope
+        "400":
+          description: Invalid or incompatible package
+        "401":
+          description: Administrator authentication required
+        "403":
+          description: Sensitive verification required
+        "409":
+          description: Version conflict
   /api/v1/plugins/imports/{id}/install:
     parameters:
       - in: path
@@ -4224,7 +4355,7 @@ paths:
     post:
       operationId: postApiVPluginsImportsIdInstall
       summary: Declarative plugin post
-      description: Administrator authentication required; mutations and connection tests also require sensitive verification. See plugin contract in doc/接口与配置契约.md.
+      description: Administrator authentication required with sensitive verification. Supports `installMode` (`create` or `upgrade`), `targetPluginId`, custom `instanceName`, `displayName`, and `instanceNote` for multi-instance plugin installation. See plugin contract in doc/接口与配置契约.md.
       requestBody:
         required: true
         content:
@@ -4286,7 +4417,7 @@ paths:
     put:
       operationId: putApiVPluginsId
       summary: Declarative plugin put
-      description: Administrator authentication required; mutations and connection tests also require sensitive verification. See plugin contract in doc/接口与配置契约.md.
+      description: Administrator authentication required with sensitive verification. Supports toggling `enabled`, rolling back `revision`, and updating instance metadata (`name`, `displayName`, `instanceNote`) with optimistic locking (`expectedVersion`). See plugin contract in doc/接口与配置契约.md.
       requestBody:
         required: true
         content:

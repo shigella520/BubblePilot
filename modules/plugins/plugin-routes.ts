@@ -8,7 +8,10 @@ import {
 import {
   connectionSchema,
   importSchema,
+  pluginDisplayNameSchema,
   pluginError,
+  pluginInstanceNameSchema,
+  pluginInstanceNoteSchema,
   pluginLimits,
   pluginRuntimeSettingsSchema,
   toolRiskTierSchema,
@@ -16,17 +19,53 @@ import {
 
 const connections = z.record(z.string(), connectionSchema);
 const pluginIdParamsSchema = z.object({ id: z.string().uuid() });
+const pluginPackageNameParamsSchema = z.object({
+  packageName: pluginInstanceNameSchema,
+});
 const pluginInspectBodySchema = z.object({ directory: z.string() });
+const pluginInstallPackageBodySchema = z
+  .object({
+    directory: z.string(),
+    expectedVersion: z.number().int().positive().optional(),
+  })
+  .strict();
+const pluginPackageRollbackBodySchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    hash: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+const pluginPackageUninstallBodySchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+  })
+  .strict();
+const pluginCreateInstanceBodySchema = z
+  .object({
+    instanceName: pluginInstanceNameSchema,
+    displayName: pluginDisplayNameSchema.optional(),
+    instanceNote: pluginInstanceNoteSchema.optional(),
+    connections,
+    approved: z.array(z.string()),
+  })
+  .strict();
 const pluginConnectionTestBodySchema = z.object({
   connections,
   pluginId: z.string().uuid().optional(),
 });
-const pluginInstallBodySchema = z.object({
-  directory: z.string(),
-  connections,
-  approved: z.array(z.string()),
-  expectedVersion: z.number().int().positive().optional(),
-});
+const pluginInstallBodySchema = z
+  .object({
+    directory: z.string(),
+    connections,
+    approved: z.array(z.string()),
+    expectedVersion: z.number().int().positive().optional(),
+    installMode: z.enum(["create", "upgrade"]).optional(),
+    targetPluginId: z.string().uuid().optional(),
+    instanceName: pluginInstanceNameSchema.optional(),
+    displayName: pluginDisplayNameSchema.optional(),
+    instanceNote: pluginInstanceNoteSchema.optional(),
+  })
+  .strict();
 const pluginContentQuerySchema = z.object({ file: z.string() });
 const pluginUpdateBodySchema = z
   .object({
@@ -36,6 +75,9 @@ const pluginUpdateBodySchema = z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    name: pluginInstanceNameSchema.optional(),
+    displayName: pluginDisplayNameSchema.optional(),
+    instanceNote: pluginInstanceNoteSchema.optional(),
   })
   .strict();
 const pluginConfigureBodySchema = z
@@ -50,6 +92,7 @@ const pluginConfigureBodySchema = z
     toolOrdering: z.record(z.string(), z.enum(["chat", "none"])).optional(),
     // `server/tool` -> administrator override of tool risk tier.
     toolRiskOverrides: z.record(z.string(), toolRiskTierSchema).optional(),
+    adoptPackageRevision: z.boolean().optional(),
   })
   .strict();
 const pluginUninstallBodySchema = z.object({
@@ -90,6 +133,77 @@ export function registerPluginRoutes(
     }),
   });
   kit.route({
+    method: "get",
+    url: "/api/v1/plugins/packages",
+    access: "admin",
+    handler: async () => ({
+      data: await service.listPackages(),
+    }),
+  });
+  kit.route({
+    method: "get",
+    url: "/api/v1/plugins/packages/:packageName",
+    access: "admin",
+    schema: { params: pluginPackageNameParamsSchema },
+    handler: async (r) => ({
+      data: await service.packageDetail(r.params.packageName),
+    }),
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/packages/:packageName/instances",
+    access: "sensitive",
+    audit: { action: "plugin.install", targetType: "plugin" },
+    schema: {
+      params: pluginPackageNameParamsSchema,
+      body: pluginCreateInstanceBodySchema,
+    },
+    handler: async (r) => ({
+      data: await service.createInstanceFromPackage(r.params.packageName, {
+        instanceName: r.body.instanceName,
+        ...(r.body.displayName !== undefined
+          ? { displayName: r.body.displayName }
+          : {}),
+        ...(r.body.instanceNote !== undefined
+          ? { instanceNote: r.body.instanceNote }
+          : {}),
+        connections: r.body.connections,
+        approved: r.body.approved,
+      }),
+    }),
+  });
+  kit.route({
+    method: "post",
+    url: "/api/v1/plugins/packages/:packageName/rollback",
+    access: "sensitive",
+    audit: { action: "plugin.package.rollback", targetType: "plugin-package" },
+    schema: {
+      params: pluginPackageNameParamsSchema,
+      body: pluginPackageRollbackBodySchema,
+    },
+    handler: async (r) => ({
+      data: await service.rollbackPackage(
+        r.params.packageName,
+        r.body.expectedVersion,
+        r.body.hash,
+      ),
+    }),
+  });
+  kit.route({
+    method: "delete",
+    url: "/api/v1/plugins/packages/:packageName",
+    access: "sensitive",
+    audit: { action: "plugin.package.uninstall", targetType: "plugin-package" },
+    schema: {
+      params: pluginPackageNameParamsSchema,
+      body: pluginPackageUninstallBodySchema,
+    },
+    handler: async (r) => {
+      await service.removePackage(r.params.packageName, r.body.expectedVersion);
+      return { data: { deleted: true } };
+    },
+  });
+  kit.route({
     method: "post",
     url: "/api/v1/plugins/imports",
     access: "sensitive",
@@ -125,11 +239,17 @@ export function registerPluginRoutes(
     schema: { params: pluginIdParamsSchema, body: pluginInspectBodySchema },
     handler: async (r) => {
       const pkg = await service.inspect(r.params.id, r.body.directory);
+      const [existingPackage, matchingInstances] = await Promise.all([
+        service.existingPackageSummary(pkg.name),
+        service.listByPackageName(pkg.name),
+      ]);
       return {
         data: {
           ...pkg,
           files: undefined,
           skills: pkg.skills.map((s) => ({ ...s, body: pkg.files[s.file] })),
+          existingPackage,
+          matchingInstances,
         },
       };
     },
@@ -160,6 +280,23 @@ export function registerPluginRoutes(
   });
   kit.route({
     method: "post",
+    url: "/api/v1/plugins/imports/:id/install-package",
+    access: "sensitive",
+    audit: { action: "plugin.package.install", targetType: "plugin-package" },
+    schema: {
+      params: pluginIdParamsSchema,
+      body: pluginInstallPackageBodySchema,
+    },
+    handler: async (r) => ({
+      data: await service.installPackage(
+        r.params.id,
+        r.body.directory,
+        r.body.expectedVersion,
+      ),
+    }),
+  });
+  kit.route({
+    method: "post",
     url: "/api/v1/plugins/imports/:id/install",
     access: "sensitive",
     audit: { action: "plugin.install", targetType: "plugin" },
@@ -171,6 +308,23 @@ export function registerPluginRoutes(
         r.body.connections,
         r.body.approved,
         r.body.expectedVersion,
+        {
+          ...(r.body.installMode !== undefined
+            ? { installMode: r.body.installMode }
+            : {}),
+          ...(r.body.targetPluginId !== undefined
+            ? { targetPluginId: r.body.targetPluginId }
+            : {}),
+          ...(r.body.instanceName !== undefined
+            ? { instanceName: r.body.instanceName }
+            : {}),
+          ...(r.body.displayName !== undefined
+            ? { displayName: r.body.displayName }
+            : {}),
+          ...(r.body.instanceNote !== undefined
+            ? { instanceNote: r.body.instanceNote }
+            : {}),
+        },
       ),
     }),
   });
@@ -224,6 +378,13 @@ export function registerPluginRoutes(
       data: await service.mutate(r.params.id, r.body.expectedVersion, {
         ...(r.body.enabled !== undefined ? { enabled: r.body.enabled } : {}),
         ...(r.body.revision ? { revision: r.body.revision } : {}),
+        ...(r.body.name !== undefined ? { name: r.body.name } : {}),
+        ...(r.body.displayName !== undefined
+          ? { displayName: r.body.displayName }
+          : {}),
+        ...(r.body.instanceNote !== undefined
+          ? { instanceNote: r.body.instanceNote }
+          : {}),
       }),
     }),
   });
@@ -244,6 +405,7 @@ export function registerPluginRoutes(
         r.body.autoSyncTools,
         r.body.toolOrdering,
         r.body.toolRiskOverrides,
+        r.body.adoptPackageRevision,
       ),
     }),
   });

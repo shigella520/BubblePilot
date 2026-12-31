@@ -5,7 +5,9 @@ import { PluginStorage } from "../modules/plugins/plugin-storage.js";
 import { PluginSession } from "../modules/plugins/plugin-session.js";
 import { AgentToolRegistry } from "../modules/ai/agent-tool-registry.js";
 import {
+  pluginModelLabel,
   pluginRuntimeSettingsSchema,
+  pluginToolDescriptionPrefix,
   type InstalledPlugin,
 } from "../modules/plugins/plugin-types.js";
 const plugin: InstalledPlugin = {
@@ -119,6 +121,53 @@ describe("plugin catalogue resource budget", () => {
     } finally {
       await service.close();
     }
+  });
+  it("isolates multi-instance tool names by plugin UUID and formats model labels without disturbing single-instance defaults", () => {
+    const gz: InstalledPlugin = {
+      ...structuredClone(plugin),
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "moviepilot-guangzhou",
+      packageName: "bubblepilot-moviepilot",
+      displayName: "广州家里 MP",
+      instanceNote: "广州自用",
+    };
+    const sg: InstalledPlugin = {
+      ...structuredClone(plugin),
+      id: "22222222-2222-4222-8222-222222222222",
+      name: "moviepilot-shaoguan",
+      packageName: "bubblepilot-moviepilot",
+      displayName: "韶关家里 MP",
+      instanceNote: "妈妈用",
+    };
+    // Single instance with no displayName/instanceNote preserves legacy prefix byte-for-byte.
+    expect(pluginModelLabel(plugin)).toBeNull();
+    expect(pluginToolDescriptionPrefix(plugin)).toBe("fictional: ");
+    expect(pluginToolDescriptionPrefix(gz)).toBe("[广州家里 MP（广州自用）] ");
+    expect(pluginToolDescriptionPrefix(sg)).toBe("[韶关家里 MP（妈妈用）] ");
+
+    const session = new PluginSession({} as PluginService, [plugin, gz, sg]);
+    const registry = new AgentToolRegistry();
+    session.register(registry);
+    const extTools = registry
+      .definitions()
+      .filter((t) => t.name.startsWith("ext_"));
+    expect(extTools).toHaveLength(3);
+    expect(new Set(extTools.map((t) => t.name)).size).toBe(3);
+    expect(extTools.map((t) => t.description)).toEqual([
+      "fictional: Find public pages",
+      "[广州家里 MP（广州自用）] Find public pages",
+      "[韶关家里 MP（妈妈用）] Find public pages",
+    ]);
+    const catalogue = session.catalogue();
+    expect(catalogue.find((c) => c.plugin === "fictional")).not.toHaveProperty(
+      "instanceLabel",
+    );
+    expect(
+      catalogue.find((c) => c.plugin === "moviepilot-guangzhou"),
+    ).toMatchObject({ instanceLabel: "广州家里 MP（广州自用）" });
+    expect(
+      catalogue.find((c) => c.plugin === "moviepilot-shaoguan"),
+    ).toMatchObject({ instanceLabel: "韶关家里 MP（妈妈用）" });
   });
   it("bounds configuration without coercing or accepting fractional sizes", () => {
     for (const value of [7999, 256001, 64000.5, "64000"])

@@ -46,6 +46,12 @@ const messages: Record<string, string> = {
   PLUGIN_UNSAFE_PATH: "包内存在不安全路径，已拒绝导入。",
   PLUGIN_SYMLINK_DENIED: "包内包含符号链接，已拒绝导入。",
   PLUGIN_UNSAFE_ARCHIVE_ENTRY: "ZIP 包含不支持的文件类型，已拒绝导入。",
+  PLUGIN_NAME_CONFLICT: "该实例标识已被其他已安装插件占用，请换一个唯一标识。",
+  PLUGIN_PACKAGE_MISMATCH: "所选目标实例与当前导入插件包不匹配，无法直接升级。",
+  PLUGIN_PACKAGE_NOT_FOUND: "未找到对应的插件包，请刷新后重试。",
+  PLUGIN_PACKAGE_HAS_INSTANCES:
+    "该插件包下仍有已配置的实例，请先卸载全部实例后再卸载插件包。",
+  PLUGIN_VERSION_NOT_FOUND: "未找到所选的历史包版本。",
 };
 export function pluginErrorMessage(cause: unknown): string {
   const code =

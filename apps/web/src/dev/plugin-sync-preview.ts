@@ -13,7 +13,9 @@ const tool = {
 };
 const plugin = {
   id: "fictional-plugin",
-  name: "示例网页插件",
+  name: "fictional-web",
+  display_name: "示例网页插件",
+  instance_note: "",
   enabled: true,
   version: 2,
   revision: "fictional-revision",
@@ -35,11 +37,23 @@ const plugin = {
     lastSyncStatus: "review",
   },
   source: { type: "zip" },
-  package: { name: "示例网页插件", version: "1.0.0", skills: [], servers: [] },
+  package: {
+    name: "fictional-web",
+    version: "1.0.0",
+    skills: [],
+    servers: [{ name: "demo", url: "https://example.test/mcp", headers: {} }],
+  },
   config: {
     autoSyncTools: false,
     tools: [tool],
-    connections: {},
+    connections: {
+      demo: {
+        url: "https://example.test/mcp",
+        auth: "none",
+        header: "X-Api-Key",
+        allowPrivate: false,
+      },
+    },
     disabledSkills: [],
     disabledTools: [],
   },
@@ -79,7 +93,8 @@ const samples = [
   {
     ...plugin,
     id: "fictional-sandbox",
-    name: "示例沙箱工具",
+    name: "fictional-sandbox",
+    display_name: "示例沙箱工具",
     metadata: {
       description: "执行代码、分析聊天附件，绘制图片并将处理结果作为文件回复。",
       skills: 1,
@@ -100,6 +115,7 @@ const samples = [
   {
     ...plugin,
     id: "fictional-long",
+    display_name: "",
     name: "fictional-research-and-document-processing-with-an-extremely-long-plugin-name",
     metadata: {
       description: "这是用于布局验证的长简介。".repeat(20),
@@ -122,7 +138,8 @@ const samples = [
   {
     ...plugin,
     id: "fictional-disabled",
-    name: "示例文件整理",
+    name: "fictional-disabled",
+    display_name: "示例文件整理",
     enabled: false,
     metadata: { description: "整理资料并生成摘要。", skills: 1, servers: 1 },
     pending_review: [],
@@ -140,7 +157,8 @@ const samples = [
   {
     ...plugin,
     id: "fictional-skill",
-    name: "示例写作指引",
+    name: "fictional-skill",
+    display_name: "示例写作指引",
     metadata: { description: "", skills: 2, servers: 0 },
     pending_review: [],
     summary: {
@@ -158,12 +176,55 @@ const samples = [
   {
     ...plugin,
     id: "fictional-legacy",
-    name: "统计暂未提供的插件",
+    name: "fictional-legacy",
+    display_name: "统计暂未提供的插件",
     pending_review: [],
     summary: undefined,
   },
 ];
-const listed = cardPreview ? samples : [plugin];
+const media = ["广州", "韶关"].map((city, index) => ({
+  ...plugin,
+  id: `fictional-media-${index}`,
+  name: `demo-media-${index}`,
+  display_name: `${city}家里 MP`,
+  instance_note: index ? "家庭媒体库" : "个人订阅",
+  enabled: !index,
+  pending_review: index ? plugin.pending_review : [],
+  outdated: !!index,
+  package_version: index ? "0.9.0" : plugin.package_version,
+}));
+const listed = cardPreview ? [...media, ...samples] : [plugin];
+function previewPackage(packageName: string, instances: typeof listed) {
+  const item = instances[0] ?? plugin;
+  return {
+    packageName,
+    instances,
+    source: item.source,
+    activeHash: item.revision,
+    activeVersion: plugin.package_version,
+    metadata: item.metadata,
+    version: 1,
+    package: {
+      ...item.package,
+      name: packageName,
+      description: item.metadata.description,
+    },
+    versions: [
+      {
+        hash: item.revision,
+        packageVersion: plugin.package_version,
+        createdAt: plugin.toolSyncLastCheck,
+      },
+    ],
+  };
+}
+const packages = cardPreview
+  ? [
+      previewPackage("bubblepilot-moviepilot", media),
+      previewPackage("fictional-empty", []),
+      ...samples.map((item) => previewPackage(item.name, [item])),
+    ]
+  : [previewPackage(plugin.name, [plugin])];
 window.fetch = (input, init) => {
   const path = new URL(
     typeof input === "string"
@@ -181,6 +242,13 @@ window.fetch = (input, init) => {
       sensitiveUntil: new Date(Date.now() + 3600000).toISOString(),
     };
   else if (path === "/api/v1/plugins") data = listed;
+  else if (path === "/api/v1/workflows") data = [];
+  else if (path === "/api/v1/plugins/packages") data = packages;
+  else if (path === "/api/v1/plugins/connections/test") data = [tool];
+  else if (path.startsWith("/api/v1/plugins/packages/") && !init?.method)
+    data = packages.find(
+      (pkg) => path === `/api/v1/plugins/packages/${pkg.packageName}`,
+    );
   else if (path === "/api/v1/settings/plugins")
     data = {
       catalogueCharacters: 64000,
@@ -192,9 +260,16 @@ window.fetch = (input, init) => {
     const selected = listed.find((p) => path === `/api/v1/plugins/${p.id}`)!;
     data = {
       ...selected,
+      displayName: selected.display_name,
+      instanceNote: selected.instance_note,
+      packageActiveVersion: plugin.package_version,
+      latestPackageServers: plugin.package.servers,
       package: {
         ...plugin.package,
-        name: selected.name,
+        version: selected.package_version,
+        name: media.some((p) => p.id === selected.id)
+          ? "bubblepilot-moviepilot"
+          : selected.name,
         description: selected.metadata.description,
       },
     };
@@ -216,7 +291,7 @@ window.fetch = (input, init) => {
       );
     plugin.config.autoSyncTools = body.autoSyncTools;
     plugin.version++;
-    data = plugin;
+    data = { ...plugin, displayName: plugin.display_name };
   } else
     return Promise.resolve(
       new Response(JSON.stringify({ error: { code: "PREVIEW_ONLY" } }), {

@@ -28,17 +28,21 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
     mock = await startMockMcp();
   });
   afterAll(async () => {
-    if (pluginId) {
-      await service.pool.query(
-        "DELETE FROM plugin_imports WHERE installed_plugin_id=$1",
-        [pluginId],
-      );
-      await service.pool.query(
-        "DELETE FROM plugin_versions WHERE plugin_id=$1",
-        [pluginId],
-      );
-      await service.pool.query("DELETE FROM plugins WHERE id=$1", [pluginId]);
-    }
+    await service.pool.query(
+      "DELETE FROM plugin_imports WHERE installed_package_name=$1 OR installed_plugin_id=$2",
+      [name, pluginId ?? null],
+    );
+    await service.pool.query(
+      "DELETE FROM plugin_versions WHERE plugin_id IN (SELECT id FROM plugins WHERE package_name=$1)",
+      [name],
+    );
+    await service.pool.query("DELETE FROM plugins WHERE package_name=$1", [
+      name,
+    ]);
+    await service.pool.query(
+      "DELETE FROM plugin_packages WHERE package_name=$1",
+      [name],
+    );
     await mock.close();
     await service.close();
     await rm(root, { recursive: true, force: true });
@@ -419,5 +423,98 @@ describe.runIf(url)("plugin lifecycle and isolated runtime", () => {
       toolOrdering: { "test/lookup": "chat" },
     });
     await service.mutate(pluginId, upgraded.version, { revision });
+  });
+  it("manages independent instances under one package, propagates package upgrades/rollbacks, and supports lossless rename", async () => {
+    const tools = await service.discover(connection());
+    const approved = tools.map(
+      (t) => `${t.server}/${t.definition.name}#${t.hash}`,
+    );
+    // 1. Create a second instance directly from the already-installed package without re-importing.
+    const secondName = `${name}-branch-b`;
+    const second = await service.createInstanceFromPackage(name, {
+      instanceName: secondName,
+      displayName: "虚构分部 B",
+      instanceNote: "分部专用",
+      connections: connection(),
+      approved,
+    });
+    expect(second.packageName).toBe(name);
+    expect(second.name).toBe(secondName);
+    expect(second.displayName).toBe("虚构分部 B");
+    expect(second.instanceNote).toBe("分部专用");
+
+    // Duplicate instance name is rejected cleanly with 409.
+    await expect(
+      service.createInstanceFromPackage(name, {
+        instanceName: secondName,
+        connections: connection(),
+        approved,
+      }),
+    ).rejects.toMatchObject({ code: "PLUGIN_NAME_CONFLICT", statusCode: 409 });
+
+    // 2. Rename the original instance inline without breaking versions or config.
+    const renamedFirst = `${name}-branch-a`;
+    const firstBefore = await service.get(pluginId);
+    const renamed = await service.mutate(pluginId, firstBefore.version, {
+      name: renamedFirst,
+      displayName: "虚构分部 A",
+      instanceNote: "主站专用",
+    });
+    expect(renamed.name).toBe(renamedFirst);
+    expect(renamed.packageName).toBe(name);
+    expect(renamed.displayName).toBe("虚构分部 A");
+    expect(renamed.instanceNote).toBe("主站专用");
+
+    // Renaming to an existing instance name is rejected with 409.
+    await expect(
+      service.mutate(pluginId, renamed.version, { name: secondName }),
+    ).rejects.toMatchObject({ code: "PLUGIN_NAME_CONFLICT", statusCode: 409 });
+
+    // 3. Package-level upgrade to 5.0.0 automatically propagates to BOTH instances.
+    const pkgBefore = await service.packageDetail(name);
+    expect(pkgBefore.instances).toHaveLength(2);
+    const upgradeTask = await stage("5.0.0");
+    const upgradeOutcome = await service.installPackage(
+      upgradeTask,
+      ".",
+      pkgBefore.version,
+    );
+    expect(upgradeOutcome.package.activeVersion).toBe("5.0.0");
+    expect(upgradeOutcome.syncedInstances).toHaveLength(2);
+    expect(upgradeOutcome.pendingInstances).toHaveLength(0);
+    expect((await service.get(pluginId)).package.version).toBe("5.0.0");
+    expect((await service.get(second.id)).package.version).toBe("5.0.0");
+
+    // 4. Package-level rollback reverts BOTH instances together.
+    const rolled = await service.rollbackPackage(
+      name,
+      upgradeOutcome.package.version,
+      revision,
+    );
+    expect(rolled.package.activeVersion).toBe("1.0.0");
+    expect(rolled.syncedInstances).toHaveLength(2);
+    expect((await service.get(pluginId)).package.version).toBe("1.0.0");
+    expect((await service.get(second.id)).package.version).toBe("1.0.0");
+
+    // 5. Package cannot be uninstalled while instances remain; removing second instance
+    // keeps the shared package storage intact for the first instance.
+    await expect(
+      service.removePackage(name, rolled.package.version),
+    ).rejects.toMatchObject({
+      code: "PLUGIN_PACKAGE_HAS_INSTANCES",
+      statusCode: 409,
+    });
+    const secondLatest = await service.get(second.id);
+    await service.remove(second.id, secondLatest.version);
+    await service.collect();
+    expect((await service.get(pluginId)).package.version).toBe("1.0.0");
+
+    // Restore original instance name for clean teardown.
+    const firstNow = await service.get(pluginId);
+    await service.mutate(pluginId, firstNow.version, {
+      name,
+      displayName: null,
+      instanceNote: null,
+    });
   });
 });

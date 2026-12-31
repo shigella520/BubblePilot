@@ -1760,6 +1760,43 @@ export interface paths {
       response: void;
     };
   };
+  "/api/v1/plugins/packages": {
+    get: {
+      response: void;
+    };
+  };
+  "/api/v1/plugins/packages/{packageName}": {
+    get: {
+      params: { packageName: string };
+      response: void;
+    };
+    delete: {
+      params: { packageName: string };
+      body: Record<string, unknown>;
+      response: void;
+    };
+  };
+  "/api/v1/plugins/packages/{packageName}/instances": {
+    post: {
+      params: { packageName: string };
+      body: Record<string, unknown>;
+      response: void;
+    };
+  };
+  "/api/v1/plugins/packages/{packageName}/rollback": {
+    post: {
+      params: { packageName: string };
+      body: Record<string, unknown>;
+      response: void;
+    };
+  };
+  "/api/v1/plugins/imports/{id}/install-package": {
+    post: {
+      params: { id: string };
+      body: Record<string, unknown>;
+      response: void;
+    };
+  };
   "/api/v1/plugins/imports/{id}/install": {
     post: {
       params: { id: string };

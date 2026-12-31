@@ -17,7 +17,7 @@ import { pluginCatalogueUsage } from "./plugin-catalogue.js";
 import type { TrustedHostsProvider } from "../shared/network-settings.js";
 import { pluginImportErrorCode } from "./plugin-import-error.js";
 import { randomUUID } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { Pool } from "pg";
 import { createKysely, type Database } from "../shared/kysely.js";
 import { SettingsCipher } from "../shared/settings-cipher.js";
@@ -45,6 +45,9 @@ import {
 interface PluginListRow {
   id: string;
   name: string;
+  package_name: string;
+  display_name: string | null;
+  instance_note: string | null;
   enabled: boolean;
   version: number;
   revision: string;
@@ -138,6 +141,12 @@ export class PluginService {
     const rows = await this.db
       .selectFrom("plugin_versions")
       .select("hash")
+      .union(this.db.selectFrom("plugin_package_versions").select("hash"))
+      .union(
+        this.db
+          .selectFrom("plugin_packages")
+          .select(sql<string>`active_hash`.as("hash")),
+      )
       .union(
         this.db
           .selectFrom("plugin_imports")
@@ -230,6 +239,7 @@ export class PluginService {
         "package_hash",
         "error_code",
         "installed_plugin_id",
+        "installed_package_name",
       ])
       .where("id", "=", id)
       .executeTakeFirst();
@@ -253,6 +263,9 @@ export class PluginService {
       .select([
         "p.id",
         "p.name",
+        "p.package_name",
+        "p.display_name",
+        "p.instance_note",
         "p.enabled",
         "p.version",
         "p.revision",
@@ -310,6 +323,178 @@ export class PluginService {
       };
     });
   }
+  async existingPackageSummary(packageName: string) {
+    const row = await this.db
+      .selectFrom("plugin_packages")
+      .select([
+        "package_name",
+        "active_hash",
+        "active_version",
+        "version",
+        "source",
+        "metadata",
+      ])
+      .where("package_name", "=", packageName)
+      .executeTakeFirst();
+    if (!row) return null;
+    const instances = await this.listByPackageName(packageName);
+    return {
+      packageName: row.package_name,
+      activeHash: row.active_hash,
+      activeVersion: row.active_version,
+      version: row.version,
+      source: (row.source ?? {}) as Record<string, unknown>,
+      metadata: (row.metadata ?? {}) as Record<string, unknown>,
+      instanceCount: instances.length,
+    };
+  }
+  async listPackages() {
+    const [packages, versionCounts, instances] = await Promise.all([
+      this.db
+        .selectFrom("plugin_packages")
+        .select([
+          "package_name",
+          "active_hash",
+          "active_version",
+          "source",
+          "metadata",
+          "version",
+          "created_at",
+          "updated_at",
+        ])
+        .orderBy("package_name")
+        .execute(),
+      this.db
+        .selectFrom("plugin_package_versions")
+        .select([
+          "package_name",
+          sql<number>`count(*)::int`.as("version_count"),
+        ])
+        .groupBy("package_name")
+        .execute(),
+      this.list(),
+    ]);
+    const countMap = new Map(
+      versionCounts.map((row) => [row.package_name, row.version_count]),
+    );
+    const byPackage = new Map<string, typeof instances>();
+    for (const inst of instances) {
+      const group = byPackage.get(inst.package_name) ?? [];
+      group.push(inst);
+      byPackage.set(inst.package_name, group);
+    }
+    return packages.map((pkg) => ({
+      packageName: pkg.package_name,
+      activeHash: pkg.active_hash,
+      activeVersion: pkg.active_version,
+      source: (pkg.source ?? {}) as Record<string, unknown>,
+      metadata: pkg.metadata ?? {},
+      version: pkg.version,
+      versionCount: countMap.get(pkg.package_name) ?? 1,
+      createdAt: pkg.created_at.toISOString(),
+      updatedAt: pkg.updated_at.toISOString(),
+      instances: (byPackage.get(pkg.package_name) ?? []).map((inst) => ({
+        ...inst,
+        outdated: inst.revision !== pkg.active_hash,
+      })),
+    }));
+  }
+  async packageDetail(packageName: string) {
+    const row = await this.db
+      .selectFrom("plugin_packages")
+      .select([
+        "package_name",
+        "active_hash",
+        "active_version",
+        "source",
+        "metadata",
+        "version",
+        "created_at",
+        "updated_at",
+      ])
+      .where("package_name", "=", packageName)
+      .executeTakeFirst();
+    if (!row) pluginError("PACKAGE_NOT_FOUND", 404);
+    const [versions, allInstances] = await Promise.all([
+      this.db
+        .selectFrom("plugin_package_versions")
+        .select(["hash", "package_version", "source", "metadata", "created_at"])
+        .where("package_name", "=", packageName)
+        .orderBy("created_at", "desc")
+        .execute(),
+      this.list(),
+    ]);
+    const parsed = parsePluginPackage(
+      (await this.storage.read(row.active_hash)).files,
+      ".",
+    );
+    const instances = allInstances
+      .filter((inst) => inst.package_name === packageName)
+      .map((inst) => ({
+        ...inst,
+        outdated: inst.revision !== row.active_hash,
+      }));
+    return {
+      packageName: row.package_name,
+      activeHash: row.active_hash,
+      activeVersion: row.active_version,
+      source: (row.source ?? {}) as Record<string, unknown>,
+      metadata: (row.metadata ?? {}) as {
+        description?: string;
+        skills?: number;
+        servers?: number;
+      },
+      version: row.version,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+      package: {
+        ...parsed,
+        files: undefined,
+        skills: parsed.skills.map((s) => ({
+          ...s,
+          body: parsed.files[s.file],
+        })),
+      },
+      versions: versions.map((v) => ({
+        hash: v.hash,
+        packageVersion: v.package_version,
+        source: (v.source ?? {}) as Record<string, unknown>,
+        metadata: (v.metadata ?? {}) as Record<string, unknown>,
+        createdAt: v.created_at.toISOString(),
+      })),
+      instances,
+    };
+  }
+  async listByPackageName(packageName: string) {
+    const rows = await this.db
+      .selectFrom("plugins as p")
+      .innerJoin("plugin_versions as v", (join) =>
+        join
+          .onRef("v.plugin_id", "=", "p.id")
+          .onRef("v.hash", "=", "p.revision"),
+      )
+      .select([
+        "p.id",
+        "p.name",
+        "p.package_name",
+        "p.display_name",
+        "p.instance_note",
+        "p.version",
+        "v.package_version",
+      ])
+      .where("p.package_name", "=", packageName)
+      .orderBy("p.name")
+      .execute();
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      packageName: row.package_name,
+      displayName: row.display_name,
+      instanceNote: row.instance_note,
+      version: row.version,
+      packageVersion: row.package_version,
+    }));
+  }
   private async installedByName(name: string): Promise<InstalledPlugin | null> {
     const row = await this.db
       .selectFrom("plugins")
@@ -329,6 +514,9 @@ export class PluginService {
       .select([
         "p.id",
         "p.name",
+        "p.package_name",
+        "p.display_name",
+        "p.instance_note",
         "p.enabled",
         "p.version",
         "p.revision",
@@ -341,6 +529,9 @@ export class PluginService {
       | {
           id: string;
           name: string;
+          package_name: string;
+          display_name: string | null;
+          instance_note: string | null;
           enabled: boolean;
           version: number;
           revision: string;
@@ -357,6 +548,9 @@ export class PluginService {
     return {
       id: p.id,
       name: p.name,
+      packageName: p.package_name,
+      displayName: p.display_name,
+      instanceNote: p.instance_note,
       enabled: p.enabled,
       version: p.version,
       revision: p.hash,
@@ -385,8 +579,28 @@ export class PluginService {
         sql<boolean>`(definition::text || COALESCE(draft_definition::text, '')) LIKE ${`%${id}%`}`,
       )
       .execute();
+    const pkgRow = await this.db
+      .selectFrom("plugin_packages")
+      .select(["active_hash", "active_version", "version"])
+      .where("package_name", "=", p.packageName ?? p.package.name)
+      .executeTakeFirst();
+    const latestPackage =
+      pkgRow && pkgRow.active_hash !== p.revision
+        ? parsePluginPackage(
+            (await this.storage.read(pkgRow.active_hash)).files,
+            ".",
+          )
+        : null;
     return {
       ...p,
+      packageActiveHash: pkgRow?.active_hash ?? p.revision,
+      packageActiveVersion: pkgRow?.active_version ?? p.package.version,
+      outdated: pkgRow ? pkgRow.active_hash !== p.revision : false,
+      ...(latestPackage
+        ? {
+            latestPackageServers: latestPackage.servers,
+          }
+        : {}),
       package: { ...p.package, files: undefined },
       config: {
         ...p.config,
@@ -427,21 +641,487 @@ export class PluginService {
     }
     return tools;
   }
+  private async upsertPackageInTrx(
+    trx: Transaction<Database>,
+    pkg: PluginPackage,
+    source: unknown,
+    options?: { expectedVersion?: number; strictExpectedVersion?: boolean },
+  ) {
+    const existingPkg = await trx
+      .selectFrom("plugin_packages")
+      .select(["package_name", "active_hash", "active_version", "version"])
+      .where("package_name", "=", pkg.name)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      existingPkg &&
+      options?.strictExpectedVersion &&
+      existingPkg.version !== options.expectedVersion
+    )
+      pluginError("CONFLICT", 409);
+    const existingVer = await trx
+      .selectFrom("plugin_package_versions")
+      .select("hash")
+      .where("package_name", "=", pkg.name)
+      .where("package_version", "=", pkg.version)
+      .executeTakeFirst();
+    if (existingVer && existingVer.hash !== pkg.hash)
+      pluginError("VERSION_CONTENT_CONFLICT", 409);
+    const metadataJson = JSON.stringify({
+      description: pkg.description,
+      skills: pkg.skills.length,
+      servers: pkg.servers.length,
+    });
+    const sourceJson = JSON.stringify(source ?? {});
+    if (!existingPkg) {
+      await trx
+        .insertInto("plugin_packages")
+        .values({
+          package_name: pkg.name,
+          active_hash: pkg.hash,
+          active_version: pkg.version,
+          source: sourceJson,
+          metadata: metadataJson,
+        })
+        .execute();
+    } else if (existingPkg.active_hash !== pkg.hash) {
+      await trx
+        .updateTable("plugin_packages")
+        .set({
+          active_hash: pkg.hash,
+          active_version: pkg.version,
+          source: sourceJson,
+          metadata: metadataJson,
+          version: sql`version + 1`,
+          updated_at: sql`now()`,
+        })
+        .where("package_name", "=", pkg.name)
+        .execute();
+    }
+    await trx
+      .insertInto("plugin_package_versions")
+      .values({
+        package_name: pkg.name,
+        hash: pkg.hash,
+        package_version: pkg.version,
+        source: sourceJson,
+        metadata: metadataJson,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+  }
+  private async propagatePackageToInstances(
+    trx: Transaction<Database>,
+    pkg: PluginPackage,
+    source: unknown,
+  ) {
+    const instances = await trx
+      .selectFrom("plugins")
+      .select(["id", "name", "display_name", "revision", "version"])
+      .where("package_name", "=", pkg.name)
+      .orderBy("name")
+      .forUpdate()
+      .execute();
+    const syncedInstances: Array<{
+      id: string;
+      name: string;
+      displayName: string | null;
+      previousRevision: string;
+      newRevision: string;
+    }> = [];
+    const pendingInstances: Array<{
+      id: string;
+      name: string;
+      displayName: string | null;
+      missingServers: string[];
+    }> = [];
+    const declaredServers = new Set(pkg.servers.map((s) => s.name));
+    const sourceJson = JSON.stringify(source ?? {});
+    for (const inst of instances) {
+      const currentVer = await trx
+        .selectFrom("plugin_versions")
+        .select(["encrypted_config", "metadata"])
+        .where("plugin_id", "=", inst.id)
+        .where("hash", "=", inst.revision)
+        .executeTakeFirst();
+      if (!currentVer) continue;
+      const currentConfig = JSON.parse(
+        this.cipher.decrypt(currentVer.encrypted_config),
+      ) as PluginConfiguration;
+      const missingServers = pkg.servers
+        .map((s) => s.name)
+        .filter((serverName) => !currentConfig.connections[serverName]);
+      if (missingServers.length > 0) {
+        pendingInstances.push({
+          id: inst.id,
+          name: inst.name,
+          displayName: inst.display_name,
+          missingServers,
+        });
+        continue;
+      }
+      if (inst.revision === pkg.hash) {
+        syncedInstances.push({
+          id: inst.id,
+          name: inst.name,
+          displayName: inst.display_name,
+          previousRevision: inst.revision,
+          newRevision: pkg.hash,
+        });
+        continue;
+      }
+      const keptConnections = Object.fromEntries(
+        Object.entries(currentConfig.connections).filter(([name]) =>
+          declaredServers.has(name),
+        ),
+      );
+      const keptTools = currentConfig.tools.filter((t) =>
+        declaredServers.has(t.server),
+      );
+      const keptToolKeys = new Set(
+        keptTools.map((t) => `${t.server}/${t.definition.name}`),
+      );
+      const nextConfig: PluginConfiguration = {
+        connections: keptConnections,
+        tools: keptTools,
+        disabledSkills: currentConfig.disabledSkills.filter((skillId) =>
+          pkg.skills.some((skill) => skill.id === skillId),
+        ),
+        disabledTools: currentConfig.disabledTools.filter((key) =>
+          keptToolKeys.has(key),
+        ),
+        ...(currentConfig.autoSyncTools !== undefined
+          ? { autoSyncTools: currentConfig.autoSyncTools }
+          : {}),
+        ...orderingFor(keptTools, currentConfig.toolOrdering),
+        ...riskOverridesFor(keptTools, currentConfig.toolRiskOverrides),
+      };
+      const prevMeta = (currentVer.metadata ?? {}) as Record<string, unknown>;
+      const nextMeta = {
+        ...(prevMeta.pendingReview
+          ? { pendingReview: prevMeta.pendingReview }
+          : {}),
+        ...(prevMeta.toolSyncLastCheck
+          ? { toolSyncLastCheck: prevMeta.toolSyncLastCheck }
+          : {}),
+        ...(prevMeta.toolSyncHistory
+          ? { toolSyncHistory: prevMeta.toolSyncHistory }
+          : {}),
+        description: pkg.description,
+        skills: pkg.skills.length,
+        servers: pkg.servers.length,
+      };
+      const encrypted = this.cipher.encrypt(JSON.stringify(nextConfig));
+      const existingSameVersion = await trx
+        .selectFrom("plugin_versions")
+        .select("hash")
+        .where("plugin_id", "=", inst.id)
+        .where("package_version", "=", pkg.version)
+        .executeTakeFirst();
+      if (existingSameVersion && existingSameVersion.hash !== pkg.hash)
+        pluginError("VERSION_CONTENT_CONFLICT", 409);
+      await trx
+        .insertInto("plugin_versions")
+        .values({
+          plugin_id: inst.id,
+          hash: pkg.hash,
+          package_version: pkg.version,
+          source: sourceJson,
+          metadata: JSON.stringify(nextMeta),
+          encrypted_config: encrypted,
+        })
+        .onConflict((oc) =>
+          oc.columns(["plugin_id", "hash"]).doUpdateSet({
+            metadata: JSON.stringify(nextMeta),
+            encrypted_config: encrypted,
+          }),
+        )
+        .execute();
+      await trx
+        .updateTable("plugins")
+        .set({
+          revision: pkg.hash,
+          version: sql`version + 1`,
+          updated_at: sql`now()`,
+        })
+        .where("id", "=", inst.id)
+        .execute();
+      syncedInstances.push({
+        id: inst.id,
+        name: inst.name,
+        displayName: inst.display_name,
+        previousRevision: inst.revision,
+        newRevision: pkg.hash,
+      });
+    }
+    return { syncedInstances, pendingInstances };
+  }
+  async installPackage(
+    taskId: string,
+    directory: string,
+    expectedVersion?: number,
+  ) {
+    const task = await this.importView(taskId);
+    if (task?.installed_package_name) {
+      return {
+        package: await this.packageDetail(
+          task.installed_package_name as string,
+        ),
+        syncedInstances: [],
+        pendingInstances: [],
+      };
+    }
+    const pkg = await this.inspect(taskId, directory);
+    await this.storage.save(pkg);
+    const outcome = await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`pkg:${pkg.name}`}))`.execute(
+        trx,
+      );
+      const importRow = await trx
+        .selectFrom("plugin_imports")
+        .select("installed_package_name")
+        .where("id", "=", taskId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (importRow?.installed_package_name) {
+        return {
+          packageName: importRow.installed_package_name,
+          syncedInstances: [],
+          pendingInstances: [],
+        };
+      }
+      await this.upsertPackageInTrx(trx, pkg, task?.source ?? {}, {
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        strictExpectedVersion: expectedVersion !== undefined,
+      });
+      const result = await this.propagatePackageToInstances(
+        trx,
+        pkg,
+        task?.source ?? {},
+      );
+      await trx
+        .updateTable("plugin_imports")
+        .set({ state: "installed", installed_package_name: pkg.name })
+        .where("id", "=", taskId)
+        .execute();
+      return { packageName: pkg.name, ...result };
+    });
+    return {
+      package: await this.packageDetail(outcome.packageName),
+      syncedInstances: outcome.syncedInstances,
+      pendingInstances: outcome.pendingInstances,
+    };
+  }
+  async rollbackPackage(
+    packageName: string,
+    expectedVersion: number,
+    targetHash: string,
+  ) {
+    const outcome = await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`pkg:${packageName}`}))`.execute(
+        trx,
+      );
+      const pkgRow = await trx
+        .selectFrom("plugin_packages")
+        .select(["package_name", "version"])
+        .where("package_name", "=", packageName)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!pkgRow) pluginError("PACKAGE_NOT_FOUND", 404);
+      if (pkgRow.version !== expectedVersion) pluginError("CONFLICT", 409);
+      const verRow = await trx
+        .selectFrom("plugin_package_versions")
+        .select(["hash", "package_version", "source", "metadata"])
+        .where("package_name", "=", packageName)
+        .where("hash", "=", targetHash)
+        .executeTakeFirst();
+      if (!verRow) pluginError("VERSION_NOT_FOUND", 404);
+      const pkg = parsePluginPackage(
+        (await this.storage.read(verRow.hash)).files,
+        ".",
+      );
+      await trx
+        .updateTable("plugin_packages")
+        .set({
+          active_hash: verRow.hash,
+          active_version: verRow.package_version,
+          source: JSON.stringify(verRow.source ?? {}),
+          metadata: JSON.stringify(verRow.metadata ?? {}),
+          version: sql`version + 1`,
+          updated_at: sql`now()`,
+        })
+        .where("package_name", "=", packageName)
+        .execute();
+      return this.propagatePackageToInstances(trx, pkg, verRow.source ?? {});
+    });
+    return {
+      package: await this.packageDetail(packageName),
+      syncedInstances: outcome.syncedInstances,
+      pendingInstances: outcome.pendingInstances,
+    };
+  }
+  async removePackage(packageName: string, expectedVersion: number) {
+    await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`pkg:${packageName}`}))`.execute(
+        trx,
+      );
+      const pkgRow = await trx
+        .selectFrom("plugin_packages")
+        .select("version")
+        .where("package_name", "=", packageName)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!pkgRow) pluginError("PACKAGE_NOT_FOUND", 404);
+      if (pkgRow.version !== expectedVersion) pluginError("CONFLICT", 409);
+      const inst = await trx
+        .selectFrom("plugins")
+        .select("id")
+        .where("package_name", "=", packageName)
+        .limit(1)
+        .executeTakeFirst();
+      if (inst) pluginError("PACKAGE_HAS_INSTANCES", 409);
+      await trx
+        .updateTable("plugin_imports")
+        .set({ installed_package_name: null })
+        .where("installed_package_name", "=", packageName)
+        .execute();
+      await trx
+        .deleteFrom("plugin_packages")
+        .where("package_name", "=", packageName)
+        .execute();
+    });
+  }
+  async createInstanceFromPackage(
+    packageName: string,
+    input: {
+      instanceName: string;
+      displayName?: string | null;
+      instanceNote?: string | null;
+      connections: Record<string, Connection>;
+      approved: string[];
+    },
+  ) {
+    const pkgRow = await this.db
+      .selectFrom("plugin_packages")
+      .select(["package_name", "active_hash", "active_version", "source"])
+      .where("package_name", "=", packageName)
+      .executeTakeFirst();
+    if (!pkgRow) pluginError("PACKAGE_NOT_FOUND", 404);
+    const pkg = parsePluginPackage(
+      (await this.storage.read(pkgRow.active_hash)).files,
+      ".",
+    );
+    this.checkConnections(pkg, input.connections);
+    const discovered = await this.discover(input.connections);
+    const tools = discovered.filter((t) =>
+      input.approved.includes(`${t.server}/${t.definition.name}#${t.hash}`),
+    );
+    if (
+      input.approved.some(
+        (a) =>
+          !tools.some(
+            (t) => `${t.server}/${t.definition.name}#${t.hash}` === a,
+          ),
+      )
+    )
+      pluginError("TOOL_CHANGED", 409);
+    const config: PluginConfiguration = {
+      connections: input.connections,
+      tools,
+      disabledSkills: [],
+      disabledTools: [],
+    };
+    const newId = await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`name:${input.instanceName}`}))`.execute(
+        trx,
+      );
+      const stillPkg = await trx
+        .selectFrom("plugin_packages")
+        .select("package_name")
+        .where("package_name", "=", packageName)
+        .executeTakeFirst();
+      if (!stillPkg) pluginError("PACKAGE_NOT_FOUND", 404);
+      const collision = await trx
+        .selectFrom("plugins")
+        .select("id")
+        .where("name", "=", input.instanceName)
+        .executeTakeFirst();
+      if (collision) pluginError("NAME_CONFLICT", 409);
+      const id = randomUUID();
+      await trx
+        .insertInto("plugins")
+        .values({
+          id,
+          name: input.instanceName,
+          package_name: pkgRow.package_name,
+          display_name: input.displayName ?? null,
+          instance_note: input.instanceNote ?? null,
+          revision: pkgRow.active_hash,
+        })
+        .execute();
+      await trx
+        .insertInto("plugin_versions")
+        .values({
+          plugin_id: id,
+          hash: pkgRow.active_hash,
+          package_version: pkgRow.active_version,
+          source: JSON.stringify(pkgRow.source ?? {}),
+          metadata: JSON.stringify({
+            description: pkg.description,
+            skills: pkg.skills.length,
+            servers: pkg.servers.length,
+          }),
+          encrypted_config: this.cipher.encrypt(JSON.stringify(config)),
+        })
+        .execute();
+      return id;
+    });
+    return this.detail(newId);
+  }
   async install(
     taskId: string,
     directory: string,
     connections: Record<string, Connection>,
     approved: string[],
     expectedVersion?: number,
+    options?: {
+      installMode?: "create" | "upgrade";
+      targetPluginId?: string;
+      instanceName?: string;
+      displayName?: string | null;
+      instanceNote?: string | null;
+    },
   ) {
     const task = await this.importView(taskId);
     if (task?.installed_plugin_id)
       return this.detail(task.installed_plugin_id as string);
     const pkg = await this.inspect(taskId, directory);
+    const mode =
+      options?.installMode ?? (options?.targetPluginId ? "upgrade" : undefined);
+    const requestedName = options?.instanceName ?? pkg.name;
+
+    let previous: InstalledPlugin | null = null;
+    if (mode === "upgrade") {
+      previous = options?.targetPluginId
+        ? await this.get(options.targetPluginId)
+        : await this.installedByName(requestedName);
+      if (!previous) pluginError("NOT_FOUND", 404);
+      if ((previous.packageName ?? previous.package.name) !== pkg.name)
+        pluginError("PACKAGE_MISMATCH", 409);
+    } else if (mode === undefined) {
+      // Legacy callers omit installMode: upgrade when an instance with the
+      // same name already exists, otherwise install a new instance.
+      previous = await this.installedByName(requestedName);
+      if (
+        previous &&
+        (previous.packageName ?? previous.package.name) !== pkg.name
+      )
+        pluginError("NAME_CONFLICT", 409);
+    }
+
     // Upgrading an installed plugin keeps what the administrator already
     // configured: a secret for an unchanged address and auth method, and the
     // skill/tool switches, auto-sync and ordering choices that still apply.
-    const previous = await this.installedByName(pkg.name);
     if (previous)
       for (const [name, c] of Object.entries(connections)) {
         const old = previous.config.connections[name];
@@ -486,8 +1166,9 @@ export class PluginService {
       ...riskOverridesFor(tools, previous?.config.toolRiskOverrides),
     };
     await this.storage.save(pkg);
+    const lockKey = previous ? `id:${previous.id}` : `name:${requestedName}`;
     const installedId = await this.db.transaction().execute(async (trx) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${pkg.name}))`.execute(
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`.execute(
         trx,
       );
       const installed = await trx
@@ -497,12 +1178,36 @@ export class PluginService {
         .forUpdate()
         .executeTakeFirst();
       if (installed?.installed_plugin_id) return installed.installed_plugin_id;
-      const old = await trx
-        .selectFrom("plugins")
-        .select(["id", "version"])
-        .where("name", "=", pkg.name)
-        .forUpdate()
-        .executeTakeFirst();
+
+      let old:
+        { id: string; version: number; package_name: string } | undefined;
+      if (mode === "create") {
+        const collision = await trx
+          .selectFrom("plugins")
+          .select("id")
+          .where("name", "=", requestedName)
+          .executeTakeFirst();
+        if (collision) pluginError("NAME_CONFLICT", 409);
+      } else if (previous) {
+        old = await trx
+          .selectFrom("plugins")
+          .select(["id", "version", "package_name"])
+          .where("id", "=", previous.id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!old) pluginError("NOT_FOUND", 404);
+        if (old.package_name !== pkg.name) pluginError("PACKAGE_MISMATCH", 409);
+      } else {
+        old = await trx
+          .selectFrom("plugins")
+          .select(["id", "version", "package_name"])
+          .where("name", "=", requestedName)
+          .forUpdate()
+          .executeTakeFirst();
+        if (old && old.package_name !== pkg.name)
+          pluginError("NAME_CONFLICT", 409);
+      }
+
       if (old && old.version !== expectedVersion) pluginError("CONFLICT", 409);
       const id = old?.id ?? randomUUID();
       const existing = await trx
@@ -514,17 +1219,30 @@ export class PluginService {
       if (existing && existing.hash !== pkg.hash)
         pluginError("VERSION_CONTENT_CONFLICT", 409);
       if (existing) {
+        await this.upsertPackageInTrx(trx, pkg, task?.source ?? {});
         await trx
           .updateTable("plugin_imports")
-          .set({ state: "installed", installed_plugin_id: id })
+          .set({
+            state: "installed",
+            installed_plugin_id: id,
+            installed_package_name: pkg.name,
+          })
           .where("id", "=", taskId)
           .execute();
         return id;
       }
+      await this.upsertPackageInTrx(trx, pkg, task?.source ?? {});
       if (!old) {
         await trx
           .insertInto("plugins")
-          .values({ id, name: pkg.name, revision: pkg.hash })
+          .values({
+            id,
+            name: requestedName,
+            package_name: pkg.name,
+            display_name: options?.displayName ?? null,
+            instance_note: options?.instanceNote ?? null,
+            revision: pkg.hash,
+          })
           .execute();
       }
       await trx
@@ -548,6 +1266,12 @@ export class PluginService {
           .updateTable("plugins")
           .set({
             revision: pkg.hash,
+            ...(options?.displayName !== undefined
+              ? { display_name: options.displayName }
+              : {}),
+            ...(options?.instanceNote !== undefined
+              ? { instance_note: options.instanceNote }
+              : {}),
             version: sql`version + 1`,
             updated_at: sql`now()`,
           })
@@ -556,7 +1280,11 @@ export class PluginService {
       }
       await trx
         .updateTable("plugin_imports")
-        .set({ state: "installed", installed_plugin_id: id })
+        .set({
+          state: "installed",
+          installed_plugin_id: id,
+          installed_package_name: pkg.name,
+        })
         .where("id", "=", taskId)
         .execute();
       return id;
@@ -576,17 +1304,32 @@ export class PluginService {
     input: {
       enabled?: boolean;
       revision?: string;
+      name?: string;
+      displayName?: string | null;
+      instanceNote?: string | null;
       config?: PluginConfiguration;
     },
   ) {
     await this.db.transaction().execute(async (trx) => {
       const row = await trx
         .selectFrom("plugins")
-        .select(["version", "revision"])
+        .select(["version", "revision", "name"])
         .where("id", "=", id)
         .forUpdate()
         .executeTakeFirst();
       if (!row || row.version !== expectedVersion) pluginError("CONFLICT", 409);
+      if (input.name !== undefined && input.name !== row.name) {
+        await sql`SELECT pg_advisory_xact_lock(hashtext(${`name:${input.name}`}))`.execute(
+          trx,
+        );
+        const collision = await trx
+          .selectFrom("plugins")
+          .select("id")
+          .where("name", "=", input.name)
+          .where("id", "!=", id)
+          .executeTakeFirst();
+        if (collision) pluginError("NAME_CONFLICT", 409);
+      }
       if (input.revision) await this.get(id, input.revision);
       if (input.config) {
         await trx
@@ -604,6 +1347,13 @@ export class PluginService {
         .set({
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
           ...(input.revision !== undefined ? { revision: input.revision } : {}),
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.displayName !== undefined
+            ? { display_name: input.displayName }
+            : {}),
+          ...(input.instanceNote !== undefined
+            ? { instance_note: input.instanceNote }
+            : {}),
           version: sql`version + 1`,
           updated_at: sql`now()`,
         })
@@ -623,6 +1373,7 @@ export class PluginService {
     autoSyncTools?: boolean,
     toolOrdering?: Record<string, "chat" | "none">,
     toolRiskOverrides?: Record<string, ToolRiskTier>,
+    adoptPackageRevision?: boolean,
   ) {
     const p = await this.get(id);
     for (const [name, c] of Object.entries(connections))
@@ -633,8 +1384,25 @@ export class PluginService {
         p.config.connections[name]?.header === c.header
       )
         c.secret = p.config.connections[name]?.secret;
-    this.checkConnections(p.package, connections);
-    if (disabledSkills.some((s) => !p.package.skills.some((k) => k.id === s)))
+    let targetPkg = p.package;
+    let targetPkgRow:
+      | { active_hash: string; active_version: string; source: unknown }
+      | undefined;
+    if (adoptPackageRevision) {
+      targetPkgRow = await this.db
+        .selectFrom("plugin_packages")
+        .select(["active_hash", "active_version", "source"])
+        .where("package_name", "=", p.packageName ?? p.package.name)
+        .executeTakeFirst();
+      if (targetPkgRow && targetPkgRow.active_hash !== p.revision) {
+        targetPkg = parsePluginPackage(
+          (await this.storage.read(targetPkgRow.active_hash)).files,
+          ".",
+        );
+      }
+    }
+    this.checkConnections(targetPkg, connections);
+    if (disabledSkills.some((s) => !targetPkg.skills.some((k) => k.id === s)))
       pluginError("UNKNOWN_SKILL");
     // Revoking every tool of a plugin that published workflows still use
     // would break them silently; require unbinding those workflows first.
@@ -649,19 +1417,70 @@ export class PluginService {
       approved.includes(`${t.server}/${t.definition.name}#${t.hash}`),
     );
     if (approved.length !== tools.length) pluginError("TOOL_CHANGED", 409);
-    return this.mutate(id, expectedVersion, {
-      config: {
-        connections,
+    const nextConfig: PluginConfiguration = {
+      connections,
+      tools,
+      disabledSkills,
+      disabledTools,
+      autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
+      ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
+      ...riskOverridesFor(
         tools,
-        disabledSkills,
-        disabledTools,
-        autoSyncTools: autoSyncTools ?? p.config.autoSyncTools ?? false,
-        ...orderingFor(tools, toolOrdering ?? p.config.toolOrdering),
-        ...riskOverridesFor(
-          tools,
-          toolRiskOverrides ?? p.config.toolRiskOverrides,
-        ),
-      },
+        toolRiskOverrides ?? p.config.toolRiskOverrides,
+      ),
+    };
+    if (
+      adoptPackageRevision &&
+      targetPkgRow &&
+      targetPkgRow.active_hash !== p.revision
+    ) {
+      await this.db.transaction().execute(async (trx) => {
+        const row = await trx
+          .selectFrom("plugins")
+          .select(["version", "revision"])
+          .where("id", "=", id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!row || row.version !== expectedVersion)
+          pluginError("CONFLICT", 409);
+        const encrypted = this.cipher.encrypt(JSON.stringify(nextConfig));
+        const metadataJson = JSON.stringify({
+          description: targetPkg.description,
+          skills: targetPkg.skills.length,
+          servers: targetPkg.servers.length,
+        });
+        await trx
+          .insertInto("plugin_versions")
+          .values({
+            plugin_id: id,
+            hash: targetPkgRow.active_hash,
+            package_version: targetPkgRow.active_version,
+            source: JSON.stringify(targetPkgRow.source ?? {}),
+            metadata: metadataJson,
+            encrypted_config: encrypted,
+          })
+          .onConflict((oc) =>
+            oc.columns(["plugin_id", "hash"]).doUpdateSet({
+              metadata: metadataJson,
+              encrypted_config: encrypted,
+            }),
+          )
+          .execute();
+        await trx
+          .updateTable("plugins")
+          .set({
+            revision: targetPkgRow.active_hash,
+            version: sql`version + 1`,
+            updated_at: sql`now()`,
+          })
+          .where("id", "=", id)
+          .where("version", "=", expectedVersion)
+          .execute();
+      });
+      return this.detail(id);
+    }
+    return this.mutate(id, expectedVersion, {
+      config: nextConfig,
     });
   }
   /**
