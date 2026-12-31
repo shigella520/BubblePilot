@@ -51,6 +51,8 @@ import {
   connectionCallTimeoutMs,
   pluginError,
   pluginLimits,
+  pluginModelLabel,
+  pluginToolDescriptionPrefix,
   type InstalledPlugin,
   type ApprovedTool,
 } from "./plugin-types.js";
@@ -180,17 +182,19 @@ export class PluginSession {
   }
   catalogue() {
     return this.plugins
-      .flatMap((p) =>
-        p.package.skills
+      .flatMap((p) => {
+        const instanceLabel = pluginModelLabel(p);
+        return p.package.skills
           .filter((s) => !p.config.disabledSkills.includes(s.id))
           .map((s) => ({
             id: `${p.id}:${s.id}`,
             name: s.name,
             description: s.description,
             plugin: p.name,
+            ...(instanceLabel ? { instanceLabel } : {}),
             version: p.package.version,
-          })),
-      )
+          }));
+      })
       .sort((a, b) => a.id.localeCompare(b.id));
   }
   private async check(p: InstalledPlugin, skill?: string, tool?: ApprovedTool) {
@@ -702,7 +706,7 @@ export class PluginSession {
         const modelContract = mcpModelContract(tool.definition);
         register(
           name,
-          `${p.name}: ${tool.definition.description}`,
+          `${pluginToolDescriptionPrefix(p)}${tool.definition.description}`,
           modelContract.definition.parameters,
           async (args, ctx) => {
             const mcpArgs =

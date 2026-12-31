@@ -27,6 +27,9 @@ type PresetKey = "off" | "deny" | "enabled" | "read" | "write" | "destructive";
 interface PluginSummary {
   id: string;
   name: string;
+  package_name?: string;
+  display_name?: string | null;
+  instance_note?: string | null;
   enabled: boolean;
   metadata?: { description?: string };
 }
@@ -533,7 +536,10 @@ function tricolorTooltip(
 const pluginColumns = computed(() =>
   plugins.value.map((plugin) => ({
     key: plugin.id,
-    label: shortPluginName(plugin.name),
+    label: plugin.display_name?.trim() || shortPluginName(plugin.name),
+    sublabel:
+      plugin.instance_note?.trim() ||
+      (plugin.display_name?.trim() ? plugin.name : ""),
     hint: plugin.enabled ? tierSummaryText(plugin.id) : "插件已停用",
     defaults: chatTypes.map((type) => ({
       type,
@@ -999,6 +1005,12 @@ onMounted(() => void loadAll());
             }}</strong
             ><small>{{ plugin.count }} 个覆盖</small></span
           >
+          <small
+            v-if="plugin.sublabel"
+            class="rail-note"
+            :title="plugin.sublabel"
+            >{{ plugin.sublabel }}</small
+          >
           <span class="rail-item-sub">
             <span
               v-if="!pluginMap.get(plugin.key)?.enabled"
@@ -1022,12 +1034,22 @@ onMounted(() => void loadAll());
           <div>
             <div class="stage-title-row">
               <ShieldCheck :size="18" aria-hidden="true" />
-              <h3>{{ selectedPlugin.name }}</h3>
+              <h3>
+                {{ selectedPlugin.display_name?.trim() || selectedPlugin.name }}
+              </h3>
+              <code
+                v-if="selectedPlugin.display_name?.trim()"
+                class="stage-slug"
+                >{{ selectedPlugin.name }}</code
+              >
               <span v-if="!selectedPlugin.enabled" class="table-status danger"
                 >插件已停用</span
               >
             </div>
             <p class="stage-sub">
+              <template v-if="selectedPlugin.instance_note">
+                {{ selectedPlugin.instance_note }} ·
+              </template>
               能力分布：{{ tierSummaryText(selectedPlugin.id)
               }}<template v-if="pluginTierCounts(selectedPlugin.id).destructive"
                 >（全权限含高危工具）</template
@@ -1263,7 +1285,10 @@ onMounted(() => void loadAll());
     <AdminFormDialog
       v-if="fineTuneOpen && fineTuneForm"
       :sensitive-required="true"
-      :title="`${shortPluginName(pluginMap.get(fineTuneForm.pluginId)?.name ?? '')} · ${
+      :title="`${
+        pluginMap.get(fineTuneForm.pluginId)?.display_name?.trim() ||
+        shortPluginName(pluginMap.get(fineTuneForm.pluginId)?.name ?? '')
+      } · ${
         fineTuneForm.chatScope === 'chat'
           ? chatNameById(fineTuneForm.chatId)
           : scopeNames[fineTuneForm.chatScope]
@@ -1442,6 +1467,9 @@ onMounted(() => void loadAll());
   gap: var(--bubblepilot-space-2);
 }
 .rail-item {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   width: 100%;
   text-align: left;
   border: 1px solid var(--bubblepilot-line);
@@ -1467,6 +1495,18 @@ onMounted(() => void loadAll());
   align-items: center;
   justify-content: space-between;
   gap: var(--bubblepilot-space-2);
+}
+.rail-item-top small {
+  flex-shrink: 0;
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-xs);
+}
+.rail-note {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-sm);
 }
 .rail-name {
   display: -webkit-box;
@@ -1814,6 +1854,13 @@ onMounted(() => void loadAll());
 .override-meta strong {
   font-size: var(--bubblepilot-text-sm);
   overflow-wrap: anywhere;
+}
+.stage-slug {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bubblepilot-surface-subtle);
+  color: var(--bubblepilot-muted);
+  font-size: var(--bubblepilot-text-xs);
 }
 
 @media (max-width: 860px) {

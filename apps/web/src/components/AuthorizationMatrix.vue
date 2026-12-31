@@ -18,7 +18,12 @@ import {
 } from "../utils/authorization";
 
 const props = defineProps<{
-  columns: readonly { key: K; label: string; hint?: string }[];
+  columns: readonly {
+    key: K;
+    label: string;
+    sublabel?: string;
+    hint?: string;
+  }[];
   chats: ChatSummary[];
   overriddenIds: Set<string>;
   valueFor: (key: K, scope: ChatScope, chatId: string | null) => MatrixValue;
@@ -47,7 +52,7 @@ function cells(scope: ChatScope, chatId: string | null) {
   return props.columns.map((col) => ({
     ...props.valueFor(col.key, scope, chatId),
     key: col.key,
-    column: col.label,
+    column: [col.label, col.sublabel].filter(Boolean).join(" · "),
   }));
 }
 const groups = computed(() => {
@@ -123,8 +128,14 @@ const groups = computed(() => {
           <tr>
             <th scope="col">聊天范围</th>
             <th v-for="column in columns" :key="column.key" scope="col">
-              <strong :title="column.label">{{ column.label }}</strong
-              ><small v-if="column.hint">{{ column.hint }}</small>
+              <strong :title="column.label">{{ column.label }}</strong>
+              <small
+                v-if="column.sublabel"
+                class="column-note"
+                :title="column.sublabel"
+                >{{ column.sublabel }}</small
+              >
+              <small v-if="column.hint">{{ column.hint }}</small>
             </th>
           </tr>
           <tr v-for="row in defaults" :key="row.type" class="default-row">
@@ -365,6 +376,14 @@ small {
 }
 th small {
   color: var(--bubblepilot-muted);
+}
+.column-note {
+  margin: 2px auto;
+  max-width: var(--first);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--bubblepilot-neutral);
 }
 .matrix-cell {
   width: 100%;

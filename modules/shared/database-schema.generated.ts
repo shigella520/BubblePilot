@@ -1072,7 +1072,26 @@ export interface Database {
     package_hash: string | null;
     error_code: string | null;
     installed_plugin_id: string | null;
+    installed_package_name: string | null;
     created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  };
+  plugin_package_versions: {
+    package_name: string;
+    hash: string;
+    package_version: string;
+    source: unknown;
+    metadata: unknown;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  };
+  plugin_packages: {
+    package_name: string;
+    active_hash: string;
+    active_version: string;
+    source: unknown;
+    metadata: unknown;
+    version: Generated<number>;
+    created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+    updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   };
   plugin_runtime_settings: {
     id: number;
@@ -1092,6 +1111,9 @@ export interface Database {
   plugins: {
     id: string;
     name: string;
+    package_name: string;
+    display_name: string | null;
+    instance_note: string | null;
     enabled: Generated<boolean>;
     version: Generated<number>;
     revision: string;

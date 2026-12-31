@@ -107,7 +107,11 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
     );
     await service.storage.save(pkg);
     await service.pool.query(
-      "INSERT INTO plugins(id,name,enabled,revision) VALUES($1,$2,true,$3)",
+      "INSERT INTO plugin_packages(package_name,active_hash,active_version,source,metadata) VALUES($1,$2,'1.0.0','{}','{}') ON CONFLICT(package_name) DO NOTHING",
+      [pkg.name, pkg.hash],
+    );
+    await service.pool.query(
+      "INSERT INTO plugins(id,name,package_name,enabled,revision) VALUES($1,$2,$2,true,$3)",
       [id, pkg.name, pkg.hash],
     );
     await service.pool.query(
@@ -140,6 +144,9 @@ describe.runIf(databaseUrl)("automatic approved tool synchronization", () => {
       id,
     ]);
     await service.pool.query("DELETE FROM plugins WHERE id=$1", [id]);
+    await service.pool.query(
+      "DELETE FROM plugin_packages WHERE package_name LIKE 'fictional-%' AND NOT EXISTS (SELECT 1 FROM plugins WHERE package_name = plugin_packages.package_name)",
+    );
   });
   function optional() {
     const t = next[0]!;

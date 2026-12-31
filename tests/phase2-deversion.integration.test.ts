@@ -178,8 +178,14 @@ describe.skipIf(testDatabaseUrl === undefined)(
       // Plugin uninstall is blocked only while a non-deleted workflow currently references it;
       // editing the workflow in place to unbind OR soft-deleting the workflow unblocks uninstall immediately.
       await pool.query(
-        `INSERT INTO plugins(id, name, enabled, version, revision)
-         VALUES($1, 'fictional-plugin', TRUE, 1, $2)`,
+        `INSERT INTO plugin_packages(package_name, active_hash, active_version, source, metadata)
+         VALUES('fictional-plugin', $1, '1.0.0', '{}'::jsonb, '{}'::jsonb)
+         ON CONFLICT (package_name) DO NOTHING`,
+        [pluginHash],
+      );
+      await pool.query(
+        `INSERT INTO plugins(id, name, package_name, enabled, version, revision)
+         VALUES($1, 'fictional-plugin', 'fictional-plugin', TRUE, 1, $2)`,
         [pluginId, pluginHash],
       );
       await pool.query(

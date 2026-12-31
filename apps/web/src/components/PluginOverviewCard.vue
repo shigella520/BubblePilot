@@ -7,10 +7,19 @@ import {
   CircleAlert,
 } from "@lucide/vue";
 import { computed } from "vue";
-import type { PluginListItem } from "../utils/plugin-overview";
+import {
+  pluginDisplayTitle,
+  type PluginListItem,
+} from "../utils/plugin-overview";
 
 const props = defineProps<{ item: PluginListItem; disabled?: boolean }>();
 defineEmits<{ open: [id: string] }>();
+const title = computed(() => pluginDisplayTitle(props.item));
+const showSlug = computed(() => title.value !== props.item.name);
+const showPackage = computed(
+  () =>
+    !!props.item.package_name && props.item.package_name !== props.item.name,
+);
 const reviewCount = computed(
   () => new Set(props.item.pending_review ?? []).size,
 );
@@ -53,7 +62,7 @@ const checkLabel = computed(() => {
   <button
     class="plugin-overview-card"
     :disabled="disabled"
-    :title="`查看与管理 ${item.name}`"
+    :title="`查看与管理 ${title}`"
     @click="$emit('open', item.id)"
   >
     <span class="card-topline">
@@ -63,8 +72,20 @@ const checkLabel = computed(() => {
       }}</span>
     </span>
     <span class="card-identity">
-      <strong class="card-name">{{ item.name }}</strong>
+      <strong class="card-name">{{ title }}</strong>
       <span class="card-version">v{{ item.package_version }}</span>
+    </span>
+    <span
+      v-if="showSlug || showPackage || item.instance_note"
+      class="card-instance-meta"
+    >
+      <code v-if="showSlug" class="card-slug">{{ item.name }}</code>
+      <span v-if="showPackage" class="card-package"
+        >包：{{ item.package_name }}</span
+      >
+      <span v-if="item.instance_note" class="card-note">{{
+        item.instance_note
+      }}</span>
     </span>
     <span
       class="card-description"
@@ -211,6 +232,27 @@ const checkLabel = computed(() => {
 .card-version {
   font-size: 12px;
   color: var(--bubblepilot-muted);
+  overflow-wrap: anywhere;
+}
+.card-instance-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--bubblepilot-muted);
+}
+.card-slug,
+.card-package {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bubblepilot-surface-subtle);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.card-note {
+  color: var(--bubblepilot-text);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .card-description {
