@@ -83,6 +83,6 @@ You need a Mac running BlueBubbles Server with working iMessage, plus a NAS or L
 
 **Privacy and upgrades** — Your PostgreSQL instance stores archives, workflows and audit records. External models, transcription and sharing services may receive messages or attachments. Tell participants and review monitoring and retention settings before enabling a chat.
 
-[Back up the database, files and encryption settings](doc/运维操作手册.md) before upgrading. For upgrades from 3.0.0, check the [new image volume in 3.1.0](doc/部署与运维.md#从-300-升级到-310).
+[Back up the database, files and encryption settings](doc/运维操作手册.md) before upgrading. For upgrades from 3.1.0, review the [3.2.0 upgrade notes](doc/部署与运维.md#从-310-升级到-320) (if upgrading from 3.0.0, also check the [new image volume in 3.1.0](doc/部署与运维.md#从-300-升级到-310)).
 
 [Operations](doc/部署与运维.md) · [Technical docs](doc/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
