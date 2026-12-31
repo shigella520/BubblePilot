@@ -197,7 +197,7 @@ export function createJellyfinClient(
         method: "GET",
         headers: {
           Accept: "application/json",
-          "X-Emby-Token": options.apiKey,
+          Authorization: `MediaBrowser Token="${options.apiKey}"`,
         },
         signal: AbortSignal.timeout(options.timeoutMs),
       });

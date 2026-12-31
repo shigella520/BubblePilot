@@ -86,8 +86,8 @@ describe("Jellyfin read-only client", () => {
       const target =
         typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       expect(init?.method).toBe("GET");
-      expect((init?.headers as Record<string, string>)["X-Emby-Token"]).toBe(
-        "jf-key-12345678",
+      expect((init?.headers as Record<string, string>)["Authorization"]).toBe(
+        'MediaBrowser Token="jf-key-12345678"',
       );
 
       if (target.endsWith("/Users")) {
